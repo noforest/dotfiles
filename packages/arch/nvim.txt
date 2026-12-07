@@ -27,3 +27,8 @@ zoxide
 # system clipboard, X11 and Wayland
 xclip
 wl-clipboard
+# VimTeX compiles with latexmk (texlive-binextra), pdflatex and the classes
+# the documents use come with texlive-latexextra
+texlive-binextra
+texlive-latexextra
+texlive-langfrench

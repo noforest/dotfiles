@@ -34,3 +34,8 @@ zoxide
 # system clipboard, X11 and Wayland
 xclip
 wl-clipboard
+# VimTeX compiles with latexmk (ùll); pdflatex and the classes the documents
+# use come from texlive. Ubuntu has no dev.txt, so nothing else installs them.
+latexmk
+texlive-latex-extra
+texlive-lang-french

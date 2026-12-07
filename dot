@@ -941,7 +941,7 @@ cmd_nvim_setup() {
     local need missing="" cmd
     for need in git:plugins curl:mason unzip:mason cc:treesitter-parsers tree-sitter:treesitter-parsers \
                 node:typescript-server npm:typescript-server python3:pyrefly go:sqls java:jdtls \
-                rustc:rust_analyzer rg:telescope; do
+                rustc:rust_analyzer rg:telescope latexmk:vimtex; do
         cmd=${need%%:*}
         command -v "$cmd" >/dev/null || missing="$missing $cmd(${need#*:})"
     done
