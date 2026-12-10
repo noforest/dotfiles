@@ -43,6 +43,7 @@ vim.keymap.set('n', '<leader>dd', vim.diagnostic.open_float)
 -- vim.keymap.set('n', '<leader>do', ":DiffviewFileHistory %<CR>", { silent = true })
 -- vim.keymap.set('n', '<leader>dc', ":DiffviewClose<CR>", { silent = true })
 vim.keymap.set("n", "<leader>do", ":CodeDiff history %<CR>", { desc = "CodeDiff history of one file" })
+vim.keymap.set("n", "<leader>ho", ":CodeDiff history %<CR>", { desc = "CodeDiff history of one file" })
 -- vim.keymap.set("v", "<leader>dh", ":'<,'>DiffviewFileHistory<cr>", {desc = "Selection history" })
 
 -- NOTE: shows the older versions of the selected lines
