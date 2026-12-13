@@ -9,8 +9,8 @@ export VSCODE_PYTHON=$HOME/.venv/bin/python
 # Over SSH, play sound on the machine you came from. Its ~/.ssh/config forwards
 # its PulseAudio socket here with
 #   RemoteForward /tmp/pulse-%r.sock /run/user/%i/pulse/native
-# sshd does not remove that socket on logout, and a stale one blocks the next
-# forward ("remote port forwarding failed"): rm it and reconnect.
+# sshd does not remove that socket on logout: StreamLocalBindUnlink, shipped
+# under system/common, lets the next connection replace it.
 if [[ -n ${SSH_CONNECTION-} && -S /tmp/pulse-$USER.sock ]]; then
     export PULSE_SERVER=unix:/tmp/pulse-$USER.sock
 fi
