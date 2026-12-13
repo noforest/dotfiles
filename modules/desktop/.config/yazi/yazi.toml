@@ -16,6 +16,12 @@ play = [
 	{ run = 'vlc %s', desc = "VLC", orphan = true, for = "unix" },
 	{ run = "mediainfo %s1; echo 'Press enter to exit'; read _", desc = "Show media info", block = true, for = "unix" },
 ]
+# Audio in the terminal. Over SSH, ~/.zshenv points PULSE_SERVER at the
+# forwarded socket of the machine you came from, and --ao=pulse makes mpv use
+# it (its default pipewire output would ignore it and play on this machine).
+listen = [
+	{ run = 'mpv --no-video ${PULSE_SERVER:+--ao=pulse} %s', desc = "mpv (terminal)", block = true, for = "unix" },
+]
 pdf = [
 	{ run = 'pdf %s',      desc = "Okular (default)", orphan = true, for = "linux" },
 	{ run = 'pdfz %s1',    desc = "Zathura",          orphan = true, for = "linux" },
@@ -40,6 +46,7 @@ prepend_rules = [
 	{ mime = "text/html",       use = ["html", "edit", "reveal"] },
 	{ mime = "application/pdf", use = ["pdf", "reveal"] },
 	{ mime = "image/*",         use = ["image", "reveal"] },
+	{ mime = "audio/*",         use = ["listen", "play", "reveal"] },
 ]
 
 [tasks]
