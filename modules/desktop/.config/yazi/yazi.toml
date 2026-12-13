@@ -19,8 +19,10 @@ play = [
 # Audio in the terminal. Over SSH, ~/.zshenv points PULSE_SERVER at the
 # forwarded socket of the machine you came from, and --ao=pulse makes mpv use
 # it (its default pipewire output would ignore it and play on this machine).
+# Its default buffer is too short for the network: 40 underruns in 10 s at a
+# 30 ms ping, none with 500 ms.
 listen = [
-	{ run = 'mpv --no-video ${PULSE_SERVER:+--ao=pulse} %s', desc = "mpv (terminal)", block = true, for = "unix" },
+	{ run = 'mpv --no-video ${PULSE_SERVER:+--ao=pulse --pulse-buffer=500} %s', desc = "mpv (terminal)", block = true, for = "unix" },
 ]
 pdf = [
 	{ run = 'pdf %s',      desc = "Okular (default)", orphan = true, for = "linux" },
