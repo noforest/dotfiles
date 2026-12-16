@@ -409,6 +409,30 @@ export COLORTERM=truecolor
 #    exec tmux
 # fi
 
+# A pane keeps the display of whoever created it: in a server started from an
+# SSH login, okular, libreoffice and what yazi opens failed with "Failed to open
+# display" even when typed in a ghostty on the desktop. tmux's
+# update-environment does not help: it only rewrites the session's environment
+# when a client attaches, so a pane created before that never sees the change,
+# and the session keeps the last client's values after that client detaches
+# (a session left with -DISPLAY by an SSH attach while the only client left was
+# the desktop's). Before each command, the display is taken from the client
+# the user is typing in instead: the desktop's gives :0, an SSH one gives none,
+# which keeps nvim and tmux-clip copying through OSC 52 to the machine the user
+# is sitting at.
+if [[ -n ${TMUX-} ]]; then
+    _tmux_client_display() {
+        local pid=$(tmux display-message -p '#{client_pid}' 2>/dev/null) var
+        [[ -n $pid && -r /proc/$pid/environ ]] || return
+        unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
+        for var in ${(0)"$(</proc/$pid/environ)"}; do
+            [[ $var == (DISPLAY|WAYLAND_DISPLAY|XAUTHORITY)=* ]] && export "$var"
+        done
+    }
+    autoload -Uz add-zsh-hook
+    add-zsh-hook preexec _tmux_client_display
+fi
+
 
 #################################################################
 
