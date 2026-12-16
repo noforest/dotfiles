@@ -420,14 +420,27 @@ export COLORTERM=truecolor
 # the user is typing in instead: the desktop's gives :0, an SSH one gives none,
 # which keeps nvim and tmux-clip copying through OSC 52 to the machine the user
 # is sitting at.
+# The XDG_* session variables follow too (tmux's update-environment lists them
+# as per-client as well): a pane born over SSH has XDG_SESSION_TYPE=tty and no
+# XDG_CURRENT_DESKTOP, from which Qt and LibreOffice pick X11 and their
+# desktop-less look even with the Wayland socket at hand.
+# XDG_DATA_DIRS is taken when the client has it, never removed: no pane had
+# one, so xdg-open from yazi or nvim could not see the .desktop files of snaps
+# under /var/lib/snapd/desktop, and an HTML file went to Brave instead of the
+# Firefox snap that mimeapps.list names.
+# A program keeps what it was started with: a yazi or nvim started before the
+# client changed, or in a shell that predates this hook, still has no display.
 if [[ -n ${TMUX-} ]]; then
     _tmux_client_display() {
         local pid=$(tmux display-message -p '#{client_pid}' 2>/dev/null) var
         [[ -n $pid && -r /proc/$pid/environ ]] || return
-        unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
+        unset DISPLAY WAYLAND_DISPLAY XAUTHORITY \
+            XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP
         for var in ${(0)"$(</proc/$pid/environ)"}; do
-            [[ $var == (DISPLAY|WAYLAND_DISPLAY|XAUTHORITY)=* ]] && export "$var"
+            [[ $var == (DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP|XDG_SESSION_DESKTOP|XDG_DATA_DIRS)=* ]] &&
+                export "$var"
         done
+        return 0
     }
     autoload -Uz add-zsh-hook
     add-zsh-hook preexec _tmux_client_display
