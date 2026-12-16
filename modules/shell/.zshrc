@@ -428,6 +428,11 @@ export COLORTERM=truecolor
 # one, so xdg-open from yazi or nvim could not see the .desktop files of snaps
 # under /var/lib/snapd/desktop, and an HTML file went to Brave instead of the
 # Firefox snap that mimeapps.list names.
+# PULSE_SERVER follows the same way: ~/.zshenv sets it in an SSH login to the
+# socket forwarded from the machine the user came from, and a server started
+# there kept it after that SSH session ended, so mpv from yazi on the desktop
+# got "Connection refused" from the dead socket and exited with no sound. The
+# desktop's client has none, which leaves mpv on the local PipeWire.
 # A program keeps what it was started with: a yazi or nvim started before the
 # client changed, or in a shell that predates this hook, still has no display.
 if [[ -n ${TMUX-} ]]; then
@@ -435,9 +440,9 @@ if [[ -n ${TMUX-} ]]; then
         local pid=$(tmux display-message -p '#{client_pid}' 2>/dev/null) var
         [[ -n $pid && -r /proc/$pid/environ ]] || return
         unset DISPLAY WAYLAND_DISPLAY XAUTHORITY \
-            XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP
+            XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP PULSE_SERVER
         for var in ${(0)"$(</proc/$pid/environ)"}; do
-            [[ $var == (DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP|XDG_SESSION_DESKTOP|XDG_DATA_DIRS)=* ]] &&
+            [[ $var == (DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP|XDG_SESSION_DESKTOP|XDG_DATA_DIRS|PULSE_SERVER)=* ]] &&
                 export "$var"
         done
         return 0
