@@ -10,7 +10,12 @@
 # local PC puts it in its clipboard, through SSH.
 #
 # A server started on the desktop keeps its DISPLAY, so a client attached to
-# it later over SSH still copies to the desktop's X clipboard.
+# it later over SSH still copies to the desktop's X clipboard. Under Wayland
+# (Hyprland on the Omarchy Mac) DISPLAY is XWayland's and xclip is not
+# installed: wl-copy goes first there.
+if [ -n "${WAYLAND_DISPLAY-}" ] && command -v wl-copy >/dev/null; then
+	exec wl-copy
+fi
 if [ -n "${DISPLAY-}" ]; then
 	exec xclip -selection clipboard -i
 fi
