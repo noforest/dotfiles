@@ -1,0 +1,28 @@
+# What the nvim config needs on this machine. Java and Go are left out: the
+# config only installs jdtls and sqls where their toolchain is present.
+neovim
+git
+curl
+unzip
+# treesitter parsers are compiled on the machine
+base-devel
+tree-sitter-cli
+# mason: bashls, jsonls and yamlls are npm packages, pyrefly a Python one
+nodejs
+npm
+python
+# rust_analyzer asks rustc where the standard library is
+rust
+# mason has no arm64 build of clangd: it comes from clang
+clang
+# telescope, snacks
+ripgrep
+fd
+lazygit
+zoxide
+# system clipboard under Wayland
+wl-clipboard
+# VimTeX
+texlive-binextra
+texlive-latexextra
+texlive-langfrench

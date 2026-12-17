@@ -1,0 +1,38 @@
+# Shell and command line tools. Leaner than packages/arch/shell.txt: ranger,
+# nnn, zellij, rainfrog, television and nano are left out (yazi and tmux cover
+# them).
+zsh
+zsh-syntax-highlighting
+zsh-autosuggestions
+fish
+bash-completion
+tmux
+starship
+# Modern replacements (see the aliases in .zshrc)
+bat
+eza
+fd
+ripgrep
+fzf
+zoxide
+vivid
+dust
+duf
+tldr
+# Git
+git
+github-cli
+lazygit
+diff-so-fancy
+# vim is the MANPAGER of .zshrc
+vim
+# Monitors and file browsers
+htop
+yazi
+# Miscellaneous
+keychain
+pass
+wget
+yt-dlp
+mediainfo
+chafa

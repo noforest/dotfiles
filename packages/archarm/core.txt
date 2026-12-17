@@ -1,0 +1,17 @@
+# System base on Arch Linux ARM under Omarchy (MacBook, Apple Silicon).
+# Omarchy already brings the kernel, the boot chain, NetworkManager, pipewire
+# and the desktop: only what it lacks is listed here.
+man-pages
+rsync
+tree
+plocate
+net-tools
+# Archives
+7zip
+zip
+unzip
+unrar
+# Filesystems
+dosfstools
+exfatprogs
+mtools

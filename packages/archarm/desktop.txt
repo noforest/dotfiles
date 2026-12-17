@@ -1,0 +1,15 @@
+# Graphical applications. Omarchy keeps LibreOffice and brings its own PDF
+# viewer, editor and image viewer.
+firefox
+bitwarden
+vlc
+vlc-plugins-all
+okular
+mpv
+# Terminals: foot (Omarchy's) stays the default, these are there to try
+alacritty
+kitty
+ghostty
+# If `dot install` reports zed as not in the repositories, add the aarch64
+# AUR package to aur.txt instead (check with `yay -Si`).
+zed

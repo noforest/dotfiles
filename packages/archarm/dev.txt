@@ -1,0 +1,16 @@
+# Development: C and the Python data stack. texlive-fontsextra (about 1 GB) is
+# left out, add it when a document needs it.
+clang
+gdb
+valgrind
+strace
+python-pip
+python-pipx
+python-ipykernel
+python-matplotlib
+python-pandas
+python-networkx
+python-scikit-learn
+python-seaborn
+python-sympy
+python-tabulate
