@@ -1,0 +1,1 @@
+../../../desktop/.config/yazi/init.lua
