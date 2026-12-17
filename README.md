@@ -300,7 +300,9 @@ reboot
 
 It keeps LibreOffice and removes DHH's other apps, the web apps, Chrome
 (Firefox becomes the default browser), containers, the AI agents and
-dictation. It stops without removing anything if pacman's plan touches the
+dictation. It also renames Omarchy's `~/.config/tmux/tmux.conf`, which tmux
+reads after `~/.tmux.conf` and which would replace its prefix and keys. It
+stops without removing anything if pacman's plan touches the
 `omarchy` package or one of its dependencies. Run it again if an update brings
 launchers back. `omarchy-install-preinstalls` undoes it.
 

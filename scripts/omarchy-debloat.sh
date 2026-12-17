@@ -12,7 +12,8 @@
 #   2. shows the packages, the web apps and the TUIs, then asks;
 #   3. removes the web apps and TUI launchers, the packages, and Chrome's
 #      policies, makes Firefox the default browser, masks the browser prewarm
-#      service, and sets the flag Omarchy's migrations check before reinstalling.
+#      service, sets the flag Omarchy's migrations check before reinstalling,
+#      and renames Omarchy's tmux config, which would override ~/.tmux.conf.
 #
 # Run it with --dry-run first: it prints the plan and stops before step 3.
 # Undo with omarchy-install-preinstalls, then reinstall what you miss.
@@ -72,7 +73,8 @@ printf '  %s\n' ${plan:-"(none installed)"}
 echo "Web app launchers, including any you made yourself:"
 printf '  %s\n' ${webapps:-"(none)"}
 echo "Also: the TUI launchers, Chrome's policies, the browser prewarm service (masked),"
-echo "Firefox as the default browser, and ~/.local/state/omarchy/preinstalls-removed."
+echo "Firefox as the default browser, ~/.local/state/omarchy/preinstalls-removed,"
+echo "and ~/.config/tmux/tmux.conf renamed tmux.conf.omarchy if it is there."
 [ "$DRY_RUN" -eq 0 ] || { echo "Dry run, nothing removed."; exit 0; }
 printf 'Remove all of it? [y/N] '
 read -r answer
@@ -94,5 +96,11 @@ fi
 systemctl --user mask --now omarchy-browser-prewarm.service 2>/dev/null || true
 if command -v firefox >/dev/null; then
     env -u BROWSER XDG_CURRENT_DESKTOP= xdg-settings set default-web-browser firefox.desktop
+fi
+# tmux reads ~/.config/tmux/tmux.conf after ~/.tmux.conf, so Omarchy's prefix
+# and keys would win over ours. Kept under a name tmux does not read. Omarchy's
+# migrations only edit that file where it exists.
+if [ -f ~/.config/tmux/tmux.conf ] && [ ! -L ~/.config/tmux/tmux.conf ]; then
+    mv ~/.config/tmux/tmux.conf ~/.config/tmux/tmux.conf.omarchy
 fi
 echo "Done. Undo with omarchy-install-preinstalls."
