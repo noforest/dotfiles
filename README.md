@@ -23,7 +23,8 @@ Three things are detected rather than declared:
   <br>Several can coexist and be chosen at login.
 
 Tested on Arch with dwm. Ubuntu 26.04 LTS is supported, its package lists checked
-name by name against the official archive.
+name by name against the official archive. Omarchy on an Apple Silicon MacBook
+has its own profile, `omarchy-mac`.
 
 > **`man dot`** is the reference: every command, and how to read every line of
 > `dot status`. It is also printed section by section on demand, by
@@ -35,6 +36,7 @@ name by name against the official archive.
 [Everyday use](#everyday-use) ·
 [Arch](#install-on-arch) ·
 [Ubuntu](#install-on-ubuntu) ·
+[Mac](#install-on-a-mac-omarchy) ·
 [Machine settings](#machine-specific-settings) ·
 [Shared folder](#shared-folder) ·
 [Another WM](#adding-a-graphical-environment) ·
@@ -84,6 +86,7 @@ Ubuntu. Only the directory the package lists are read from changes.
 | `gnome` | Tower on the desktop its distribution ships (GNOME on Ubuntu). No dwm. | peripherals, sync |
 | `laptop` | Laptop running dwm. | laptop, x11-dwm, peripherals, backup, sync |
 | `full` | Everything: development, XFCE, Hyprland, virtualisation. | laptop, x11-dwm, peripherals, backup, sync |
+| `omarchy-mac` | Omarchy on an Apple Silicon MacBook, with dwm's keys. Omarchy owns the desktop. | omarchy-mac |
 
 `common` and the detected distribution are always added, so no profile repeats
 them.
@@ -241,6 +244,103 @@ Then see [Machine specific settings](#machine-specific-settings).
 
 `packages/ubuntu/` has no `dev.txt` nor `extra.txt` yet, so the `full` profile
 installs only partially there, silently.
+
+---
+
+## Install on a Mac (Omarchy)
+
+[Omarchy](https://omarchy.org) on an Apple Silicon MacBook, tested for an M3
+Air. Omarchy keeps its desktop, its bar, its menus and its look. The
+`omarchy-mac` profile adds the tools Omarchy lacks, dwm's keys on Hyprland, the
+master layout and no animation.
+
+What changes from a PC:
+
+- **The distribution is Arch Linux ARM.** `dot` reads an aarch64 Arch as
+  `archarm`, whatever its os-release says, so `packages/archarm/` applies and
+  neither the x86 lists nor the `arch` scope do.
+- **The kernel is Aurora,** a fork of Asahi, installed by Omarchy's macOS app.
+  On an M3 the GPU depends on it, and external displays over USB-C stay off
+  on the Air.
+- **The keyboard has Option as Super and Command as Alt,** through
+  `system/omarchy-mac` (hid_apple), so it reads Ctrl, Super, Alt, Space like a
+  PC. Right Command is AltGr. There is no Print Screen key: Super+Shift+S takes
+  a screenshot.
+- **The Hyprland config is Lua** since Omarchy 4. The `omarchy` module links
+  `bindings.lua`, `input.lua`, `looknfeel.lua` and `hyprland.lua` over the
+  stock ones.
+
+### 1. Install Omarchy
+
+From macOS 15 or newer, with the Omarchy installer
+(`brew install omacom/mac/omarchy`, or the DMG of
+[omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer)).
+It shrinks macOS and installs alongside it, on an encrypted disk with no
+recovery key: keep the password.
+
+### 2. Bootstrap
+
+```sh
+git clone --recursive git@github.com:noforest/dotfiles.git \
+    ~/Documents/programming/github-noforest/dotfiles
+cd ~/Documents/programming/github-noforest/dotfiles
+echo omarchy-mac > machine.d/$(hostname).conf
+./dot status        # expect "distro archarm" and "profile omarchy-mac"
+./dot bootstrap
+sudo omarchy-mac-boot-update   # puts hid_apple.conf into the boot image
+reboot
+```
+
+### 3. Remove what Omarchy preinstalls
+
+```sh
+./scripts/omarchy-debloat.sh --dry-run   # the plan, removes nothing
+./scripts/omarchy-debloat.sh
+```
+
+It keeps LibreOffice and removes DHH's other apps, the web apps, Chrome
+(Firefox becomes the default browser), containers, the AI agents and
+dictation. It stops without removing anything if pacman's plan touches the
+`omarchy` package or one of its dependencies. Run it again if an update brings
+launchers back. `omarchy-install-preinstalls` undoes it.
+
+### 4. Keep it working
+
+- **Never run Update > Config nor `omarchy reinstall`.** They rewrite
+  `~/.config/hypr`, through the links, into this repository.
+- **After `omarchy update`,** compare the stock `hyprland.lua` with ours and
+  carry over what is new, then check the bindings:
+
+  ```sh
+  diff /usr/share/omarchy/config/hypr/hyprland.lua ~/.config/hypr/hyprland.lua
+  nvim -l scripts/check-omarchy-bindings.lua   # fails on two binds on one key
+  ```
+
+- `~/.zshrc.local` holds `export TERMINAL=foot` and `alias lock=omarchy-system-lock`.
+- Your terminal configs sit next to Omarchy's as `alacritty.mine.toml`,
+  `ghostty/config.mine` and `kitty.mine.conf`, to copy from. Omarchy's themes
+  rewrite the real ones.
+- fish is set up to try (`fish`), zsh stays the login shell.
+
+The full list of keys is printed by Super+Ctrl+K. The dwm ones:
+
+| Keys | Action |
+|---|---|
+| Super+1..9, Super+Shift+1..9 | Go to a workspace, send the window there |
+| Super+J/K, Super+Shift+J/K | Focus, move in the stack |
+| Super+H/L, Super+I/D | Master width, one more or less master |
+| Super+Return | Swap with the master |
+| Super+T, Super+Shift+T, Super+Ctrl+T | Master left, master on top, rotate the master |
+| Super+M, Super+F, Super+Shift+Space | Monocle, floating workspace, floating window |
+| Super+Tab, Super+A/Z | Previous workspace, workspace left/right |
+| Super+,/; and with Shift | Focus the other monitor, send the window there |
+| Super+Shift+Return, Super+P | Terminal, launcher |
+| Super+G, Super+E, Super+R | Firefox, yazi, displays |
+| Super+Shift+C, Super+Shift+Q, Super+Shift+L | Close, system menu, lock |
+| Super+Shift+S, Super+@ (left of 1) | Screenshot, screen recording |
+| Super+Space, Super+Escape | Omarchy menu, system menu |
+| Super+S, Super+Alt+S | Scratchpad, send to the scratchpad |
+| Super+N, Super+Shift+N | Last notification, dismiss all |
 
 ---
 
