@@ -23,9 +23,20 @@ FALLBACK_PROFILE=laptop
 # never declared in a profile: a machine knows its own distribution, and two
 # sources of truth for it would eventually disagree. $DOT_DISTRO overrides it,
 # which is the only way to dry run another distribution from here.
+#
+# Arch on aarch64 is Arch Linux ARM, whatever its os-release says: Omarchy on a
+# Mac may well call itself `arch`, but the x86 lists (grub, linux, firmware) and
+# the arch scope (ly, an xkb hook) have no business there. It gets its own
+# `archarm` lists, and no distribution scope since system/archarm does not exist.
 distro() {
     [ -n "${DOT_DISTRO:-}" ] && { printf '%s\n' "$DOT_DISTRO"; return 0; }
-    [ -r /etc/os-release ] && (. /etc/os-release && printf '%s\n' "${ID:-unknown}")
+    [ -r /etc/os-release ] || return 0
+    local id
+    id=$(. /etc/os-release && printf '%s\n' "${ID:-unknown}")
+    case "$id:$(uname -m)" in
+        arch:aarch64|archarm:*) id=archarm ;;
+    esac
+    printf '%s\n' "$id"
 }
 
 # The profile to use when the command line does not name one, as
@@ -744,7 +755,8 @@ pkg_wanted() {
 # distribution is unknown, which every caller treats as "cannot tell".
 pkg_installed() {
     case "$(distro)" in
-        arch)   command -v pacman >/dev/null || return 0
+        arch|archarm)
+                command -v pacman >/dev/null || return 0
                 # -debug: split debug packages left by local builds, never listed.
                 pacman -Qqen 2>/dev/null | sort -u; pacman -Qqem 2>/dev/null | grep -v -- "-debug$" | sort -u ;;
         ubuntu|debian)
@@ -763,7 +775,7 @@ cmd_install() {
     [ -n "$native" ] || die "no package to install: $(PKGDIR) is empty for these groups"
     info "  Official packages: $(printf '%s\n' "$native" | wc -l)"
     case "$(distro)" in
-        arch)
+        arch|archarm)
             # pacman refuses the whole transaction over one unknown name, so a
             # package renamed or moved to the AUR would leave a new machine with
             # nothing installed. Unknown names are reported and set aside instead.
@@ -935,16 +947,23 @@ cmd_nvim_setup() {
     fi
     nvim --headless -c 'lua if vim.fn.has("nvim-0.12") == 0 then vim.cmd("cquit 1") end' +qall >/dev/null 2>&1 \
         || die "nvim $(nvim --version | head -1 | cut -d' ' -f2) is too old, the config needs 0.12 or newer$(
-            [ "$(distro)" = arch ] || printf ' (scripts/ubuntu-install-neovim.sh)')"
+            case "$(distro)" in arch|archarm) ;; *) printf ' (scripts/ubuntu-install-neovim.sh)' ;; esac)"
 
     # command:what it is for. fd is `fdfind` on Debian, either name will do.
     local need missing="" cmd
     for need in git:plugins curl:mason unzip:mason cc:treesitter-parsers tree-sitter:treesitter-parsers \
-                node:typescript-server npm:typescript-server python3:pyrefly go:sqls java:jdtls \
-                rustc:rust_analyzer rg:telescope latexmk:vimtex; do
+                python3:pyrefly rustc:rust_analyzer rg:telescope latexmk:vimtex; do
         cmd=${need%%:*}
         command -v "$cmd" >/dev/null || missing="$missing $cmd(${need#*:})"
     done
+    # Optional: the config only installs these servers where their toolchain is
+    # (lazy.lua), so a machine without Java or Go just goes without jdtls or sqls.
+    local skipped=""
+    for need in npm:ts_ls,bashls,jsonls,yamlls go:sqls java:jdtls; do
+        cmd=${need%%:*}
+        command -v "$cmd" >/dev/null || skipped="$skipped ${need#*:}"
+    done
+    [ -z "$skipped" ] || warn "no toolchain, skipped:$skipped"
     command -v fd >/dev/null || command -v fdfind >/dev/null || missing="$missing fd(snacks)"
     # Debian ships venv apart from python3, and mason installs pyrefly in one
     python3 -c 'import venv, ensurepip' 2>/dev/null || missing="$missing python3-venv(pyrefly)"
