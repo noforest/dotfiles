@@ -31,7 +31,8 @@ pdf = [
 	{ run = 'jopdf %s1',   desc = "Jopdf",            orphan = true, for = "linux" },
 ]
 image = [
-	{ run = 'qimgv %s1',         desc = "qimgv (default)", orphan = true, for = "linux" },
+	# omaview is Omarchy's own viewer, so it only takes over on the Omarchy Mac.
+	{ run = 'if command -v omaview >/dev/null; then omaview open %s1; else qimgv %s1; fi', desc = "omaview on Omarchy, else qimgv (default)", orphan = true, for = "linux" },
 	{ run = 'ristretto.sh %s1',  desc = "Ristretto",       orphan = true, for = "linux" },
 	{ run = 'firefox %s1',       desc = "Firefox",         orphan = true, for = "linux" },
 ]
