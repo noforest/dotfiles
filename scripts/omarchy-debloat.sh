@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Removes the applications Omarchy preinstalls that this setup does not use, and
+# keeps Omarchy's updates from bringing them back.
+#
+# Omarchy has no way to skip them at install time, and its own
+# omarchy-remove-preinstalls is all or nothing (it takes LibreOffice too). This
+# goes through the same pieces with a list of its own:
+#
+#   1. works out what pacman would remove (`pacman -Rs --print`) and stops,
+#      removing nothing, if that touches the omarchy package or anything it
+#      depends on, read from this machine with pactree, not from a list here;
+#   2. shows the packages, the web apps and the TUIs, then asks;
+#   3. removes the web apps and TUI launchers, the packages, and Chrome's
+#      policies, makes Firefox the default browser, masks the browser prewarm
+#      service, and sets the flag Omarchy's migrations check before reinstalling.
+#
+# Run it with --dry-run first: it prints the plan and stops before step 3.
+# Undo with omarchy-install-preinstalls, then reinstall what you miss.
+# Running it again only removes what came back (Omarchy issue #7107: an update
+# may restore some launchers).
+set -euo pipefail
+
+# What goes. Anything not installed is skipped.
+REMOVE=(
+    # DHH's preinstalls, as in omarchy-remove-preinstalls minus libreoffice-fresh
+    aether cliamp pinta obsidian omacut monologue omacalc omawrite hype signed
+    fantasi flowtunes gliff tobi-try disktree-bin
+    # Chrome goes, Firefox stays (packages/archarm/desktop.txt)
+    google-chrome
+    # Containers, AI agents and dictation
+    docker docker-buildx docker-compose ufw-docker podman crun
+    herdr pi-coding-agent playwright-cli superwhisper-bin omarchy-local-ai
+    # finds no display to record on Apple Silicon, Omarchy uses wf-recorder there
+    gpu-screen-recorder
+)
+# Kept on purpose, never in REMOVE: libreoffice-fresh, foot (default terminal),
+# plain (default editor), folio (file manager), papers, omaview, localsend, and
+# qemu-user-static-binfmt (x86 binaries through FEX on a Mac).
+
+DRY_RUN=0
+case "${1:-}" in
+    --dry-run) DRY_RUN=1 ;;
+    "") ;;
+    *) echo "usage: $0 [--dry-run]" >&2; exit 2 ;;
+esac
+
+die() { echo "error: $*" >&2; exit 1; }
+[ "$(id -u)" -ne 0 ] || die "run it as your user, it calls sudo itself"
+for cmd in pacman pactree omarchy-webapp-remove-all omarchy-tui-remove-all omarchy-remove-browser; do
+    command -v "$cmd" >/dev/null || die "$cmd not found: is this an Omarchy machine?"
+done
+pacman -Qq omarchy >/dev/null 2>&1 || die "the omarchy package is not installed"
+
+# 1. The plan, and the hard stop.
+installed=$(comm -12 <(printf '%s\n' "${REMOVE[@]}" | sort -u) <(pacman -Qq | sort -u))
+plan=""
+if [ -n "$installed" ]; then
+    # shellcheck disable=SC2086
+    # -n (nosave) may not be combined with --print, and changes nothing to the set
+    plan=$(pacman -Rs --print --print-format '%n' $installed) \
+        || die "pacman refuses this removal (see above), nothing removed"
+fi
+protected=$(pactree -u omarchy | sort -u)
+forbidden=$(comm -12 <(printf '%s\n' "$plan" | sort -u) <(printf '%s\n' "$protected"))
+[ -z "$forbidden" ] || die "this would remove what omarchy needs, nothing removed: $(echo $forbidden)"
+
+# 2. Show it, and ask.
+webapps=$(grep -lE 'Exec=omarchy-(launch-webapp|webapp-handler)' ~/.local/share/applications/*.desktop 2>/dev/null \
+    | xargs -r -n1 basename | sed 's/\.desktop$//' || true)
+echo "Packages pacman will remove (with the dependencies nothing else needs):"
+printf '  %s\n' ${plan:-"(none installed)"}
+echo "Web app launchers, including any you made yourself:"
+printf '  %s\n' ${webapps:-"(none)"}
+echo "Also: the TUI launchers, Chrome's policies, the browser prewarm service (masked),"
+echo "Firefox as the default browser, and ~/.local/state/omarchy/preinstalls-removed."
+[ "$DRY_RUN" -eq 0 ] || { echo "Dry run, nothing removed."; exit 0; }
+printf 'Remove all of it? [y/N] '
+read -r answer
+case "$answer" in [yY]*) ;; *) echo "Nothing removed."; exit 0 ;; esac
+
+# 3. Remove. The flag first, so a migration running meanwhile already sees it.
+mkdir -p ~/.local/state/omarchy
+touch ~/.local/state/omarchy/preinstalls-removed
+omarchy-webapp-remove-all
+omarchy-tui-remove-all
+if printf '%s\n' "$installed" | grep -qx google-chrome; then
+    omarchy-remove-browser chrome   # its policies and flags, and the package
+    installed=$(printf '%s\n' "$installed" | grep -vx google-chrome || true)
+fi
+if [ -n "$installed" ]; then
+    # shellcheck disable=SC2086
+    sudo pacman -Rns --noconfirm $installed
+fi
+systemctl --user mask --now omarchy-browser-prewarm.service 2>/dev/null || true
+if command -v firefox >/dev/null; then
+    env -u BROWSER XDG_CURRENT_DESKTOP= xdg-settings set default-web-browser firefox.desktop
+fi
+echo "Done. Undo with omarchy-install-preinstalls."
