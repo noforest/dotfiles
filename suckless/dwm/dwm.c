@@ -2354,12 +2354,22 @@ unmapnotify(XEvent *e)
 {
 	Client *c;
 	XUnmapEvent *ev = &e->xunmap;
+	Window focused;
+	int revert;
 
 	if ((c = wintoclient(ev->window))) {
 		if (ev->send_event)
 			setclientstate(c, WithdrawnState);
 		else
 			unmanage(c, 0);
+	} else {
+		/* An unmanaged window that took the keyboard, such as flameshot's
+		 * capture screen, leaves the focus on the root when it closes.
+		 * Nothing tells dwm, so the selected window stayed deaf to the
+		 * keyboard until the next change of tag. */
+		XGetInputFocus(dpy, &focused, &revert);
+		if (focused == root || focused == PointerRoot || focused == None)
+			focus(NULL);
 	}
 }
 
