@@ -576,6 +576,10 @@ require("lazy").setup({
 
     {
         'nvim-telescope/telescope.nvim',
+        -- Only reached through :Telescope (lua/plugins/keymaps.lua) and the
+        -- <C-f> its config maps, so it no longer loads at startup.
+        cmd = "Telescope",
+        keys = { "<C-f>" },
         dependencies = { 'nvim-lua/plenary.nvim' },
         config = function()
             local telescope = require("telescope")
@@ -1421,6 +1425,7 @@ require("lazy").setup({
     {
         "jake-stewart/multicursor.nvim",
         branch = "1.0",
+        event = "VeryLazy", -- right after startup, its mappings are many
         config = function()
             local mc = require("multicursor-nvim")
             mc.setup()
@@ -1525,6 +1530,7 @@ require("lazy").setup({
 
     {
         'MeanderingProgrammer/render-markdown.nvim',
+        ft = "markdown",
         -- dependencies = { 'nvim-treesitter/nvim-treesitter', 'nvim-tree/nvim-web-devicons', '3rd/image.nvim' },
         dependencies = { 'nvim-treesitter/nvim-treesitter', 'nvim-tree/nvim-web-devicons' },
 
@@ -1549,6 +1555,7 @@ require("lazy").setup({
 
     {
         'numToStr/Comment.nvim',
+        event = "VeryLazy",
         opts = {
             -- Block comments on gC like VSCodeVim, instead of the default gb
             toggler = { block = 'gCc' },
@@ -1810,7 +1817,45 @@ require("lazy").setup({
                     topdelete = { text = '—' },
                     changedelete = { text = '~' },
                 },
+                current_line_blame = false,
+                on_attach = function(bufnr)
+                    local gs = package.loaded.gitsigns
+
+                    -- Local mapping function
+                    local function map(mode, l, r, opts)
+                        opts = opts or {}
+                        opts.buffer = bufnr
+                        vim.keymap.set(mode, l, r, opts)
+                    end
+
+                    -- Navigation shortcuts
+                    map('n', '<leader>hn', function()
+                        if vim.wo.diff then return ']c' end
+                        vim.schedule(function() gs.next_hunk() end)
+                        return '<Ignore>'
+                    end, { expr = true })
+
+                    map('n', '<leader>hN', function()
+                        if vim.wo.diff then return '[c' end
+                        vim.schedule(function() gs.prev_hunk() end)
+                        return '<Ignore>'
+                    end, { expr = true })
+
+                    -- Actions
+                    -- map({ 'n', 'v' }, '<leader>hs', ':Gitsigns stage_hunk<CR>')
+                    map({ 'n', 'v' }, '<leader>hr', ':Gitsigns reset_hunk<CR>')
+                    -- map('n', '<leader>hR', gs.reset_buffer)
+                    map('n', '<leader>hu', gs.undo_stage_hunk)
+                    map({'n', 'v'}, '<leader>hp', gs.preview_hunk)
+                    -- map('n', '<leader>hb', function() gs.blame_line { full = true } end)
+                    -- map('n', '<leader>hB', gs.blame)
+                    -- map('n', '<leader>tB', gs.toggle_current_line_blame)
+                    -- map('n', '<leader>hd', gs.diffthis)
+                    -- map('n', '<leader>hD', function() gs.diffthis('~') end)
+                end
             }
+            -- One setup only: a second one in lua/plugins/keymaps.lua started again
+            -- from gitsigns' defaults and dropped the signs above.
         end,
 
     },
@@ -2028,7 +2073,7 @@ require("lazy").setup({
     --     end,
     -- },
 
-    {'akinsho/git-conflict.nvim', version = "*", config = true},
+    {'akinsho/git-conflict.nvim', version = "*", config = true, event = "BufReadPre"},
 
     {
         "NeogitOrg/neogit",
@@ -2077,6 +2122,11 @@ require("lazy").setup({
 
     {
         'nvim-lualine/lualine.nvim',
+        -- laststatus is 0 (lua/options.lua): the statusline only shows in
+        -- zen-mode, which sets it to 3. Hence no load at startup, and lualine's
+        -- own refresh rate instead of 10 ms, a redraw timer firing 100 times a
+        -- second for a bar that is hidden.
+        event = "VeryLazy",
         dependencies = { 'nvim-tree/nvim-web-devicons' },
         config = function()
             require('lualine').setup {
@@ -2093,11 +2143,6 @@ require("lazy").setup({
                     always_divide_middle = true,
                     always_show_tabline = true,
                     globalstatus = false,
-                    refresh = {
-                        statusline = 10,
-                        tabline = 10,
-                        winbar = 10,
-                    }
                 },
                 sections = {
                     lualine_a = { 'mode' },
@@ -2178,11 +2223,9 @@ require("lazy").setup({
     -- },
 
 
-    { "moll/vim-bbye" },
+    { "moll/vim-bbye", cmd = { "Bdelete", "Bwipeout" } },
 
-    { "mbbill/undotree" },
-
-    { "hrsh7th/cmp-path" },
+    { "mbbill/undotree", cmd = "UndotreeToggle" },
 
     {
         "folke/persistence.nvim",
@@ -2243,11 +2286,13 @@ require("lazy").setup({
     -- { 'akinsho/toggleterm.nvim', version = "*", config = true },
 
     {
-        'jghauser/follow-md-links.nvim'
+        'jghauser/follow-md-links.nvim',
+        ft = "markdown",
     },
 
     {
         "folke/todo-comments.nvim",
+        event = "BufReadPost",
         dependencies = { "nvim-lua/plenary.nvim" },
         opts = {
             signs = true,
@@ -3001,7 +3046,7 @@ require("lazy").setup({
     },
 
 
-    { "tpope/vim-fugitive" },
+    { "tpope/vim-fugitive", cmd = { "G", "Git" } },
 
     -- {
     --     'kristijanhusak/vim-dadbod-ui',
@@ -3171,11 +3216,12 @@ require("lazy").setup({
 
 
     -- Lua
-    { "shortcuts/no-neck-pain.nvim" },
+    { "shortcuts/no-neck-pain.nvim", cmd = "NoNeckPain" },
 
     -- Lua
     {
         "folke/zen-mode.nvim",
+        cmd = "ZenMode",
         opts = {
             window = {
                 backdrop = 0.95, -- shade the backdrop of the Zen window. Set to 1 to keep the same as Normal
@@ -3231,6 +3277,7 @@ require("lazy").setup({
     },
     {
         "xzbdmw/colorful-menu.nvim",
+        lazy = true, -- required by blink's menu when it first draws
         config = function()
             -- You don't need to set these options.
             require("colorful-menu").setup({
@@ -3339,22 +3386,15 @@ require("lazy").setup({
             -- build = 'cargo build --release',
             enabled = true, --------------------------------------------------------------------------------------------------------------------------------
             dependencies = {
-
-                "hrsh7th/nvim-cmp",
-
+                -- nvim-cmp used to come along only for autopairs' confirm_done
+                -- hook. blink completes on its own, and auto_brackets below
+                -- adds the parentheses after a function.
                 {
                     "windwp/nvim-autopairs",
                     opts = {
                         fast_wrap = {},
                         disable_filetype = { "TelescopePrompt", "vim" },
                     },
-                    config = function(_, opts)
-                        require("nvim-autopairs").setup(opts)
-
-                        -- setup cmp for autopairs
-                        local cmp_autopairs = require("nvim-autopairs.completion.cmp")
-                        require("cmp").event:on("confirm_done", cmp_autopairs.on_confirm_done)
-                    end,
                 },
                 { 'L3MON4D3/LuaSnip',            version = 'v2.*' }, -- used only for .tex files
                 { "rafamadriz/friendly-snippets" },
@@ -3787,7 +3827,7 @@ require("lazy").setup({
         },
 
 
-        {"nanotee/sqls.nvim"},
+        { "nanotee/sqls.nvim", ft = "sql" },
 
         -- OVERHAUL OF MY LSP CONFIG
 
