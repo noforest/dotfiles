@@ -866,33 +866,18 @@ require("lazy").setup({
         lazy = false,
 
         config = function()
-            -- careful, I edited the source code by hand to add the line ["<cr>"] = "open",
-            -- in the file "neo-tree.nvim/lua/neo-tree/sources/filesystem/lib/filter.lua", after the function 
-            --     close_clear_filter = function(_state, _scroll_padding)
-            --[[ 
-
-            open = function(state_)
-                local fs_cmds = require("neo-tree.sources.filesystem.commands")
-                local utils = require("neo-tree.utils")
-
-                -- Gets the active buffer before opening
-                local bufnr_before = vim.api.nvim_get_current_buf()
-
-                -- Calls Neo-tree's native open command
-                fs_cmds.open(state_)
-
-                -- Gets the active buffer after opening
-                local bufnr_after = vim.api.nvim_get_current_buf()
-
-                -- Deletes the No Name buffers left behind
+            -- <cr> in the filter popup opens the file under the cursor, then
+            -- deletes the No Name buffers left behind. neo-tree takes a function
+            -- in fuzzy_finder_mappings, so neo-tree's own code is left untouched.
+            local function open_from_filter(state)
+                require("neo-tree.sources.filesystem.commands").open(state)
+                local current = vim.api.nvim_get_current_buf()
                 for _, b in ipairs(vim.api.nvim_list_bufs()) do
-                    if vim.api.nvim_buf_get_name(b) == "" and b ~= bufnr_after then
+                    if vim.api.nvim_buf_get_name(b) == "" and b ~= current then
                         vim.api.nvim_buf_delete(b, { force = true })
                     end
                 end
             end
-
-            ]]
 
             -- Configuration for the move/rename events
             local function on_move(data)
@@ -1131,7 +1116,7 @@ require("lazy").setup({
                         -- ['<key>'] = function(state) ... end,
                       },
                       fuzzy_finder_mappings = { -- define keymaps for filter popup window in fuzzy_finder_mode
-                        ["<cr>"] = "open", --<<<------------------------------------------- CUSTOM COMMAND (see the comment above)
+                        ["<cr>"] = open_from_filter, -- see open_from_filter in config above
                         ["<down>"] = "move_cursor_down",
                         ["<C-n>"] = "move_cursor_down",
                         ["<up>"] = "move_cursor_up",
