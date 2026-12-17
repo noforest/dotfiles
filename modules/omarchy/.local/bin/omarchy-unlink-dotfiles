@@ -1,0 +1,26 @@
+#!/bin/bash
+# Omarchy resets its configs with cp, and cp writes through a symlink: a reset
+# of a file that `dot link` linked would rewrite the dotfiles repository. This
+# turns every link a reset can reach into a plain copy of the same content, so
+# the reset only changes ~. `dot link omarchy-mac` links the files again and
+# keeps Omarchy's versions as .bak-<date>.
+set -euo pipefail
+
+reachable() {
+    if [[ -d /etc/skel ]]; then (cd /etc/skel && find . -type f -printf '%P\n'); fi
+    local conf=${OMARCHY_PATH:-/usr/share/omarchy}/config
+    if [[ -d $conf ]]; then (cd "$conf" && find . -type f -printf '.config/%P\n'); fi
+}
+
+n=0
+while IFS= read -r rel; do
+    f=$HOME/$rel
+    [[ -L $f && -f $f ]] || continue
+    cp -p --remove-destination -- "$(readlink -f -- "$f")" "$f"
+    echo "Unlinked ~/$rel"
+    n=$((n + 1))
+done < <(reachable | sort -u)
+
+if ((n)); then
+    echo "The reset can't reach the dotfiles repository now. To get your files back: dot link omarchy-mac"
+fi

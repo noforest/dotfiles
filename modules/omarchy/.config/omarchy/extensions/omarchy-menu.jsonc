@@ -1,0 +1,9 @@
+{
+  // Your own rows for the Omarchy menu. Omarchy's own copy of this file lists
+  // every field: /usr/share/omarchy/config/omarchy/extensions/omarchy-menu.jsonc
+  //
+  // Update > Config > Hyprland resets ~/.config/hypr, whose files are links into
+  // the dotfiles repository. Turn them into copies first, so the reset stays out
+  // of the repository. `dot link omarchy-mac` brings them back.
+  "update.config.hyprland": {"label":"Hyprland","action":"omarchy-launch-floating-terminal-with-presentation '\"$HOME\"/.local/bin/omarchy-unlink-dotfiles && omarchy-refresh-hyprland'"},
+}

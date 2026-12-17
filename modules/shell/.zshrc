@@ -399,6 +399,19 @@ img2pdf() {
 }
 
 #################################################################
+# Omarchy (omarchy-mac): a reset copies its defaults through the dotfiles links
+# into the repository. Turn those links into copies first,
+# `dot link omarchy-mac` links them again.
+if (( $+commands[omarchy] )); then
+    omarchy() {
+        case "$1 $2" in
+            reinstall*|"refresh hyprland"|"refresh config") omarchy-unlink-dotfiles || return ;;
+        esac
+        command omarchy "$@"
+    }
+fi
+
+#################################################################
 # config for tmux
 
 # export TERM="tmux-256color"

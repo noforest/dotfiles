@@ -306,8 +306,13 @@ launchers back. `omarchy-install-preinstalls` undoes it.
 
 ### 4. Keep it working
 
-- **Never run Update > Config nor `omarchy reinstall`.** They rewrite
-  `~/.config/hypr`, through the links, into this repository.
+- **Resets are fenced off from the repository.** Omarchy resets its configs
+  with `cp`, which writes through a link into this repository. Update > Config >
+  Hyprland, `omarchy reinstall` and `omarchy refresh hyprland` or `config` first
+  run `omarchy-unlink-dotfiles`, which turns the links they reach into plain
+  copies. `dot link omarchy-mac` links them again afterwards. Only the menu entry
+  and the `omarchy` command in zsh are fenced: calling `omarchy-reinstall` and
+  the like directly is not.
 - **After `omarchy update`,** compare the stock `hyprland.lua` with ours and
   carry over what is new, then check the bindings:
 
