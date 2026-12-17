@@ -93,6 +93,35 @@ opt.backspace = "indent,eol,start" -- allow backspace on indent, end of line or 
 -- clipboard
 opt.clipboard:append("unnamedplus") -- use system clipboard as default register
 
+-- Over SSH the server has no X or Wayland display, so nvim finds no clipboard
+-- provider ("clipboard: No provider"). Yanks then go out as OSC 52, which the
+-- terminal of the machine the user sits at puts in its clipboard, through tmux
+-- and its tmux-clip hook. nvim picks OSC 52 by itself only when 'clipboard' is
+-- empty, and it is unnamedplus here. Reading the clipboard back through OSC 52
+-- waits on the terminal, and Alacritty only allows copying, so p puts back the
+-- last yank of this nvim. Ctrl+Shift+V pastes the local clipboard.
+if vim.env.SSH_TTY and not (vim.env.DISPLAY or vim.env.WAYLAND_DISPLAY) then
+    local ok, osc52 = pcall(require, "vim.ui.clipboard.osc52") -- nvim 0.10+
+    if ok then
+        local last = { {}, "v" }
+        local function copy(reg)
+            local send = osc52.copy(reg)
+            return function(lines, regtype)
+                last = { lines, regtype }
+                send(lines)
+            end
+        end
+        local function paste()
+            return last
+        end
+        vim.g.clipboard = {
+            name = "OSC 52",
+            copy = { ["+"] = copy("+"), ["*"] = copy("*") },
+            paste = { ["+"] = paste, ["*"] = paste },
+        }
+    end
+end
+
 -- split windows
 opt.splitright = true -- split vertical window to the right
 opt.splitbelow = true -- split horizontal window to the bottom
