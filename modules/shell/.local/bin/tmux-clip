@@ -1,0 +1,18 @@
+#!/bin/sh
+# Copy stdin to the clipboard of the machine the user is sitting at. Called by
+# tmux: the pane-set-clipboard hook and tmux-yank's copy command (.tmux.conf).
+#
+# xclip needs an X display, and a tmux server started from an SSH login has
+# none: every copy failed with "Can't open display: (null)", reported by the
+# hook as "returned 1". Without a display, the text is sent as an OSC 52
+# sequence written straight to the tty of the attached client (tmux's own
+# forwarding is turned off by Ms@ in .tmux.conf), and the terminal on the
+# local PC puts it in its clipboard, through SSH.
+#
+# A server started on the desktop keeps its DISPLAY, so a client attached to
+# it later over SSH still copies to the desktop's X clipboard.
+if [ -n "${DISPLAY-}" ]; then
+	exec xclip -selection clipboard -i
+fi
+tty=$(tmux display-message -p '#{client_tty}') && [ -n "$tty" ] || exit 1
+printf '\033]52;c;%s\a' "$(base64 -w0)" >"$tty"

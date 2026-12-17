@@ -19,13 +19,28 @@ case "$1" in
 esac
 
 
+# Without a display okular quits at once, its error sent to /dev/null below,
+# and nothing opened without a word. Under tmux, .zshrc takes the display from
+# the client before each command; this is left for an SSH login.
+if [ -z "${DISPLAY-}${WAYLAND_DISPLAY-}" ]; then
+    echo "pdf: no display to open okular on (DISPLAY and WAYLAND_DISPLAY unset)" >&2
+    exit 1
+fi
+
+# dbus-send rather than qdbus: Ubuntu keeps qdbus in qt6-tools, outside
+# $PATH ("qdbus: not found"), whereas dbus-send comes with dbus itself on
+# every distribution.
+#
 # One call takes every file: several calls racing each other all find no
 # instance yet and each start their own okular.
-instance=$(qdbus | awk '/org.kde.okular-/ {print $1; exit}')
+instance=$(dbus-send --session --print-reply --type=method_call \
+        --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>/dev/null |
+    awk '/"org\.kde\.okular-/ {gsub(/"/, "", $2); print $2; exit}')
 if [ -z "$instance" ]; then
     okular "$@" >/dev/null 2>&1 &
 else
     for file in "$@"; do
-        qdbus "$instance" /okularshell org.kde.okular.openDocument "file://$(realpath "$file")" >/dev/null 2>&1
+        dbus-send --session --type=method_call --dest="$instance" /okularshell \
+            org.kde.okular.openDocument string:"file://$(realpath "$file")" >/dev/null 2>&1
     done
 fi

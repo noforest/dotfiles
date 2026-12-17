@@ -1,0 +1,14 @@
+[Desktop Entry]
+# The default PDF handler of mimeapps.list. It used to name
+# userapp-pdf-46AZQ3.desktop, which "Open with > custom command" wrote on one
+# Arch machine and nothing versioned: everywhere else xdg-open fell back to
+# whatever the distribution ships (Papers on Ubuntu). Through the `pdf`
+# wrapper, a PDF opened from a browser or a file manager joins the running
+# okular as a tab, like one opened from yazi.
+Type=Application
+Name=Okular (tabs)
+Exec=pdf %F
+Icon=okular
+MimeType=application/pdf;
+Terminal=false
+NoDisplay=true

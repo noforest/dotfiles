@@ -1,6 +1,11 @@
+# Every entry names a .desktop file that exists on Arch and Ubuntu alike, or
+# lists one per distribution: the first that is installed wins. Names written
+# by "Open with > custom command" (userapp-*.desktop) exist on one machine
+# only, and an entry naming a missing file is skipped: PDF and HTML went to
+# Papers and Brave on Ubuntu instead of okular and Firefox.
+# Firefox is firefox.desktop on Arch, firefox_firefox.desktop as a snap.
 [Added Associations]
-text/html=firefox-15.desktop;firefox-14.desktop;
-application/pdf=okularApplication_pdf.desktop;firefox.desktop;userapp-nohup okular -- unique-2ZLUN3.desktop;userapp-Firefox-B31122.desktop;userapp-pdf-46AZQ3.desktop;
+application/pdf=pdf.desktop;okularApplication_pdf.desktop;
 image/jpeg=qimgv.desktop;
 image/png=qimgv.desktop;
 application/x-shellscript=nvim.desktop;
@@ -10,15 +15,15 @@ video/x-matroska=vlc.desktop;
 video/mp4=vlc.desktop;
 
 [Default Applications]
-text/html=firefox-15.desktop;
-x-scheme-handler/http=firefox.desktop
-x-scheme-handler/https=firefox.desktop
+text/html=firefox.desktop;firefox_firefox.desktop;
+x-scheme-handler/http=firefox.desktop;firefox_firefox.desktop;
+x-scheme-handler/https=firefox.desktop;firefox_firefox.desktop;
 x-scheme-handler/claude-cli=claude-code-url-handler.desktop
-application/pdf=userapp-pdf-46AZQ3.desktop
+x-scheme-handler/claude=com.anthropic.Claude.desktop
+application/pdf=pdf.desktop;okularApplication_pdf.desktop;
 image/jpeg=qimgv.desktop
 image/png=qimgv.desktop
 text/markdown=nvim.desktop
 video/mpeg=vlc.desktop
 video/x-matroska=vlc.desktop
-x-scheme-handler/claude=com.anthropic.Claude.desktop
 video/mp4=vlc.desktop

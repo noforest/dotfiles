@@ -422,6 +422,48 @@ export COLORTERM=truecolor
 #    exec tmux
 # fi
 
+# A pane keeps the display of whoever created it: in a server started from an
+# SSH login, okular, libreoffice and what yazi opens failed with "Failed to open
+# display" even when typed in a ghostty on the desktop. tmux's
+# update-environment does not help: it only rewrites the session's environment
+# when a client attaches, so a pane created before that never sees the change,
+# and the session keeps the last client's values after that client detaches
+# (a session left with -DISPLAY by an SSH attach while the only client left was
+# the desktop's). Before each command, the display is taken from the client
+# the user is typing in instead: the desktop's gives :0, an SSH one gives none,
+# which keeps nvim and tmux-clip copying through OSC 52 to the machine the user
+# is sitting at.
+# The XDG_* session variables follow too (tmux's update-environment lists them
+# as per-client as well): a pane born over SSH has XDG_SESSION_TYPE=tty and no
+# XDG_CURRENT_DESKTOP, from which Qt and LibreOffice pick X11 and their
+# desktop-less look even with the Wayland socket at hand.
+# XDG_DATA_DIRS is taken when the client has it, never removed: no pane had
+# one, so xdg-open from yazi or nvim could not see the .desktop files of snaps
+# under /var/lib/snapd/desktop, and an HTML file went to Brave instead of the
+# Firefox snap that mimeapps.list names.
+# PULSE_SERVER follows the same way: ~/.zshenv sets it in an SSH login to the
+# socket forwarded from the machine the user came from, and a server started
+# there kept it after that SSH session ended, so mpv from yazi on the desktop
+# got "Connection refused" from the dead socket and exited with no sound. The
+# desktop's client has none, which leaves mpv on the local PipeWire.
+# A program keeps what it was started with: a yazi or nvim started before the
+# client changed, or in a shell that predates this hook, still has no display.
+if [[ -n ${TMUX-} ]]; then
+    _tmux_client_display() {
+        local pid=$(tmux display-message -p '#{client_pid}' 2>/dev/null) var
+        [[ -n $pid && -r /proc/$pid/environ ]] || return
+        unset DISPLAY WAYLAND_DISPLAY XAUTHORITY \
+            XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP PULSE_SERVER
+        for var in ${(0)"$(</proc/$pid/environ)"}; do
+            [[ $var == (DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP|XDG_SESSION_DESKTOP|XDG_DATA_DIRS|PULSE_SERVER)=* ]] &&
+                export "$var"
+        done
+        return 0
+    }
+    autoload -Uz add-zsh-hook
+    add-zsh-hook preexec _tmux_client_display
+fi
+
 
 #################################################################
 
