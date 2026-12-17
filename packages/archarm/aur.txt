@@ -1,3 +1,4 @@
-visual-studio-code-bin
 claude-code
 opencode-bin
+qimgv
+visual-studio-code-bin
