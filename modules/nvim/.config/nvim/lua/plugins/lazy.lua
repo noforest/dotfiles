@@ -1773,7 +1773,8 @@ require("lazy").setup({
             vim.g.treesitter_parsers = {
                 'lua', 'python', 'bash', 'markdown', 'markdown_inline',
                 'javascript', 'c', 'cpp', 'vim', 'vimdoc', 'query', 'rust',
-                'typescript', 'java', 'zsh', 'git_config'
+                'typescript', 'java', 'zsh', 'git_config',
+                'json', 'yaml', 'toml', 'csv'
             }
             require('nvim-treesitter').install(vim.g.treesitter_parsers)
 
@@ -3823,9 +3824,9 @@ require("lazy").setup({
                         "--pch-storage=memory",
                         },
                         filetypes = { "c", "cpp", "objc", "objcpp", "cuda", "proto" },
-                        root_dir = vim.fs.dirname(vim.fs.find({
-                            'compile_commands.json', '.clangd', '.git'
-                        }, { upward = true })[1]),
+                        -- Found from each buffer. A root_dir computed here was
+                        -- searched once, from the startup directory, for every file.
+                        root_markers = { 'compile_commands.json', '.clangd', '.git' },
                         -- NOTE: this is where semantic greying can be disabled globally
                         -- on_init = function(client)
                         --     client.server_capabilities.semanticTokensProvider = nil
@@ -3842,9 +3843,7 @@ require("lazy").setup({
 
                     jdtls = {
                         filetypes = { "java" },
-                        root_dir = vim.fs.dirname(vim.fs.find({
-                            'pom.xml', 'build.gradle', '.git'
-                        }, { upward = true })[1]),
+                        root_markers = { 'pom.xml', 'build.gradle', '.git' },
                         settings = {
                             java = {
                                 signatureHelp = { enabled = true };
@@ -3852,6 +3851,13 @@ require("lazy").setup({
                             }
                         }
                     },
+
+                    -- Shell, Markdown and data files
+                    bashls = {},
+                    marksman = {},
+                    jsonls = {},
+                    yamlls = {},
+                    taplo = {},
 
                     -- pyrefly rather than pyright: on np.random.choice pyright takes 3-4 s
                     -- per hover / signatureHelp, uncached, and completion waits behind it.
@@ -3972,11 +3978,22 @@ require("lazy").setup({
                     float = { border = "rounded" }
                 })
 
-                -- Setup Mason
-                require('mason').setup()
+                -- Mason installs a server only where what it needs is there: the
+                -- npm packages need npm, jdtls Java and sqls Go. A machine without
+                -- them goes without those servers instead of failing to install
+                -- them. clangd comes from the distribution when it is on the PATH:
+                -- mason has no arm64 build of it. mason itself is set up by its
+                -- own spec (config = true).
+                local needs = { ts_ls = "npm", bashls = "npm", jsonls = "npm", yamlls = "npm", jdtls = "java", sqls = "go" }
+                local function have(cmd) return vim.fn.executable(cmd) == 1 end
+                local ensure = {}
+                for name in pairs(opts.servers) do
+                    if (not needs[name] or have(needs[name])) and not (name == "clangd" and have("clangd")) then
+                        table.insert(ensure, name)
+                    end
+                end
                 require('mason-lspconfig').setup({
-                    ensure_installed = vim.tbl_keys(opts.servers),
-                    automatic_installation = true,
+                    ensure_installed = ensure,
                     -- a pyright left installed in mason would attach next to pyrefly
                     automatic_enable = { exclude = { "pyright" } },
                 })
@@ -3989,8 +4006,20 @@ require("lazy").setup({
                         capabilities = get_capabilities_for_server(name),
                     })
                 end
+                -- automatic_enable only enables what mason installed
+                if have("clangd") then vim.lsp.enable("clangd") end
 
             end,
         }
+}, {
+    -- A notice each time a file of this config is saved, then a reload
+    change_detection = { notify = false },
+    performance = {
+        rtp = {
+            -- Runtime plugins nobody calls. matchparen.nvim replaces the built-in
+            -- matchparen, and netrw is turned off in lua/options.lua.
+            disabled_plugins = { "gzip", "tarPlugin", "tohtml", "tutor", "zipPlugin", "netrwPlugin", "matchparen" },
+        },
+    },
 })
 
