@@ -59,10 +59,10 @@ export PATH="$HOME/.local/bin:$PATH"
 
 eval "$(zoxide init bash)"
 
-eval "$(atuin init bash --disable-up-arrow)"
+command -v atuin >/dev/null && eval "$(atuin init bash --disable-up-arrow)"
 
 [[ -f ~/.bash-preexec.sh ]] && source ~/.bash-preexec.sh
-. "$HOME/.cargo/env"
+[ -r "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
 
 [ -r "$HOME/Documents/enseirb/s8/prog_multicoeur_et_gpu/easypap-ecole/script/easypap-completion.bash" ] && \

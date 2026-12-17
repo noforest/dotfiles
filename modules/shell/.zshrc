@@ -234,7 +234,7 @@ fi
 
 export PS1='[\u@\h] \W :: $(git branch --show-current 2>/dev/null)> '
 eval "$(zoxide init zsh)"
-eval "$(atuin init zsh --disable-up-arrow)"
+(( $+commands[atuin] )) && eval "$(atuin init zsh --disable-up-arrow)"
 eval "$(starship init zsh)"
 # export STARSHIP_CONFIG=~/.config/starship/customstarship_purple.toml
 export STARSHIP_CONFIG=~/.config/starship/customstarship.toml
