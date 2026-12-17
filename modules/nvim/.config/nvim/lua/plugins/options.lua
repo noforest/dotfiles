@@ -54,9 +54,6 @@ require("catppuccin").setup({
 })
 
 
--- setup must be called before loading
-vim.cmd.colorscheme "catppuccin"
-
 vim.cmd("colorscheme catppuccin-mocha") -- set color theme
 -- vim.cmd("colorscheme no-clown-fiesta") -- set color theme
 

@@ -82,29 +82,18 @@ end
 
 require("lazy").setup({
     { "catppuccin/nvim", name = "catppuccin", priority = 1000 },
+    -- The other colorschemes load on `:colorscheme <name>` only. Loaded at
+    -- startup, onedark applied itself and catppuccin was applied twice over it.
     -- { "rafi/awesome-vim-colorschemes", priority = 1000 },
-    {"Sly-Harvey/radium.nvim", priority = 1000},
-    {"projekt0n/github-nvim-theme", priority = 1000},
-    {"sainnhe/gruvbox-material", priority = 1000},
-    { "ellisonleao/gruvbox.nvim", priority = 1000 , config = true, opts = ...},
-    {"Mofiqul/vscode.nvim", priority = 1000},
-    { 'Everblush/nvim', name = 'everblush' },
-    {"https://github.com/thiagopnts/jellybeans", dependencies = {"rktjmp/lush.nvim"}},
-    {
-        "HoNamDuong/hybrid.nvim",
-        lazy = false,
-        priority = 1000,
-        opts = {},
-    },
-    {
-        "navarasu/onedark.nvim",
-        config = function()
-            require("onedark").setup({
-                style = "dark",
-            })
-            require("onedark").load()
-        end
-    },
+    { "Sly-Harvey/radium.nvim", lazy = true },
+    { "projekt0n/github-nvim-theme", lazy = true },
+    { "sainnhe/gruvbox-material", lazy = true },
+    { "ellisonleao/gruvbox.nvim", lazy = true, config = true },
+    { "Mofiqul/vscode.nvim", lazy = true },
+    { 'Everblush/nvim', name = 'everblush', lazy = true },
+    { "https://github.com/thiagopnts/jellybeans", lazy = true, dependencies = { "rktjmp/lush.nvim" } },
+    { "HoNamDuong/hybrid.nvim", lazy = true, opts = {} },
+    { "navarasu/onedark.nvim", lazy = true, opts = { style = "dark" } },
 
     -- {
     --   'nvim-telescope/telescope.nvim',
