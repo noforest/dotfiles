@@ -10,6 +10,10 @@ reachable() {
     if [[ -d /etc/skel ]]; then (cd /etc/skel && find . -type f -printf '%P\n'); fi
     local conf=${OMARCHY_PATH:-/usr/share/omarchy}/config
     if [[ -d $conf ]]; then (cd "$conf" && find . -type f -printf '.config/%P\n'); fi
+    # omarchy reinstall also runs omarchy-nvim-setup --force, which puts
+    # LazyVim from here into ~/.config/nvim, over our init.lua.
+    local nvim=/usr/share/omarchy-nvim/config
+    if [[ -d $nvim ]]; then (cd "$nvim" && find . -type f -printf '.config/nvim/%P\n'); fi
 }
 
 n=0
