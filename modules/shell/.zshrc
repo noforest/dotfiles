@@ -99,7 +99,12 @@ alias nv='nvim'
 alias sn='shutdown now'
 alias rb='reboot'
 alias rm="rm -i"
-alias diffu='diff -u "$1" "$2" | diff-so-fancy'
+# A function: an alias takes no arguments, "$1" "$2" expanded to two empty ones.
+# Ubuntu ships delta, not diff-so-fancy.
+diffu() {
+    if (( $+commands[diff-so-fancy] )); then diff -u "$@" | diff-so-fancy
+    else diff -u "$@" | delta; fi
+}
 alias clang14=/usr/lib/llvm14/bin/clang
 if (( $+commands[omarchy-system-lock] )); then
     alias lock=omarchy-system-lock
