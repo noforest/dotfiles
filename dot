@@ -375,6 +375,7 @@ cmd_adopt() {
     local abs; abs="$(readlink -f "$path")" || die "path not found: $path"
     [ -e "$abs" ] || die "path not found: $path"
     case "$abs" in "$HOME"/*) ;; *) die "outside of \$HOME: $abs" ;; esac
+    case "$abs/" in "$REPO"/*) die "inside the repository: $abs" ;; esac
     [ -L "$path" ] && die "already a symlink: $path"
     [ -n "$mod" ] || { mod="$(pick_module "~/${abs#"$HOME"/}")" || exit 1; }
     [ -d "$MODULES/$mod" ] || die "unknown module: $mod (available: $(modules_all | tr '\n' ' '))"
