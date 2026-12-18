@@ -1,13 +1,15 @@
 #!/bin/bash
 
-count_file="/tmp/battery_count.txt"
+# In the runtime directory, which only this user can write: a fixed /tmp path
+# could be created first by anyone. Read as two digits, never sourced.
+count_file="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/battery_count"
 
-# Load the counters from the file
+count_10=0
+count_5=0
 if [ -f "$count_file" ]; then
-  source "$count_file"
-else
-  count_10=0
-  count_5=0
+  read -r c10 c5 < "$count_file"
+  [[ $c10 == [01] ]] && count_10=$c10
+  [[ $c5 == [01] ]] && count_5=$c5
 fi
 
 battery_info=$(acpi -b)
@@ -58,5 +60,4 @@ fi
 # uniform dwmblocks margin: 1 space on the left, nothing on the right
 echo " $icon $battery_percent% "
 
-echo "count_10=$count_10" > "$count_file"
-echo "count_5=$count_5" >> "$count_file"
+echo "$count_10 $count_5" > "$count_file"
