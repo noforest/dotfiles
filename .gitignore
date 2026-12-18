@@ -47,6 +47,7 @@ suckless/dwmblocks/dwmblocks
 **/.config/cat_installer/
 **/.config/eduroam-script/
 **/.config/FortiClient/
+**/openfortivpn*.conf
 **/solaar/config.yaml
 **/vlcrc
 *.pem

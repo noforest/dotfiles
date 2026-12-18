@@ -403,7 +403,8 @@ cmd_adopt() {
 }
 
 # === status ==================================================================
-SECRET_PATTERNS='(^|/)(\.ssh|\.gnupg|\.certs)/|rclone\.conf$|(^|/)\.npmrc$|(^|/)\.netrc$|atuin/config\.toml$|gh/hosts\.yml$|solaar/config\.yaml$|vlcrc$|\.pem$|\.key$|id_rsa|id_ed25519'
+# The secrets and identity blocks of .gitignore, as paths of the index.
+SECRET_PATTERNS='(^|/)(\.ssh|\.gnupg|\.certs)/|rclone\.conf$|(^|/)\.npmrc$|(^|/)\.netrc$|atuin/config\.toml$|gh/hosts\.yml$|(^|/)\.config/(gh|Bitwarden|cat_installer|eduroam-script|FortiClient)/|(^|/)\.mosint\.yaml$|openfortivpn[^/]*\.conf$|solaar/config\.yaml$|vlcrc$|\.pem$|\.key$|id_rsa|id_ed25519|^modules/git/\.gitconfig|/usr/local/bin/connect_[^/]*$|^machine\.d/[^/]*\.conf$|(^|/)td/todo\.json$'
 
 # git_bucket <colour> <label> <blurb> <hint>, reading `<letter><TAB><path>` lines
 # on stdin. Prints nothing at all when the bucket is empty, so a clean tree stays
@@ -910,6 +911,16 @@ cmd_sync() {
     "$0" state
     head_ "git"
     git -C "$REPO" add -A
+    # Staged is one commit away from a public repository: a secret that
+    # .gitignore does not cover yet is unstaged here, not found by status later.
+    local leaked
+    leaked=$(git -C "$REPO" diff --cached --name-only | grep -E "$SECRET_PATTERNS")
+    if [ -n "$leaked" ]; then
+        printf '%s\n' "$leaked" | while read -r f; do git -C "$REPO" reset -q -- "$f"; done
+        err "sensitive files, left out of the index:"
+        printf '%s\n' "$leaked" | sed 's/^/      /'
+        die "add them to .gitignore, then run dot sync again"
+    fi
     git -C "$REPO" status --short | head -30
     info ""
     info "  ${D}Ready to commit: git commit -m \"...\"${N}"
