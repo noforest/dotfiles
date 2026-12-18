@@ -4,7 +4,12 @@
 
 set -gx EDITOR nvim
 set -gx SUDO_EDITOR nvim
-set -gx MANPAGER "vim +MANPAGER --not-a-term -"
+# vim as man's pager only when it starts, as in .zshrc
+if vim --version >/dev/null 2>&1
+    set -gx MANPAGER "vim +MANPAGER --not-a-term -"
+else
+    set -e MANPAGER
+end
 set -gx PAGER less
 set -gx TMPDIR /var/tmp
 set -gx DOTFILES_DIR $HOME/Documents/programming/github-noforest/dotfiles

@@ -25,13 +25,17 @@ export VIMPAGER_VIM=vim
 # export VIMPAGER_OPTIONS="--cmd 'set mouse=a'"
 # vimpager only exists in the AUR. git runs $PAGER without checking it, so on a
 # machine without vimpager `git log` died with "unable to execute pager".
-if (( $+commands[vimpager] )); then
-  export PAGER="vimpager"
+# Both run vim, and a vim that does not start (none on a stock Ubuntu, a build
+# whose libperl went with a perl update) left man and git log with only its
+# error: less takes over then.
+if vim --version >/dev/null 2>&1; then
+  # vim's :MANPAGER, replaced by modules/vim/.vim/plugin/manpager.vim
+  export MANPAGER="vim +MANPAGER --not-a-term -"
+  (( $+commands[vimpager] )) && export PAGER="vimpager" || export PAGER="less"
 else
+  unset MANPAGER
   export PAGER="less"
 fi
-# vim's :MANPAGER, replaced by modules/vim/.vim/plugin/manpager.vim
-export MANPAGER="vim +MANPAGER --not-a-term -"
 # export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
 export RAINFROG_CONFIG=~/.config/rainfrog
 
