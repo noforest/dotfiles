@@ -7,7 +7,7 @@ compinit
 # history setup
 HISTFILE=$HOME/.zhistory
 SAVEHIST=1000
-HISTSIZE=999
+HISTSIZE=1200   # above SAVEHIST, or hist_expire_dups_first cannot drop duplicates first
 setopt share_history 
 setopt hist_expire_dups_first
 setopt hist_ignore_dups
