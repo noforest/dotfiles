@@ -90,6 +90,8 @@ require("lazy").setup({
         priority = 1000,
         config = function()
             require("catppuccin").setup({
+                -- :terminal buffers and the dashboard's git diff use its palette
+                term_colors = true,
                 integrations = {
                     cmp = true,
                     gitsigns = true,
