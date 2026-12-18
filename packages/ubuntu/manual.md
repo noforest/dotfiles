@@ -36,7 +36,7 @@ tmux 3.7. On 3.6a the binding falls back to a popup, and no image preview goes
 through a popup. `dot install` runs `scripts/ubuntu-install-tmux.sh`, which
 downloads the release tarball, checks its SHA256 against the sum pinned in the
 script, builds it and installs it under `~/.local/opt`, with a link in
-`~/.local/bin`. No sudo, nothing outside `$HOME`; the build dependencies are in
+`~/.local/bin`. No sudo, nothing outside `$HOME`. The build dependencies are in
 `shell.txt`. The apt package stays in `/usr/bin` as a fallback. Run
 `tmux kill-server` once afterwards: a server started by the old binary keeps it.
 To move to a newer release, change the version and the sum in the script.
@@ -63,7 +63,7 @@ yazi previews `csv`, `tsv`, `json`, `parquet`, `xlsx` and `db` files through the
 gets it from the AUR as `duckdb-bin`). Without it the plugin does not fall back:
 the preview of those files is a Lua error, `attempt to index a nil value`. Take
 the CLI from the GitHub releases and put it in `~/.local/bin`. Up to 1.x the asset
-was `duckdb_cli-linux-amd64.zip`; from 2.0 it is a tarball, so check the name on
+was `duckdb_cli-linux-amd64.zip`. From 2.0 it is a tarball, so check the name on
 the release page and compare the SHA256 with the one GitHub shows next to it:
 
 ```sh
