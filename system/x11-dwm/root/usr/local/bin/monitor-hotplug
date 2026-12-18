@@ -11,7 +11,9 @@ exec 9<"$0" && flock 9
 
 . /usr/local/bin/desktop-env.sh   # sets DESKTOP_USER, USER_HOME, DISPLAY, XAUTHORITY, SCREEN_MODE_FILE
 
-LAPTOP="eDP"
+# The panel: eDP on amdgpu, eDP-1 or eDP1 on Intel, LVDS on older laptops.
+LAPTOP=$(xrandr --query 2>/dev/null | awk '$2 == "connected" && $1 ~ /^(eDP|LVDS)/ {print $1; exit}')
+LAPTOP=${LAPTOP:-eDP}
 
 # How long an external output has to stay away before we call it an unplug. A
 # screen drops its HPD both when it goes into standby and when it wakes up and
