@@ -286,6 +286,7 @@ git clone --recursive git@github.com:noforest/dotfiles.git \
 cd ~/Documents/programming/github-noforest/dotfiles
 echo omarchy-mac > machine.d/$(hostname).conf
 cp examples/gitconfig ~/.gitconfig   # fill in the name and email
+mv ~/.config/nvim ~/.config/nvim.omarchy   # Omarchy's LazyVim, out of the way
 ./dot status        # expect "distro archarm" and "profile omarchy-mac"
 ./dot bootstrap
 sudo omarchy-mac-boot-update   # puts hid_apple.conf into the boot image
@@ -296,6 +297,10 @@ reboot
 `gh auth setup-git` write the name, the email and the credential helper into
 the linked `~/.config/git/config`, so into the repository. The bootstrap keeps
 Omarchy's own git config as `config.bak-<date>` next to the link.
+
+Omarchy ships LazyVim in `~/.config/nvim`. Linking our config file by file
+would only replace `init.lua` and leave the rest in place, and nvim loads
+whatever sits under `plugin/` on its own, next to our config.
 
 ### 3. Remove what Omarchy preinstalls
 
