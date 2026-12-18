@@ -2,17 +2,20 @@
 # ~/.bashrc
 #
 
-source /usr/share/blesh/ble.sh
-bleopt highlight_syntax=
-bleopt highlight_filename=
-bleopt highlight_variable=
-# bleopt complete_auto_complete=
-# bleopt complete_auto_delay=300
-bleopt complete_auto_history=
-bleopt complete_ambiguous=
-bleopt complete_menu_complete=
-bleopt exec_exit_mark=
-ble-face -s auto_complete fg=242,bg=none
+# ble.sh is packaged on some machines only (blesh, from the AUR)
+if [[ -r /usr/share/blesh/ble.sh ]]; then
+    source /usr/share/blesh/ble.sh
+    bleopt highlight_syntax=
+    bleopt highlight_filename=
+    bleopt highlight_variable=
+    # bleopt complete_auto_complete=
+    # bleopt complete_auto_delay=300
+    bleopt complete_auto_history=
+    bleopt complete_ambiguous=
+    bleopt complete_menu_complete=
+    bleopt exec_exit_mark=
+    ble-face -s auto_complete fg=242,bg=none
+fi
 
 
 # If not running interactively, don't do anything
