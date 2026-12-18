@@ -109,7 +109,7 @@ Three commands cover almost everything.
   file into the module and links it back, so there is nothing to run afterwards.
   Without the module it asks.
 - **`dot sync`** picks up what lives outside `$HOME`, `/etc` into `system/`, the
-  AUR list, `system/state.md`, then `git add -A`. The commit stays yours.
+  AUR list, `system/state-<distro>.md`, then `git add -A`. The commit stays yours.
 - **`dot link`** repairs. Run it after a `git pull` and for anything `dot status`
   calls missing, blocked or broken. It backs up whatever it replaces.
 
@@ -156,7 +156,7 @@ it: `git submodule update --init --recursive`.
 
 The bootstrap already made zsh the login shell, enabled the system services of the profile (`ly@tty2`,
 `NetworkManager`…) and installed the nvim plugins. What is left needs you.
-`system/state.md` records the reference state of the original machine.
+`system/state-arch.md` records the reference state of the original machine.
 
 ```sh
 sudo usermod -aG docker "$USER"                    # plus vboxusers on the full profile
