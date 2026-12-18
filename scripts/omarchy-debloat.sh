@@ -16,7 +16,9 @@
 #      and renames Omarchy's tmux config, which would override ~/.tmux.conf.
 #
 # Run it with --dry-run first: it prints the plan and stops before step 3.
-# Undo with omarchy-install-preinstalls, then reinstall what you miss.
+# omarchy-install-preinstalls brings back DHH's apps and the web apps only.
+# The rest comes back with omarchy-pkg-add, a systemctl --user unmask of the
+# prewarm service, and renaming ~/.config/tmux/tmux.conf.omarchy.
 # Running it again only removes what came back (Omarchy issue #7107: an update
 # may restore some launchers).
 set -euo pipefail
@@ -103,4 +105,5 @@ fi
 if [ -f ~/.config/tmux/tmux.conf ] && [ ! -L ~/.config/tmux/tmux.conf ]; then
     mv ~/.config/tmux/tmux.conf ~/.config/tmux/tmux.conf.omarchy
 fi
-echo "Done. Undo with omarchy-install-preinstalls."
+echo "Done. omarchy-install-preinstalls brings back DHH's apps and the web apps,"
+echo "omarchy-pkg-add the other packages (see the README)."
