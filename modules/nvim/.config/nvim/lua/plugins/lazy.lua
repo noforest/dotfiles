@@ -3380,7 +3380,6 @@ require("lazy").setup({
                         disable_filetype = { "TelescopePrompt", "vim" },
                     },
                 },
-                { 'L3MON4D3/LuaSnip',            version = 'v2.*' }, -- used only for .tex files
                 { "rafamadriz/friendly-snippets" },
             },
 
@@ -3821,7 +3820,6 @@ require("lazy").setup({
                 'saghen/blink.cmp',
                 'williamboman/mason.nvim',
                 'williamboman/mason-lspconfig.nvim',
-                'ray-x/lsp_signature.nvim',
             },
 
             opts = {
@@ -3952,7 +3950,6 @@ require("lazy").setup({
             },
 
             config = function(_, opts)
-                local signature = require('lsp_signature')
                 local capabilities_base = require('blink.cmp').get_lsp_capabilities()
 
                 --  Helper: dynamic capabilities depending on the file type
@@ -3976,13 +3973,6 @@ require("lazy").setup({
                     -- vim.keymap.set('n', '<leader>gd', vim.lsp.buf.definition, opts) -- cf partie snacks
                     vim.keymap.set('n', '<leader>gr', '<cmd>Telescope lsp_references<cr>', opts)
                     vim.keymap.set('n', '<leader>gl', '<cmd>Trouble lsp toggle focus=true<cr>', opts)
-
-                    signature.on_attach({
-                        bind = true,
-                        handler_opts = { border = "rounded" },
-                        floating_window = false,
-                        hint_enable = false,
-                    }, bufnr)
 
                 end
 
