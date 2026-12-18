@@ -501,9 +501,9 @@ cmd_status() {
             elif [ -L "$dst" ]; then
                 if [ ! -e "$dst" ]; then err "broken link: $rel"; broken=$((broken+1)); rc=1
                 elif [ "$(readlink -f "$dst")" = "$(readlink -f "$MODULES/$mod/$rel")" ]; then linked=$((linked+1))
-                else warn "link points elsewhere: $rel -> $(readlink "$dst")"; foreign=$((foreign+1)); fi
+                else warn "link points elsewhere: $rel -> $(readlink "$dst")"; foreign=$((foreign+1)); rc=1; fi
             elif [ -e "$dst" ]; then
-                warn "real file, not linked: $rel"; foreign=$((foreign+1))
+                warn "real file, not linked: $rel"; foreign=$((foreign+1)); rc=1
             else
                 warn "missing from \$HOME: $rel"; missing=$((missing+1))
             fi
