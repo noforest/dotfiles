@@ -1,16 +1,9 @@
 
 -- ================== catpuccin only =============================
 
--- -- GIVE the colorscheme background THE same colour as my terminal!!!!!!!!!!!!!!!
-require("catppuccin").setup({
-
-    integrations = {
-        cmp = true,
-        gitsigns = true,
-        nvimtree = true,
-        blink_cmp = true,
-    },
-
+-- catppuccin is set up and applied from its spec in plugins/lazy.lua, before
+-- any other plugin sets a highlight. Kept for reference, a custom_highlights
+-- for its setup:
     -- custom_highlights = function(colors)
     --     return {
     --         -- =========================
@@ -51,10 +44,7 @@ require("catppuccin").setup({
     --         -- -- TelescopePreviewNormal = { bg = colors.crust },
     --     }
     -- end,
-})
 
-
-vim.cmd("colorscheme catppuccin-mocha") -- set color theme
 -- vim.cmd("colorscheme no-clown-fiesta") -- set color theme
 
 -- vim.cmd("highlight SignColumn guibg=NONE")

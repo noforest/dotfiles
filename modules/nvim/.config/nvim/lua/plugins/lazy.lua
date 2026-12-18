@@ -81,7 +81,25 @@ end
 
 
 require("lazy").setup({
-    { "catppuccin/nvim", name = "catppuccin", priority = 1000 },
+    -- Applied here, before any other plugin is set up: catppuccin clears the
+    -- highlights only when a colorscheme was loaded before it, so a group a
+    -- plugin derives earlier (gitsigns' staged signs) would keep the defaults.
+    {
+        "catppuccin/nvim",
+        name = "catppuccin",
+        priority = 1000,
+        config = function()
+            require("catppuccin").setup({
+                integrations = {
+                    cmp = true,
+                    gitsigns = true,
+                    nvimtree = true,
+                    blink_cmp = true,
+                },
+            })
+            vim.cmd.colorscheme("catppuccin-mocha")
+        end,
+    },
     -- The other colorschemes load on `:colorscheme <name>` only. Loaded at
     -- startup, onedark applied itself and catppuccin was applied twice over it.
     -- { "rafi/awesome-vim-colorschemes", priority = 1000 },
