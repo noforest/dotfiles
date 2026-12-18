@@ -79,8 +79,9 @@ done
 unset s
 # pyenv installs itself in ~, and only on some machines
 if (( $+commands[pyenv] )); then
-    eval "$(pyenv init --path)"
-    eval "$(pyenv init -)"
+    # --path is part of init - since pyenv 2.3, and the rehash init runs took
+    # 0.2 s of every start: pyenv's pip hook rehashes after an install.
+    eval "$(pyenv init - --no-rehash zsh)"
 fi
 # AUR python packages must build against the system python, not pyenv's
 alias paru='PATH=/usr/bin:$PATH paru'
