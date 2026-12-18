@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Checks the repository without touching the machine: what a fresh machine
+# would meet, run in a scratch clone and a fake $HOME. Run it after changing
+# dot, a profile, a module's layout or the Omarchy bindings:
+#
+#   scripts/selftest.sh
+#
+# For every profile, on each distribution dot knows:
+#   - dot link into an empty $HOME succeeds and backs nothing up, and a second
+#     run creates nothing (it is idempotent);
+#   - its steps: are known commands, its system: scopes exist, and each of its
+#     package groups exists for that distribution (a missing one is reported,
+#     not failed: packages/ubuntu has no dev.txt yet).
+# Then bash -n on every shell script, and the checks that need a tool only when
+# the tool is there: the Omarchy bindings checker (Omarchy's source, from
+# $OMARCHY_PATH or /usr/share/omarchy) and the nvim hover self-test.
+#
+# It clones HEAD: uncommitted changes are not tested, and git-ignored files
+# (connect_*, machine.d) stay out, as on a fresh clone.
+set -uo pipefail
+
+REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git clone -q "$REPO" "$tmp/repo" || exit 1
+cd "$tmp/repo" || exit 1
+
+fails=0
+pass() { printf '  \033[32m✓\033[0m %s\n' "$*"; }
+fail() { printf '  \033[31m✗\033[0m %s\n' "$*"; fails=$((fails+1)); }
+note() { printf '  \033[33m!\033[0m %s\n' "$*"; }
+
+steps_known=" $(sed -n 's/^BOOTSTRAP_STEPS="\(.*\)"/\1/p' dot) gnome-settings system-pull "
+setting() { sed -n "s/^$2:[[:space:]]*//p" "profiles/$1.conf"; }
+
+for conf in profiles/*.conf; do
+    p=$(basename "$conf" .conf)
+    printf '%s\n' "== $p"
+    for s in $(setting "$p" steps); do
+        case "$steps_known" in *" $s "*) ;; *) fail "unknown step: $s" ;; esac
+    done
+    for s in $(setting "$p" system); do
+        [ -d "system/$s/root" ] || fail "no scope system/$s"
+    done
+    for d in arch archarm ubuntu; do
+        # The Mac profile is only for Arch Linux ARM, the dwm ones not for it.
+        case "$p:$d" in omarchy-mac:arch|omarchy-mac:ubuntu) continue ;; esac
+        case "$p:$d" in *:archarm) [ "$p" = omarchy-mac ] || continue ;; esac
+        missing=""
+        for g in $(setting "$p" packages); do
+            [ -f "packages/$d/$g.txt" ] || missing="$missing $g"
+        done
+        [ -z "$missing" ] || note "$d has no package group:$missing"
+        h="$tmp/home-$p-$d"; mkdir -p "$h"
+        out=$(HOME="$h" DOT_DISTRO="$d" ./dot link "$p" 2>&1) \
+            || { fail "$d: dot link failed"; printf '%s\n' "$out" | tail -n 5; continue; }
+        case "$out" in *" 0 backup(s)"*) ;; *) fail "$d: dot link backed files up in an empty \$HOME" ;; esac
+        again=$(HOME="$h" DOT_DISTRO="$d" ./dot link "$p" 2>&1)
+        case "$again" in *" 0 link(s) created"*) pass "$d: dot link, twice" ;;
+            *) fail "$d: a second dot link still created links" ;; esac
+    done
+done
+
+printf '%s\n' "== shell scripts"
+n=0
+while read -r f; do
+    [ -f "$f" ] && [ ! -L "$f" ] && head -n 1 "$f" | grep -qE '^#!.*(bash|/sh)' || continue
+    n=$((n+1))
+    bash -n "$f" 2>/dev/null || fail "syntax: $f"
+done < <(git ls-files)
+pass "$n scripts parsed"
+
+printf '%s\n' "== optional checks"
+omarchy=${OMARCHY_PATH:-/usr/share/omarchy}
+if [ -d "$omarchy/default/hypr" ] && command -v nvim >/dev/null; then
+    nvim -l scripts/check-omarchy-bindings.lua "$omarchy" && pass "Omarchy bindings" \
+        || fail "Omarchy bindings clash"
+else note "no Omarchy source, bindings not checked (set OMARCHY_PATH)"; fi
+if command -v nvim >/dev/null && [ -d "$HOME/.local/share/nvim/lazy" ]; then
+    out=$(nvim --headless -c "lua require('lsp_hover')._check()" -c q 2>&1)
+    case "$out" in *ok*) pass "nvim hover self-test" ;; *) fail "nvim hover self-test: $out" ;; esac
+else note "nvim or its plugins missing, hover not checked"; fi
+
+printf '\n'
+[ "$fails" -eq 0 ] && { pass "all checks passed"; exit 0; }
+printf '  \033[31m%s check(s) failed\033[0m\n' "$fails"; exit 1

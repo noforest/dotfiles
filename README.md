@@ -123,6 +123,12 @@ Editing a file the repo already tracks needs **no command at all**: the path in
 uncatalogued packages, and it fails on any sensitive file in the index. `dot sync`
 takes such a file back out of the index before it can be committed.
 
+`scripts/selftest.sh` checks the repository itself, in a scratch clone and a fake
+`$HOME`: `dot link` for every profile on each distribution, twice, the profiles'
+steps, scopes and package groups, the syntax of every shell script, and the
+Omarchy bindings and the nvim hover when their tools are there. Run it after
+changing `dot`, a profile or the layout of a module.
+
 > **`man dot`**, section **EXAMPLES**, has the situation to command table.
 > Section **READING DOT STATUS** explains every verdict and its fix.
 
