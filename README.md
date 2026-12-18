@@ -324,9 +324,10 @@ dictation. It also renames Omarchy's `~/.config/tmux/tmux.conf`, which tmux
 reads after `~/.tmux.conf` and which would replace its prefix and keys. It
 stops without removing anything if pacman's plan touches the
 `omarchy` package or one of its dependencies. Run it again if an update brings
-launchers back, and after `omarchy reinstall` or Update > Config > Tmux, which
+launchers or packages back, and after `omarchy reinstall` or Update > Config > Tmux, which
 bring the tmux config back. `omarchy-install-preinstalls` brings back DHH's
-apps and the web apps, nothing else: Chrome, containers or agents come back
+apps and the web apps, nothing else: gliff, tobi-try, disktree-bin, Chrome,
+containers or agents come back
 with `omarchy-pkg-add`, the browser prewarm with
 `systemctl --user unmask omarchy-browser-prewarm.service`, and Omarchy's tmux
 config by renaming `tmux.conf.omarchy`.

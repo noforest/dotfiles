@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Removes the applications Omarchy preinstalls that this setup does not use, and
-# keeps Omarchy's updates from bringing them back.
+# sets the flag that keeps Omarchy's updates from bringing DHH's apps back. Other
+# updates may still add packages (containers, AI agents): run it again then.
 #
 # Omarchy has no way to skip them at install time, and its own
 # omarchy-remove-preinstalls is all or nothing (it takes LibreOffice too). This
@@ -16,7 +17,8 @@
 #      and renames Omarchy's tmux config, which would override ~/.tmux.conf.
 #
 # Run it with --dry-run first: it prints the plan and stops before step 3.
-# omarchy-install-preinstalls brings back DHH's apps and the web apps only.
+# omarchy-install-preinstalls brings back DHH's apps (the first line of REMOVE)
+# and the web apps only.
 # The rest comes back with omarchy-pkg-add, a systemctl --user unmask of the
 # prewarm service, and renaming ~/.config/tmux/tmux.conf.omarchy.
 # Running it again only removes what came back (Omarchy issue #7107: an update
@@ -27,7 +29,9 @@ set -euo pipefail
 REMOVE=(
     # DHH's preinstalls, as in omarchy-remove-preinstalls minus libreoffice-fresh
     aether cliamp pinta obsidian omacut monologue omacalc omawrite hype signed
-    fantasi flowtunes gliff tobi-try disktree-bin
+    fantasi flowtunes
+    # Preinstalled too, but not in that list: back with omarchy-pkg-add only
+    gliff tobi-try disktree-bin
     # Chrome goes, Firefox stays (packages/archarm/desktop.txt)
     google-chrome
     # Containers, AI agents and dictation
