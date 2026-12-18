@@ -849,15 +849,18 @@ cmd_build_suckless() {
 cmd_sync() {
     head_ "sync"
     "$0" system-pull
-    # Only Arch has a list that regenerates itself: aur.txt is exactly the set of
-    # foreign packages. apt has no such notion, so nothing to sync there.
-    if [ "$(distro)" = arch ] && command -v pacman >/dev/null; then
-        local aurlist="$(PKGDIR)/aur.txt"
-        pacman -Qqem | grep -v -- '-debug$' | sort > "$aurlist.new"
-        if ! cmp -s "$aurlist.new" "$aurlist"; then
-            mv "$aurlist.new" "$aurlist"; ok "packages/arch/aur.txt updated"
-        else rm -f "$aurlist.new"; fi
-    fi
+    # Only pacman has a list that regenerates itself: aur.txt is exactly the set
+    # of foreign packages, on Arch and Arch Linux ARM alike. apt has no such
+    # notion, so nothing to sync there.
+    case "$(distro)" in arch|archarm)
+        if command -v pacman >/dev/null; then
+            local aurlist="$(PKGDIR)/aur.txt"
+            pacman -Qqem | grep -v -- '-debug$' | sort > "$aurlist.new"
+            if ! cmp -s "$aurlist.new" "$aurlist"; then
+                mv "$aurlist.new" "$aurlist"; ok "${aurlist#"$REPO"/} updated"
+            else rm -f "$aurlist.new"; fi
+        fi ;;
+    esac
     "$0" state
     head_ "git"
     git -C "$REPO" add -A
