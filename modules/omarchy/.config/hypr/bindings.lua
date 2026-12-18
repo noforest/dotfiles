@@ -37,8 +37,19 @@ for n = 1, 9 do
   o.bind("SUPER + SHIFT + " .. key, "Send window to workspace " .. n, o.workspaces.move_window(n, false))
 end
 o.bind("SUPER + TAB", "Previous workspace", hl.dsp.focus({ workspace = "previous_per_monitor" }))
-o.bind("SUPER + A", "Workspace on the left", hl.dsp.focus({ workspace = "r-1" }))
-o.bind("SUPER + Z", "Workspace on the right", hl.dsp.focus({ workspace = "r+1" }))
+-- dwm's shiftview: the next tag, 9 wrapping to 1, on this monitor. Omarchy
+-- numbers a monitor's workspaces block * 10 + slot, so "r+1" would run past
+-- 9 and into the next monitor's block.
+local function shiftview(step)
+  return function()
+    local workspace = hl.get_active_workspace()
+    if not (workspace and workspace.id and workspace.id >= 1) then return end
+    local slot = (workspace.id - 1) % o.workspaces.slots + 1
+    o.workspaces.focus((slot - 1 + step) % 9 + 1)()
+  end
+end
+o.bind("SUPER + A", "Workspace on the left", shiftview(-1))
+o.bind("SUPER + Z", "Workspace on the right", shiftview(1))
 
 -- Master layout, as dwm's tile.
 o.bind("SUPER + J", "Focus next window", hl.dsp.layout("cyclenext"))
