@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dot - dotfiles management (dwm / Arch Linux)
+# dot - dotfiles management (Arch, Arch Linux ARM with Omarchy, Ubuntu)
 # See README.md for the full procedure.
 set -uo pipefail
 # comm and sort must agree on the order, whatever the locale. LC_ALL would
@@ -1394,7 +1394,7 @@ cmd_help() {
 
 usage() {
     cat <<EOF
-${B}dot${N} - dotfiles management for dwm / Arch
+${B}dot${N} - dotfiles management for Arch, Arch Linux ARM and Ubuntu
 
   ${G}dot link${N} [profile]       Create the symlinks (existing files are backed up)
   ${G}dot unlink${N} [profile]     Remove the links it created
