@@ -26,9 +26,17 @@ vim.keymap.set("n", "<leader>db", ":DBUIToggle<cr>", { silent = true })
 vim.keymap.set("n", "<leader>u", vim.cmd.UndotreeToggle, { silent = true })
 
 -- Diagnostic keymaps
-vim.keymap.set('n', '<leader>dp', vim.diagnostic.goto_prev)
-vim.keymap.set('n', '<leader>dN', vim.diagnostic.goto_prev)
-vim.keymap.set('n', '<leader>dn', vim.diagnostic.goto_next)
+-- Jump and show the message, as goto_next/goto_prev did
+local function diag_jump(count)
+    return function()
+        vim.diagnostic.jump({ count = count, on_jump = function(_, bufnr)
+            vim.diagnostic.open_float({ bufnr = bufnr, scope = "cursor", focus = false })
+        end })
+    end
+end
+vim.keymap.set('n', '<leader>dp', diag_jump(-1))
+vim.keymap.set('n', '<leader>dN', diag_jump(-1))
+vim.keymap.set('n', '<leader>dn', diag_jump(1))
 vim.keymap.set('n', '<leader>dd', vim.diagnostic.open_float)
 -- !!!!!!!!! IN LAZY.LUA     { "<leader>ds", function() Snacks.picker.diagnostics() end, desc = "Diagnostics" } !!!!!!!!!!!!
 

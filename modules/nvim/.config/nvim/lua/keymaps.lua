@@ -146,7 +146,7 @@ vim.keymap.set("n", "<Leader>C", function()
     -- number of modified buffers
     local modified_count = 0
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-        if vim.api.nvim_buf_is_loaded(buf) and vim.api.nvim_buf_get_option(buf, "modified") then
+        if vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].modified then
             modified_count = modified_count + 1
         end
     end

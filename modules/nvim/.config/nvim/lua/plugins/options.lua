@@ -144,14 +144,6 @@ vim.api.nvim_create_autocmd("FileType", {
 
 vim.cmd("doautocmd BufReadPost")
 
--- Error handler ignoring one specific error
-vim.lsp.handlers["textDocument/signatureHelp"] = function(err, result, ctx, config)
-    if err and err.message and err.message:match("height' key must be a positive Integer") then
-        return -- Ignore the error
-    end
-    -- Call the default handler if the error is not the one to ignore
-    vim.lsp.handlers.signature_help(err, result, ctx, config)
-end
 
 
 

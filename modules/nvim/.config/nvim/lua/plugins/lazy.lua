@@ -1835,13 +1835,13 @@ require("lazy").setup({
                     -- Navigation shortcuts
                     map('n', '<leader>hn', function()
                         if vim.wo.diff then return ']c' end
-                        vim.schedule(function() gs.next_hunk() end)
+                        vim.schedule(function() gs.nav_hunk('next') end)
                         return '<Ignore>'
                     end, { expr = true })
 
                     map('n', '<leader>hN', function()
                         if vim.wo.diff then return '[c' end
-                        vim.schedule(function() gs.prev_hunk() end)
+                        vim.schedule(function() gs.nav_hunk('prev') end)
                         return '<Ignore>'
                     end, { expr = true })
 
