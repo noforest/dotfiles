@@ -200,6 +200,14 @@ git_filters() {
         "sed -e '/^savePath=/d' -e 's/^drawColor=.*/drawColor=#698dda/' -e 's/^drawThickness=.*/drawThickness=10/'"
 }
 
+# True when the directory of $1 resolves into the repository: a whole
+# directory of $HOME linked into a module (an old stow setup, a manual ln -s).
+# A link made there would land in the repository and point at itself.
+through_repo() {
+    case "$(readlink -f "$(dirname "$1")" 2>/dev/null)/" in "$REPO"/*) return 0 ;; esac
+    return 1
+}
+
 cmd_link() {
     local profile="${1:-$DEFAULT_PROFILE}" stamp created=0 backed=0 already=0
     profile_check "$profile"
@@ -221,6 +229,10 @@ cmd_link() {
                 continue
             fi
             src="$MODULES/$mod/$rel"; dst="$HOME/$rel"
+            if through_repo "$dst"; then
+                err "~/$(dirname "$rel") is a link into the repository, replace it with a directory: $rel skipped"
+                continue
+            fi
             if [ -L "$dst" ] && [ "$(readlink -f "$dst")" = "$(readlink -f "$src")" ]; then
                 already=$((already+1)); continue
             fi
@@ -472,7 +484,9 @@ cmd_status() {
         while read -r rel; do
             [ -n "$rel" ] || continue
             dst="$HOME/$rel"
-            if [ -L "$dst" ]; then
+            if through_repo "$dst"; then
+                err "~/$(dirname "$rel") is a link into the repository, not a directory: $rel"; rc=1
+            elif [ -L "$dst" ]; then
                 if [ ! -e "$dst" ]; then err "broken link: $rel"; broken=$((broken+1)); rc=1
                 elif [ "$(readlink -f "$dst")" = "$(readlink -f "$MODULES/$mod/$rel")" ]; then linked=$((linked+1))
                 else warn "link points elsewhere: $rel -> $(readlink "$dst")"; foreign=$((foreign+1)); fi
