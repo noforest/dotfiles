@@ -17,7 +17,8 @@ Three things are detected rather than declared:
 
 - **the distribution**, read from `/etc/os-release`.
   <br>It picks the package lists and one `system/` scope.
-- **the machine**, read from its chassis.
+- **the machine**, read from `machine.d/<hostname>.conf`, else from Omarchy on
+  Arch Linux ARM (the Mac), else from its chassis.
   <br>It picks the profile.
 - **the graphical environment**, a module plus a scope.
   <br>Several can coexist and be chosen at login.
@@ -38,6 +39,7 @@ has its own profile, `omarchy-mac`.
 [Ubuntu](#install-on-ubuntu) ·
 [Mac](#install-on-a-mac-omarchy) ·
 [Machine settings](#machine-specific-settings) ·
+[nvim](#nvim) ·
 [Shared folder](#shared-folder) ·
 [Another WM](#adding-a-graphical-environment) ·
 [Design](#design-choices)
@@ -92,7 +94,8 @@ Ubuntu. Only the directory the package lists are read from changes.
 them.
 
 A profile may also carry `steps:` to override the `dot bootstrap` chain. That is
-how `minimal` drops `build-suckless` and `fonts` from its own.
+how `minimal` keeps only `install`, `link`, `system-apply`, `nvim-setup` and
+`nvim-patch`: no login shell, services, fonts, suckless build or yazi plugins.
 
 `services:` lists the systemd units the profile needs, `ly@tty2` and
 `NetworkManager` first, so a new machine reboots to a login screen with the
@@ -117,7 +120,8 @@ Editing a file the repo already tracks needs **no command at all**: the path in
 `$HOME` is a link into the repo, so your editor writes straight into it.
 
 `dot status` reports drift of links, `system/` against the root filesystem,
-uncatalogued packages, and it rejects any sensitive file that reaches the index.
+uncatalogued packages, and it fails on any sensitive file in the index. `dot sync`
+takes such a file back out of the index before it can be committed.
 
 > **`man dot`**, section **EXAMPLES**, has the situation to command table.
 > Section **READING DOT STATUS** explains every verdict and its fix.
@@ -136,7 +140,7 @@ sudo pacman -S --needed git base-devel
 
 Then the AUR helper and the tools outside pacman, see
 **[packages/arch/manual.md](packages/arch/manual.md)**. Install `paru` at minimum,
-otherwise `dot install` skips the 53 AUR packages.
+otherwise `dot install` skips the packages of `packages/arch/aur.txt`.
 
 ### 2. Clone and bootstrap
 
@@ -160,8 +164,7 @@ The bootstrap already made zsh the login shell, enabled the system services of t
 
 ```sh
 sudo usermod -aG docker "$USER"                    # plus vboxusers on the full profile
-pyenv install 3.11.11                              # Arch: the Python .zshrc puts on the PATH
-pyenv install 3.12.11 && pyenv global 3.12.11      # Ubuntu: its python3 refuses pip (PEP 668)
+pyenv install 3.11.11                              # the Python .zshrc puts on the PATH
 
 rclone config                                      # create the gdrive: remote, backup_gdrive.timer needs it
 systemctl --user enable --now pipewire pipewire-pulse wireplumber \
@@ -229,6 +232,8 @@ echo gnome > machine.d/$(hostname).conf   # GNOME stays, no dwm
 The bootstrap already made zsh the login shell (`dot login-shell`).
 
 ```sh
+sudo usermod -aG docker "$USER"                    # if docker is installed, dot does not yet (below)
+pyenv install 3.12.11 && pyenv global 3.12.11      # its python3 refuses pip (PEP 668)
 systemctl --user enable --now pipewire pipewire-pulse wireplumber ssh-agent.socket
 reboot
 ```
@@ -242,8 +247,10 @@ It needs a newer rclone than apt provides, see
 
 Then see [Machine specific settings](#machine-specific-settings).
 
-`packages/ubuntu/` has no `dev.txt` nor `extra.txt` yet, so the `full` profile
-installs only partially there, silently.
+`packages/ubuntu/` has no `dev.txt` nor `extra.txt` yet, so every profile that
+lists `dev` (`gnome`, `desktop`, `laptop`, `full`) installs only partially there,
+silently: no development tools and no docker, whose service `dot services` then
+skips.
 
 ---
 
@@ -511,8 +518,8 @@ both:
   3.6a, and the floating pane `Alt+E` opens yazi in is tmux 3.7, so 3.8 is built
   from the release tarball into `~/.local`.
 - `dot nvim-setup` checks that these tools are there and names the missing ones.
-  Then it restores the plugins pinned in `lazy-lock.json`, installs the eight
-  language servers through mason and builds the sixteen parsers. It waits for all
+  Then it restores the plugins pinned in `lazy-lock.json`, installs the
+  language servers through mason and builds the treesitter parsers. It waits for all
   of it: left to itself, nvim installs them in the background the first time it
   opens a window, and not at all when started headless. Running it again costs a
   few seconds and changes nothing.

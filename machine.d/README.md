@@ -2,7 +2,9 @@
 
 The default profile of each machine, in `machine.d/<hostname>.conf`.
 
-Without this file, `dot` falls back to the `laptop` profile. With it, `dot status`,
+Without this file, `dot` takes `omarchy-mac` on Omarchy for Arch Linux ARM, else
+the profile of the chassis (`desktop` for a tower or a server, `laptop` for a
+laptop), else `laptop`. With it, `dot status`,
 `dot link`, `dot system-apply` etc. no longer need the profile named
 on the command line.
 
