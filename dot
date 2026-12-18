@@ -62,6 +62,11 @@ default_profile() {
         p=$(grep -vE '^\s*(#|$)' "$f" | head -1 | tr -d ' \t')
         [ -n "$p" ] && { printf '%s\tmachine.d/%s.conf\n' "$p" "$(hostname)"; return 0; }
     fi
+    # Omarchy on Arch Linux ARM is the Mac, whose chassis would say laptop and
+    # link the dwm modules over Omarchy's configs.
+    if [ "$(distro)" = archarm ] && [ -d /usr/share/omarchy ]; then
+        printf 'omarchy-mac\tdistro\n'; return 0
+    fi
     case "$(hostnamectl chassis 2>/dev/null)" in
         desktop|server) printf 'desktop\tchassis\n'; return 0 ;;
         laptop|convertible|tablet|handset) printf 'laptop\tchassis\n'; return 0 ;;
