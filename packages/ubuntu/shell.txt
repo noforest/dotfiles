@@ -28,6 +28,7 @@ git
 gh
 lazygit
 git-delta
+vim
 vim-runtime
 htop
 btop
