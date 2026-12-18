@@ -281,7 +281,7 @@ recovery key: keep the password.
 ### 2. Bootstrap
 
 ```sh
-git clone --recursive git@github.com:noforest/dotfiles.git \
+git clone --recursive https://github.com/noforest/dotfiles.git \
     ~/Documents/programming/github-noforest/dotfiles
 cd ~/Documents/programming/github-noforest/dotfiles
 echo omarchy-mac > machine.d/$(hostname).conf
@@ -297,6 +297,10 @@ reboot
 `gh auth setup-git` write the name, the email and the credential helper into
 the linked `~/.config/git/config`, so into the repository. The bootstrap keeps
 Omarchy's own git config as `config.bak-<date>` next to the link.
+
+The clone goes over HTTPS because a new Mac has no SSH key yet. Once one is
+added to GitHub, `git remote set-url origin git@github.com:noforest/dotfiles.git`
+lets it push.
 
 Omarchy ships LazyVim in `~/.config/nvim`. Linking our config file by file
 would only replace `init.lua` and leave the rest in place, and nvim loads
@@ -315,7 +319,8 @@ dictation. It also renames Omarchy's `~/.config/tmux/tmux.conf`, which tmux
 reads after `~/.tmux.conf` and which would replace its prefix and keys. It
 stops without removing anything if pacman's plan touches the
 `omarchy` package or one of its dependencies. Run it again if an update brings
-launchers back. `omarchy-install-preinstalls` undoes it.
+launchers back, and after `omarchy reinstall` or Update > Config > Tmux, which
+bring the tmux config back. `omarchy-install-preinstalls` undoes it.
 
 ### 4. Keep it working
 
@@ -359,14 +364,16 @@ The full list of keys is printed by Super+Ctrl+K. The dwm ones:
 | Super+T, Super+Shift+T, Super+Ctrl+T | Master left, master on top, rotate the master |
 | Super+M, Super+F, Super+Shift+Space | Monocle, floating workspace, floating window |
 | Super+Tab, Super+A/Z | Previous workspace, workspace left/right |
-| Super+,/; and with Shift | Focus the other monitor, send the window there |
+| Super+`,` or `;`, and with Shift | Focus the other monitor, send the window there |
 | Super+Shift+Return, Super+P | Terminal, launcher |
 | Super+G, Super+E, Super+R | Firefox, yazi, displays |
 | Super+Shift+C, Super+Shift+Q, Super+Shift+L | Close, system menu, lock |
-| Super+Shift+S, Super+@ (left of 1) | Screenshot, screen recording |
+| Super+Shift+S | Screenshot |
+| Super+@ (left of 1), Super+Shift+@ | Screen recording, Quake console |
 | Super+Space, Super+Escape | Omarchy menu, system menu |
 | Super+S, Super+Alt+S | Scratchpad, send to the scratchpad |
 | Super+N, Super+Shift+N | Last notification, dismiss all |
+| Super+B, Alt+Tab | Show or hide the bar, next window |
 
 ---
 
