@@ -1,3 +1,0 @@
-visual-studio-code-bin
-claude-code
-opencode-bin

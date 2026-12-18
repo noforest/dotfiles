@@ -10,6 +10,7 @@ mpv
 alacritty
 kitty
 ghostty
-# If `dot install` reports zed as not in the repositories, add the aarch64
-# AUR package to aur.txt instead (check with `yay -Si`).
+# zed, ghostty, bitwarden and VS Code are not in Arch Linux ARM: they come
+# from Omarchy's own aarch64 repository, as pacman packages.
 zed
+visual-studio-code-bin

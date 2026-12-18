@@ -14,3 +14,7 @@ python-scikit-learn
 python-seaborn
 python-sympy
 python-tabulate
+# AI agents, from Omarchy's aarch64 repository (opencode-bin of the AUR is
+# older and conflicts with Omarchy's opencode)
+claude-code
+opencode
