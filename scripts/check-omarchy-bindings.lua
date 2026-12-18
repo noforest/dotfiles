@@ -59,6 +59,14 @@ end
 o.bind_toggle = function(chord, description)
   o.bind(chord, description)
 end
+o.rebind = function(chord, ...)
+  hl.unbind(chord)
+  o.bind(chord, ...)
+end
+-- A press and its release: two binds on one chord by design, counted as one.
+o.bind_hold = function(chord, description)
+  o.bind(chord, description)
+end
 
 package.path = omarchy .. "/?.lua;" .. omarchy .. "/?/init.lua;" .. package.path
 package.preload["default.hypr.keyboard"] = function()
@@ -69,7 +77,6 @@ dofile(repo .. "/modules/omarchy/.config/hypr/bindings.lua")
 
 local clashes = 0
 for chord, descriptions in pairs(binds) do
-  -- A press and its release are two binds on one chord by design (o.bind_hold).
   if #descriptions > 1 then
     clashes = clashes + 1
     print("clash on " .. chord .. ": " .. table.concat(descriptions, " | "))
