@@ -797,8 +797,11 @@ cmd_install() {
             # pacman refuses the whole transaction over one unknown name, so a
             # package renamed or moved to the AUR would leave a new machine with
             # nothing installed. Unknown names are reported and set aside instead.
-            local unknown
-            unknown=$(comm -23 <(printf '%s\n' "$native") <({ pacman -Slq; pacman -Sg | cut -d" " -f1; } | sort -u))
+            local unknown known
+            # An empty list (no sync database yet) would set every name aside.
+            known=$({ pacman -Slq; pacman -Sg | cut -d" " -f1; } 2>/dev/null | sort -u)
+            [ -n "$known" ] || die "pacman lists no repository package, run sudo pacman -Sy first"
+            unknown=$(comm -23 <(printf '%s\n' "$native") <(printf '%s\n' "$known"))
             if [ -n "$unknown" ]; then
                 warn "not in the official repositories, skipped: $(printf '%s ' $unknown)"
                 native=$(comm -13 <(printf '%s\n' "$unknown") <(printf '%s\n' "$native"))
