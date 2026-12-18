@@ -43,8 +43,9 @@ require("hypr.autostart")
 require("default.hypr.toggles")
 
 -- Add any other personal Hyprland configuration below.
--- dwm's rules: each application opens on its tag.
-o.window("firefox", { workspace = "1" })
+-- dwm's rules: each application opens on its tag, and the view stays where
+-- it is ("silent"), as in dwm.
+o.window("firefox", { workspace = "1 silent" })
 -- Under Wayland okular's class is its desktop file name, org.kde.okular.
-o.window("(org\\.kde\\.)?okular", { workspace = "4" })
-o.window("vlc", { workspace = "5" })
+o.window("(org\\.kde\\.)?okular", { workspace = "4 silent" })
+o.window("vlc", { workspace = "5 silent" })
