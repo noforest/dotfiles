@@ -817,11 +817,10 @@ require("lazy").setup({
             -- pcall(vim.keymap.del, "n", "<C-f>")
             -- vim.keymap.set("n", "<C-f>", createCdFunction(vim.fn.expand('$HOME'), false), { desc = "Cd into home" })
 
-            vim.defer_fn(function()
-                local homeCd = createCdFunction(vim.fn.expand('$HOME'), false)
-                -- vim.keymap.set("n", "<Leader>fd", homeCd, { desc = "Cd into home", noremap = true, silent = true })
-                vim.keymap.set("n", "<C-f>", homeCd, { desc = "Cd into home", noremap = true, silent = true })
-            end, 0)
+            -- Set right away: lazy replays the <C-f> that loaded telescope as
+            -- soon as this config returns, a deferred mapping would miss it.
+            vim.keymap.set("n", "<C-f>", createCdFunction(vim.fn.expand('$HOME'), false),
+                { desc = "Cd into home", noremap = true, silent = true })
         end,
     },
 
