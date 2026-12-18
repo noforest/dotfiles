@@ -78,7 +78,7 @@ done
 
 # A link can be up without reaching the internet: vap-internet-watch pings
 # and leaves this flag while it fails
-[ -e "${XDG_RUNTIME_DIR:-/tmp}/internet-offline" ] && offline=" "
+[ -e "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/internet-offline" ] && offline=" "
 # offline=" "
 # offline=" 󰈿"
 

@@ -3,7 +3,7 @@
 # costing as little as possible. vap-internet shows the warning icon while the
 # flag exists.
 
-flag="${XDG_RUNTIME_DIR:-/tmp}/internet-offline"
+flag="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/internet-offline"
 refresh() { pkill -RTMIN+3 -x dwmblocks; }
 
 # Links and addresses: ip monitor sleeps in the kernel until an interface or

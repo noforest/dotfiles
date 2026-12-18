@@ -1,7 +1,7 @@
 #!/bin/bash
 
 ICON=""
-CACHE="/tmp/dwm-updates-count"
+CACHE="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/dwm-updates-count"
 
 case $BUTTON in
     1)
