@@ -64,15 +64,22 @@ o.bind("SUPER + RETURN", "Swap with master", hl.dsp.layout("swapwithmaster maste
 
 -- Layouts, one key each. Super + T also ends the floating mode of Super + F:
 -- mode "master" is a tiled mode for o.workspace_mode, and the saved floating
--- state is dropped so a restart does not bring it back.
+-- state is dropped so a restart does not bring it back. The bar and the dock
+-- are refreshed as Omarchy's own layout toggle does. It also ends the monocle
+-- of Super + M, as dwm's tile does.
 local function tile(orientation)
   return function()
+    local window = hl.get_active_window()
+    if window and (window.fullscreen or 0) == 1 then
+      hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "unset" }))
+    end
     local workspace = hl.get_active_workspace()
     if workspace and workspace.id and workspace.id >= 1 then
-      o.workspace_mode({ workspace = tostring(workspace.id), mode = "master" })
       local state = os.getenv("XDG_STATE_HOME") or ""
       if state == "" then state = (os.getenv("HOME") or "") .. "/.local/state" end
+      o.workspace_mode({ workspace = tostring(workspace.id), mode = "master" })
       os.remove(state .. "/omarchy/workspace-layouts/" .. workspace.id .. ".lua")
+      hl.exec_cmd("omarchy-shell -q omarchy.workspaces refresh; omarchy-shell -q omarchy.dock refresh")
     end
     hl.dispatch(hl.dsp.layout(orientation))
   end
