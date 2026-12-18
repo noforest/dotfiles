@@ -160,9 +160,11 @@ function! s:ManPager() abort
   silent! keepjumps keeppatterns %s/\v\e\]8;[^\x07\e]*%(\%x07|\e\\)//ge
   silent! keepjumps keeppatterns %s/\%x07//ge
 
-  " Empty lines above the header, which the man syntax pins to line one.
+  " Empty lines above the header, which the man syntax pins to line one. Only
+  " empty ones: a section piped alone (dot help commands) has no header, and
+  " searching for one deleted everything above its first parenthesis.
   call cursor(1, 1)
-  let first = search('.*(.*)', 'c')
+  let first = search('\S', 'c')
   if first > 1
     execute '1,' . (first - 1) . 'delete _'
   endif
