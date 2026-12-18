@@ -3966,7 +3966,9 @@ require("lazy").setup({
                     })
                 end
 
-                -- on_attach commun
+                -- Mappings for every server. Set from LspAttach: an on_attach in
+                -- vim.lsp.config would replace the server's own (clangd's
+                -- :LspClangdSwitchSourceHeader, texlab's build commands...).
                 local function on_attach(client, bufnr)
                     local opts = { noremap = true, silent = true, buffer = bufnr }
 
@@ -4022,10 +4024,14 @@ require("lazy").setup({
                 -- Configure each server through the new API
                 for name, config in pairs(opts.servers) do
                     vim.lsp.config[name] = vim.tbl_deep_extend("force", config, {
-                        on_attach = on_attach,
                         capabilities = get_capabilities_for_server(name),
                     })
                 end
+                vim.api.nvim_create_autocmd("LspAttach", {
+                    callback = function(args)
+                        on_attach(vim.lsp.get_client_by_id(args.data.client_id), args.buf)
+                    end,
+                })
                 -- automatic_enable only enables what mason installed
                 if have("clangd") then vim.lsp.enable("clangd") end
 
