@@ -1,5 +1,5 @@
--- Omarchy's stock ~/.config/hypr/hyprland.lua with one line changed:
--- omarchy_default_bindings = false. Omarchy's tiling and app bindings clash
+-- Omarchy's stock ~/.config/hypr/hyprland.lua with one line changed,
+-- omarchy_default_bindings = false, and dwm's window rules added at the end. Omarchy's tiling and app bindings clash
 -- with the dwm keys of hypr/bindings.lua, which loads the default binding files
 -- worth keeping (media, clipboard, utilities) itself.
 --

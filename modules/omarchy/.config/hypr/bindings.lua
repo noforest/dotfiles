@@ -26,9 +26,12 @@ for _, chord in ipairs({
   hl.unbind(chord)
 end
 
--- Keycodes rather than symbols: the same physical keys on a French Mac, a French
--- PC (& é " ' ( - è _ ç) or a QWERTY keyboard. code:10 is the key of 1.
-local COMMA, SEMICOLON, TWOSUPERIOR = "code:58", "code:59", "code:49"
+-- Keycodes rather than symbols: the workspace keys are the same physical keys
+-- on a French Mac (& é " ' ( § è ! ç), a French PC or a QWERTY keyboard.
+-- code:10 is the key of 1. code:58 and code:59 are , and ; on fr(mac) only:
+-- on QWERTY they are M and comma, see input.lua. code:49 is the @ # key, left
+-- of 1.
+local COMMA, SEMICOLON, AT = "code:58", "code:59", "code:49"
 
 -- Tags. dwm's `tag` sends a window without following it.
 for n = 1, 9 do
@@ -118,9 +121,9 @@ o.bind("SUPER + SHIFT + Q", "System menu", { menu = "system" })
 o.bind("SUPER + CTRL + K", "Keybindings", { menu = "learn.keybindings" })
 o.bind("SUPER + SHIFT + L", "Lock", "omarchy-system-lock")
 o.bind("SUPER + SHIFT + S", "Screenshot", "omarchy-capture-screenshot")
-o.bind("SUPER + " .. TWOSUPERIOR, "Screen recording start or stop",
+o.bind("SUPER + " .. AT, "Screen recording start or stop",
   "omarchy-capture-screenrecording --stop-recording || omarchy-menu toggle trigger.capture.screenrecord")
-o.bind("SUPER + SHIFT + " .. TWOSUPERIOR, "Quake console", hl.dsp.workspace.toggle_special("qconsole"))
+o.bind("SUPER + SHIFT + " .. AT, "Quake console", hl.dsp.workspace.toggle_special("qconsole"))
 o.bind("SUPER + S", "Scratchpad", hl.dsp.workspace.toggle_special("scratchpad"))
 o.bind("SUPER + ALT + S", "Send window to the scratchpad", hl.dsp.window.move({ workspace = "special:scratchpad", follow = false }))
 o.bind("SUPER + N", "Dismiss, invoke or focus the last notification", { ipc = "notifications.act" })

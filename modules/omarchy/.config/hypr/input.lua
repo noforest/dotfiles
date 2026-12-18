@@ -11,7 +11,9 @@ hl.config({
 
     -- QWERTY instead: US ISO layout of a Mac, or the British Mac one, which
     -- has the € on the number row. The workspace keys follow, as they are
-    -- bound by keycode.
+    -- bound by keycode. The monitor keys do not: in bindings.lua, COMMA and
+    -- SEMICOLON become "code:59" and "code:60", or Super + M would also focus
+    -- the other monitor (code:58 is M on QWERTY).
     -- kb_layout = "us",
     -- kb_variant = "mac",
     -- kb_layout = "gb",
