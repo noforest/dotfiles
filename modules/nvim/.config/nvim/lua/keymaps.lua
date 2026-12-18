@@ -313,7 +313,6 @@ vim.keymap.set("v", ">", ">gv")
 -- if you only want these mappings for toggle term use term://*toggleterm#* instead
 -- vim.cmd('autocmd! TermOpen term://* lua set_terminal_keymaps()')
 
-vim.keymap.set('n', '<C-ù>',":ToggleTerm<CR>", { noremap = true, silent = true })
 
 -- vim.api.nvim_set_keymap('t', '<C-ù>', '<Esc><Esc>', { noremap = true, silent = true })
 -- vim.keymap.set("n", "<C-w>", "<Nop>", { remap = true, silent = true })
