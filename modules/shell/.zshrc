@@ -65,8 +65,11 @@ for s in "$XDG_RUNTIME_DIR/ssh-agent.socket" "$XDG_RUNTIME_DIR/openssh_agent"; d
     [ -S "$s" ] && export SSH_AUTH_SOCK="$s" && break
 done
 unset s
-eval "$(pyenv init --path)"
-eval "$(pyenv init -)"
+# pyenv installs itself in ~, and only on some machines
+if (( $+commands[pyenv] )); then
+    eval "$(pyenv init --path)"
+    eval "$(pyenv init -)"
+fi
 # AUR python packages must build against the system python, not pyenv's
 alias paru='PATH=/usr/bin:$PATH paru'
 alias yay='PATH=/usr/bin:$PATH yay'
