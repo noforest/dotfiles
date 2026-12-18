@@ -59,17 +59,18 @@ unset f
 
 
 # export PATH="/sbin:$PATH"
+# Each nested shell (every tmux pane) prepends the same entries again: keep the
+# first of each.
+typeset -U path
 export PYENV_ROOT="$HOME/.pyenv"
 export PATH="$PYENV_ROOT/bin:$PYENV_ROOT/shims:$PATH"
 export GOPATH="$HOME/.local/share/go"
 export PATH="$PATH:$GOPATH/bin"
 export PATH="$HOME/.local/bin:$PATH"
 export PATH="$HOME/.atuin/bin:$PATH"
-export PATH="$HOME/.pyenv/bin:$PATH"
 export PATH="$HOME/go/bin:$PATH"
 export TODO_DB_PATH=$HOME/.config/td/todo.json
 export PATH="$HOME/.pyenv/versions/3.11.11/bin:$PATH"
-export PATH="$HOME/.pyenv/shims/auto-cpufreq:$PATH"
 # The systemd user unit of OpenSSH names its socket ssh-agent.socket on Arch and
 # openssh_agent on Ubuntu. Pointing at the wrong one fails silently: ssh finds no
 # agent, AddKeysToAgent adds nothing, and the passphrase is asked on every pull.
