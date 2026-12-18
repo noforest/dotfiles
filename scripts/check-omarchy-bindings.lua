@@ -14,9 +14,19 @@ assert(vim.fn.isdirectory(omarchy .. "/default/hypr") == 1, "no Omarchy under " 
 
 local binds = {} -- normalised chord -> descriptions
 
+-- bindings.lua names some keys by keycode, Omarchy by symbol. On the fr(mac)
+-- layout of input.lua these symbols sit on those keycodes, so a bind on either
+-- is the same chord. Another layout needs another table.
+local KEYCODE = { COMMA = "CODE:58", SEMICOLON = "CODE:59", AT = "CODE:49", NUMBERSIGN = "CODE:49" }
+for n, sym in ipairs({ "AMPERSAND", "EACUTE", "QUOTEDBL", "APOSTROPHE", "PARENLEFT", "SECTION", "EGRAVE", "EXCLAM", "CCEDILLA" }) do
+  KEYCODE[sym] = "CODE:" .. (n + 9)
+  KEYCODE[tostring(n)] = KEYCODE[sym]
+end
+
 local function normalise(chord)
   local parts = vim.split(chord:upper(), "%s*%+%s*")
   local key = table.remove(parts)
+  key = KEYCODE[key] or key
   table.sort(parts)
   table.insert(parts, key)
   return table.concat(parts, " + ")
