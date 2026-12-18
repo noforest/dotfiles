@@ -5,7 +5,7 @@ CACHE="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/dwm-updates-count"
 
 case $BUTTON in
     1)
-        ghostty -e sudo pacman -Syu
+        alacritty -e sudo pacman -Syu
         echo "$(checkupdates | wc -l)" > "$CACHE"
         pkill -RTMIN+2 dwmblocks
         exit
