@@ -37,11 +37,13 @@ fi
 step "1. Ubuntu Pro adverts in apt"
 # The ubuntu-pro-client hook is what prints "N additional security updates are
 # available with ESM Apps" after every upgrade.
-sudo tee /etc/apt/apt.conf.d/99-no-pro-ads >/dev/null <<'EOF'
-# Ubuntu Pro / ESM advertising, off.
-# Undo: delete this file.
-APT::Periodic::Enable "0";
-EOF
+# An earlier version wrote APT::Periodic::Enable "0" there, which also stopped
+# the daily apt update and unattended security upgrades. The hook below is
+# enough for the adverts.
+if [ -f /etc/apt/apt.conf.d/99-no-pro-ads ]; then
+    sudo rm -f /etc/apt/apt.conf.d/99-no-pro-ads
+    ok "periodic apt work (security updates) back on"
+fi
 if [ -f /etc/apt/apt.conf.d/20apt-esm-hook.conf ]; then
     sudo mv /etc/apt/apt.conf.d/20apt-esm-hook.conf \
             /etc/apt/apt.conf.d/20apt-esm-hook.conf.disabled
