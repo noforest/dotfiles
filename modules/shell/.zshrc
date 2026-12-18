@@ -2,7 +2,11 @@ setopt prompt_subst
 zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
 autoload bashcompinit && bashcompinit
 autoload -Uz compinit
-compinit
+# The full check (compaudit, a rebuilt dump) once a day, the saved dump
+# otherwise: about 70 ms per shell.
+fresh=(~/.zcompdump(N.mh-24))
+if (( $#fresh )); then compinit -C; else compinit; fi
+unset fresh
 
 # history setup
 HISTFILE=$HOME/.zhistory
