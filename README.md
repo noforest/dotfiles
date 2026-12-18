@@ -321,10 +321,19 @@ launchers back. `omarchy-install-preinstalls` undoes it.
   copies. `dot link omarchy-mac` links them again afterwards. Only the menu entry
   and the `omarchy` command in zsh are fenced: calling `omarchy-reinstall` and
   the like directly is not.
+- **Updates can write into the repository too.** Some of Omarchy's migrations
+  append to `bindings.lua` or `looknfeel.lua` or edit them with
+  `sed --follow-symlinks`, through the link. Others replace a link with a plain
+  file. After `omarchy update`, `git status` shows the first kind: keep the
+  change with a commit or drop it with `git restore`. `dot status omarchy-mac`
+  shows the second kind, and `dot link omarchy-mac` puts the link back, keeping
+  the file as `.bak-<date>` to copy from.
 - **After `omarchy update`,** compare the stock `hyprland.lua` with ours and
   carry over what is new, then check the bindings:
 
   ```sh
+  git status                                   # what a migration wrote here
+  dot status omarchy-mac                       # links a migration replaced
   diff /usr/share/omarchy/config/hypr/hyprland.lua ~/.config/hypr/hyprland.lua
   nvim -l scripts/check-omarchy-bindings.lua   # fails on two binds on one key
   ```

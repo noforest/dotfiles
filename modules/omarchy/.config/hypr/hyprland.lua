@@ -4,10 +4,13 @@
 -- worth keeping (media, clipboard, utilities) itself.
 --
 -- A migration only replaces this file when it still matches the stock copy, so
--- Omarchy's own changes to it never arrive here. After `omarchy update`:
+-- most of Omarchy's changes to it never arrive here. After `omarchy update`:
 --   diff /usr/share/omarchy/config/hypr/hyprland.lua ~/.config/hypr/hyprland.lua
--- and carry over anything new. Never run Update > Config or `omarchy reinstall`:
--- they overwrite this file through its link, into the repository.
+-- and carry over anything new. Some migrations do edit these files in place,
+-- through the link and into the repository, or replace the link with a file:
+-- `git status` and `dot status omarchy-mac` show it. A reset (Update > Config,
+-- `omarchy reinstall`) would overwrite the file through its link: the menu and
+-- the `omarchy` command run omarchy-unlink-dotfiles first, anything else must.
 
 -- Learn how to configure Hyprland: https://wiki.hypr.land/Configuring/Start/
 
