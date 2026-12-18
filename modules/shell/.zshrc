@@ -41,8 +41,10 @@ export LS_COLORS="$(vivid generate dracula)"
 
 
 
-# The clone of packages/arch/manual.md, else the Debian package.
-for f in ~/.zsh/zsh-autosuggestions /usr/share/zsh-autosuggestions; do
+# The clone of packages/arch/manual.md, else the Arch package (the Mac), else
+# the Debian one.
+for f in ~/.zsh/zsh-autosuggestions /usr/share/zsh/plugins/zsh-autosuggestions \
+         /usr/share/zsh-autosuggestions; do
     [[ -r $f/zsh-autosuggestions.zsh ]] && { source $f/zsh-autosuggestions.zsh; break }
 done
 unset f
