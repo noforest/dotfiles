@@ -66,7 +66,8 @@ names a distribution, since that is detected from
 .IR /etc/os\-release .
 The profile comes from
 .IR machine.d/<hostname>.conf ,
-falling back to the chassis type.
+then Omarchy on Arch Linux ARM (omarchy-mac), then the chassis type, then
+laptop.
 .I common
 and the detected distribution are always added.
 .PP
@@ -113,8 +114,17 @@ T}
 dot build-suckless@T{
 Build and install dwm, st, dmenu, slock and dwmblocks from \fIsuckless/\fR. Needs sudo.
 T}
-dot fonts@T{
+dot fonts [prof]@T{
 Install the fonts that no package provides.
+T}
+dot login-shell@T{
+Make zsh the login shell, with chsh.
+T}
+dot gnome-settings@T{
+Apply the GNOME settings: Caps Lock as Escape, the key repeat, a few dwm keys.
+T}
+dot yazi-plugins@T{
+Install the yazi plugins its package.toml lists.
 T}
 dot services [prof]@T{
 Enable the systemd units the profile lists on its \fIservices:\fR line. Needs sudo.
@@ -129,7 +139,7 @@ dot sync@T{
 Regenerate everything generated, then \fBgit add -A\fR. Does not commit.
 T}
 dot bootstrap [prof]@T{
-A bare machine to a full environment, in one chain. Asks before touching anything.
+A bare machine to a full environment, in one chain. Asks first when no profile is named.
 T}
 dot help [section]@T{
 The short command list. \fBdot help commands\fR opens this section instead, \fBdot help status\fR opens \fBREADING DOT STATUS\fR, \fBdot help examples\fR opens \fBEXAMPLES\fR: this page section by section, in \fB$MANPAGER\fR.
@@ -184,7 +194,13 @@ skipped and reported. Remember to commit afterwards.
 .SS Outside $HOME
 .TP
 .B dot system-apply
-Preserves each target's mode. Reload afterwards with
+Installs each file as root, mode 755 under \fIbin/\fR and \fIsbin/\fR, 644
+elsewhere, and fails if one could not be installed. It never removes a file: one
+removed or renamed under
+.I system/
+stays on the machine until a
+.B sudo rm
+of its old target. Reload afterwards with
 .B udevadm control --reload
 and
 .BR "systemctl daemon-reload" .
@@ -242,9 +258,8 @@ does not exist on Ubuntu. Does not start them, the reboot does.
 .TP
 .B dot nvim-setup
 Makes nvim ready before it is first opened. Checks that nvim is 0.12 or newer and
-that every tool of
-.I packages/<distro>/nvim.txt
-is installed, and stops with the list of the missing ones otherwise. Then restores
+that the tools the config calls (a C compiler, git, ripgrep, fd, node, latexmk
+and others) are installed, and stops with the list of the missing ones otherwise. Then restores
 the plugins from
 .IR lazy-lock.json ,
 installs the language servers of the config through mason and builds its
@@ -255,7 +270,7 @@ again: what is already there is skipped.
 .TP
 .B dot nvim-patch
 When the plugins are not installed yet, runs
-.B nvim --headless "+Lazy! sync"
+.B nvim --headless "+Lazy! install"
 first. Then applies the patches under
 .I modules/nvim/.config/nvim/patches/
 to the installed lazy.nvim plugins. Already applied patches are detected and
@@ -274,9 +289,11 @@ It stops there. The commit is yours to write.
 .TP
 .BI "dot bootstrap " [profile]
 Chains
-.BR install ", " link ", " system-apply ", " services ", " fonts ", " build-suckless ", " nvim-setup ", " nvim-patch " and " yazi-plugins ,
+.BR install ", " login-shell ", " link ", " system-apply ", " services ", " fonts ", " build-suckless ", " nvim-setup ", " nvim-patch " and " yazi-plugins ,
 unless the profile overrides the chain with
-.IR steps: .
+.IR steps: ,
+whose names are checked before anything runs. A failed step does not stop the
+others: the failures are listed at the end and bootstrap exits non zero.
 Called without an argument it prints what it takes the machine to be and asks for
 confirmation, because a tower mistaken for a laptop would receive touchpad,
 backlight and lid rules.
@@ -299,7 +316,7 @@ distro@T{
 The distribution, read from \fI/etc/os-release\fR, or forced by \fB$DOT_DISTRO\fR. It picks \fIpackages/<distro>/\fR and one scope, and is never declared in a profile. Arch on aarch64 reads as \fIarcharm\fR (Arch Linux ARM, Omarchy on a Mac), with its own package lists and no scope of its own.
 T}
 profile@T{
-The profile in force, where it came from, and the file it is read from. Three origins: \fImachine.d/<hostname>.conf\fR, the chassis, the fallback. A profile nobody chose is printed as a warning.
+The profile in force, where it came from, and the file it is read from. Four origins: \fImachine.d/<hostname>.conf\fR, the distribution (Omarchy on Arch Linux ARM), the chassis, the fallback. A profile nobody chose is printed as a warning.
 T}
 modules@T{
 The modules this profile links into $HOME. The \fBlinks\fR section below compares exactly these.
@@ -336,7 +353,7 @@ real file, not linked@T{
 A real file occupies the path where the link should be, counted as \fIblocked\fR. A tool rewrote it in place rather than through the link (\fBsed -i\fR and several editors replace the inode and destroy the symlink), you created it by hand, or a fresh install dropped its own default there.
 T}@dot link
 broken link@T{
-The link exists, its target does not. The file was renamed or deleted in the repository, or the repository moved.
+The link exists, its target does not: the repository moved. A link to a file since deleted from a module is not reported at all, as status walks the files of the repository: remove it by hand.
 T}@dot link
 link points elsewhere@T{
 The link aims at something other than the module, counted as \fIblocked\fR. A leftover from an earlier installation.
@@ -403,8 +420,10 @@ lb lb lb
 lb lx lb.
 Section@What it checks@Fix
 packages@T{
-What is installed but absent from \fIdotfiles/packages/<distro>/*.txt\fR. The reverse case, catalogued but not installed, is not an error and is not reported.
-T}@dot sync
+What is installed but absent from \fIdotfiles/packages/<distro>/*.txt\fR, or from Omarchy's own package lists. The reverse case, catalogued but not installed, is not an error and is not reported.
+T}@T{
+add it to a list (\fBdot sync\fR writes the AUR one)
+T}
 secrets@T{
 Any sensitive file tracked by git: SSH and GPG keys, \fIrclone.conf\fR, \fIatuin/config.toml\fR, \fI.npmrc\fR, \fIgh/hosts.yml\fR, \fIsolaar/config.yaml\fR. A hit is serious.
 T}@T{
@@ -551,7 +570,8 @@ Width the manual is rendered at. Without it,
 follows the terminal, capped at 100 columns.
 .SH EXIT STATUS
 .B dot status
-exits non zero when something is wrong: a broken or blocked link, a divergence
+exits non zero when something is wrong: a broken or blocked link, two modules
+claiming the same path, a directory of $HOME linked into the repository, a divergence
 with the root filesystem, or a sensitive file tracked by git. Uncommitted work
 does not count.
 .SH SEE ALSO
