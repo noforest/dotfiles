@@ -1,7 +1,8 @@
-# Template for ~/.gitconfig-local, the git identity, never versioned.
+# Template for ~/.gitconfig, the git identity, never versioned.
 # Copy it straight into $HOME and adapt. This file goes through no module, so
-# it is neither linked nor tracked. ~/.gitconfig includes it. Without it git
-# has no author and refuses to commit.
+# it is neither linked nor tracked. Git reads it after the shared settings of
+# ~/.config/git/config. Without it git has no author and refuses to commit,
+# and `git config --global` writes into the linked file, so into the repository.
 
 [user]
   email = ""            # to fill in

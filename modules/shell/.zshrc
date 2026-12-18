@@ -157,7 +157,7 @@ bindkey "^[[1;5C" forward-word     # Ctrl + right arrow
 
 git() {
   # Without git-graph (cargo only, not packaged on Ubuntu) glog falls through to
-  # the last branch, where git finds the plain `glog` alias of .gitconfig.
+  # the last branch, where git finds the plain `glog` alias of git's config.
   if [[ "$1" == "glog" ]] && (( $+commands[git-graph] )); then
     shift
     # command git-graph --format "$(echo "%h \033[90m%ad\033[0m \033[34m%an\033[0m →  %s")" 

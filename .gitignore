@@ -60,9 +60,9 @@ id_ed25519*
 # =============================================================
 # Git identity: name, addresses, per-account routing. These files live in
 # $HOME, outside of any module, so they are neither linked nor tracked. The
-# pattern below is only a safety net against `dot adopt`. It spares
-# `.gitconfig`, which stays versioned.
-modules/git/.gitconfig-*
+# pattern below is only a safety net against `dot adopt`. The shared settings
+# are versioned as modules/git/.config/git/config.
+modules/git/.gitconfig*
 # Access to third party infrastructure (VPN tunnel, remote host and login).
 # These stay in system/, deployed by `system-apply`, never published.
 system/*/root/usr/local/bin/connect_*

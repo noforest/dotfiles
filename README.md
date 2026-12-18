@@ -285,11 +285,17 @@ git clone --recursive git@github.com:noforest/dotfiles.git \
     ~/Documents/programming/github-noforest/dotfiles
 cd ~/Documents/programming/github-noforest/dotfiles
 echo omarchy-mac > machine.d/$(hostname).conf
+cp examples/gitconfig ~/.gitconfig   # fill in the name and email
 ./dot status        # expect "distro archarm" and "profile omarchy-mac"
 ./dot bootstrap
 sudo omarchy-mac-boot-update   # puts hid_apple.conf into the boot image
 reboot
 ```
+
+`~/.gitconfig` comes first: without it, `omarchy setup git` and
+`gh auth setup-git` write the name, the email and the credential helper into
+the linked `~/.config/git/config`, so into the repository. The bootstrap keeps
+Omarchy's own git config as `config.bak-<date>` next to the link.
 
 ### 3. Remove what Omarchy preinstalls
 
@@ -358,12 +364,12 @@ Five files, and that is all that stays machine specific.
 | File | What it holds | Template |
 |---|---|---|
 | `machine.d/<hostname>.conf` | One line, the profile this machine defaults to. Optional, the chassis is used otherwise, but it turns a guess into a decision. Not versioned. | [`machine.d/README.md`](machine.d/README.md) |
-| `~/.gitconfig-local` | Git identity and per account routing. Without it git has no author and refuses to commit. | [`examples/gitconfig-local`](examples/gitconfig-local) |
+| `~/.gitconfig` | Git identity and per account routing. Without it git has no author and refuses to commit, and `git config --global` writes into the repository. | [`examples/gitconfig`](examples/gitconfig) |
 | `~/.zshrc.local` | Project paths and local variables. Sourced at the end of `.zshrc`. | [`examples/zshrc.local`](examples/zshrc.local) |
 | `~/.config/atuin/config.toml` | Shell history settings. Kept out of git because it can hold sync credentials. | [`examples/atuin-config.toml`](examples/atuin-config.toml) |
 | `modules/x11-dwm/.config/dwm/machine.d/<hostname>.sh` | xinput identifiers. Names like `"ELAN2204:00 04F3:3109 Touchpad"` hold for one laptop only. | copy `archlinux.sh`, then `xinput list` |
 
-The two `~/.*local` files live in `$HOME`, neither linked nor versioned. Without
+`~/.gitconfig` and `~/.zshrc.local` live in `$HOME`, neither linked nor versioned. Without
 the xinput file nothing is loaded and the session still starts.
 
 ---

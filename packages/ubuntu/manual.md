@@ -53,7 +53,7 @@ adapting.
 
 `vimpager` and `git-graph` are not packaged. `.zshrc` checks for both: without
 `vimpager`, `$PAGER` is `less`, and without `git-graph`, `git glog` is the plain
-`log --graph --oneline` alias of `.gitconfig`. To get the originals back,
+`log --graph --oneline` alias of git's config. To get the originals back,
 `cargo install git-graph`, and `make install` from the vimpager repository.
 
 ## 1c. duckdb, for the yazi previews of tables

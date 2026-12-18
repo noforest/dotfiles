@@ -1,0 +1,23 @@
+# Linked as ~/.config/git/config. Identity and per account routing live in
+# ~/.gitconfig, a real file in $HOME, neither linked nor tracked (template:
+# examples/gitconfig). Git reads it after this one, and `git config --global`
+# writes to it, so a tool that sets a name, an email or a credential helper
+# (gh auth setup-git, omarchy setup git) never writes into this repository.
+
+[push]
+  default = matching
+
+[pull]
+  ff = only
+
+[color]
+  #Enable colors in color-supporting terminals
+  ui = auto
+
+[alias]
+  co = checkout
+  st = status
+  ci = commit
+  glog = log --graph --oneline --decorate=short
+[merge]
+	conflictstyle = diff3
