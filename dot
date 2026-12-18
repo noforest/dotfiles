@@ -559,13 +559,16 @@ cmd_status() {
     installed=$(pkg_installed)
     if [ -n "$installed" ]; then
         local catalogued uncat
-        catalogued=$(cat "$(PKGDIR)"/*.txt 2>/dev/null | grep -vE '^\s*(#|$)' | sort -u)
+        # On Omarchy, what its own lists install counts as listed: some 200
+        # explicit packages that would otherwise drown the ones worth adding.
+        catalogued=$(cat "$(PKGDIR)"/*.txt "${OMARCHY_PATH:-/usr/share/omarchy}"/install/*.packages 2>/dev/null \
+            | sed 's/#.*//; s/[[:space:]]*$//' | grep -v '^$' | sort -u)
         uncat=$(comm -13 <(printf '%s\n' "$catalogued") <(printf '%s\n' "$installed" | sort -u))
         if [ -n "$uncat" ]; then
             warn "$(printf '%s\n' "$uncat" | wc -l) package(s) installed but missing from the lists:"
             printf '%s\n' "$uncat" | head -15 | sed "s/^/      ${D}/;s/\$/${N}/"
             [ "$(printf '%s\n' "$uncat" | wc -l)" -gt 15 ] && info "      ${D}...${N}"
-            if [ "$(distro)" = arch ]; then
+            if [ "$(distro)" = arch ] || [ "$(distro)" = archarm ]; then
                 info "  ${D}-> AUR: 'dot sync'. Official packages: add them manually to packages/$(distro)/<group>.txt${N}"
             else
                 info "  ${D}-> add the ones worth keeping to packages/$(distro)/<group>.txt${N}"
