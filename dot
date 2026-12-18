@@ -28,13 +28,19 @@ FALLBACK_PROFILE=laptop
 # Mac may well call itself `arch`, but the x86 lists (grub, linux, firmware) and
 # the arch scope (ly, an xkb hook) have no business there. It gets its own
 # `archarm` lists, and no distribution scope since system/archarm does not exist.
+# An Arch derivative (ID_LIKE=arch, or Omarchy should it ever name itself
+# `omarchy` there) counts as Arch.
 distro() {
     [ -n "${DOT_DISTRO:-}" ] && { printf '%s\n' "$DOT_DISTRO"; return 0; }
-    [ -r /etc/os-release ] || return 0
+    [ -r /etc/os-release ] || { echo unknown; return 0; }
     local id
-    id=$(. /etc/os-release && printf '%s\n' "${ID:-unknown}")
+    id=$(. /etc/os-release && case " ${ID:-} ${ID_LIKE:-} " in
+            *" archarm "*) echo archarm ;;
+            *" arch "*|*" omarchy "*) echo arch ;;
+            *) printf '%s\n' "${ID:-unknown}" ;;
+        esac)
     case "$id:$(uname -m)" in
-        arch:aarch64|archarm:*) id=archarm ;;
+        arch:aarch64) id=archarm ;;
     esac
     printf '%s\n' "$id"
 }
