@@ -794,7 +794,7 @@ cmd_install() {
                 helper=$(command -v paru || command -v yay) \
                     || { warn "neither paru nor yay, AUR skipped (see packages/arch/manual.md)"; return 0; }
                 aur=$(grep -vE '^\s*(#|$)' "$(PKGDIR)/aur.txt" | sort -u)
-                info "  AUR packages: $(printf '%s\n' "$aur" | wc -l)"
+                info "  AUR packages: $(printf '%s\n' "$aur" | grep -c .)"
                 # One at a time: paru and yay also abort everything over a single
                 # package that left the AUR, and aur.txt mirrors what is installed
                 # here, including packages the AUR has since dropped.
