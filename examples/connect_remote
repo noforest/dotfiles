@@ -1,6 +1,6 @@
 #!/bin/bash
 # Template: open a Fortinet VPN tunnel (SAML), then an SSH session behind it.
-# Copy it to system/root/usr/local/bin/ and adapt. The real scripts are not
+# Copy it to system/common/root/usr/local/bin/ and adapt. The real scripts are not
 # versioned, because they name internal hosts and third party logins.
 
 REMOTE_USER=""      # to fill in

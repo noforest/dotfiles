@@ -108,11 +108,12 @@ audit_packages() {
 audit_scripts() {
     printf '\n%s=== SCRIPTS IN /usr/local/bin ========================================%s\n' "$B" "$N"
     local s n refs runs ts d
-    for s in "$REPO"/system/root/usr/local/bin/*; do
+    # system/<scope>/root since the scopes: system/root/ no longer exists.
+    for s in "$REPO"/system/*/root/usr/local/bin/*; do
         n=$(basename "$s")
         refs=$(grep -rl --exclude-dir=.git -F "$n" \
-               "$REPO/suckless" "$REPO/modules" "$REPO/system/root/etc" \
-               "$REPO/system/root/usr" 2>/dev/null | grep -cv "usr/local/bin/$n\$")
+               "$REPO/suckless" "$REPO/modules" "$REPO"/system/*/root/etc \
+               "$REPO"/system/*/root/usr 2>/dev/null | grep -cv "usr/local/bin/$n\$")
         IFS='|' read -r runs ts < <(usage_of "$n")
         d=$(days_since "${ts:0:10}")
         if   [ "$refs" -gt 0 ]; then printf '  %s✓%s %-40s called by %s file(s)\n' "$G" "$N" "$n" "$refs"
