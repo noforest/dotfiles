@@ -15,7 +15,9 @@ setopt hist_verify
 
 
 export SUDO_EDITOR="nvim"
-export TERMINAL=ghostty
+# Omarchy sets TERMINAL to xdg-terminal-exec for its session, which follows
+# the terminal picked in its menu.
+export TERMINAL=${TERMINAL:-ghostty}
 export EDITOR=nvim
 export LC_ALL=en_US.UTF-8
 export LC_TIME=en_US.UTF-8
@@ -87,7 +89,11 @@ alias rb='reboot'
 alias rm="rm -i"
 alias diffu='diff -u "$1" "$2" | diff-so-fancy'
 alias clang14=/usr/lib/llvm14/bin/clang
-alias lock='xset s activate'
+if (( $+commands[omarchy-system-lock] )); then
+    alias lock=omarchy-system-lock
+else
+    alias lock='xset s activate'
+fi
 
 
 alias py="python3"

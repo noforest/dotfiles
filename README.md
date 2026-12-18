@@ -343,7 +343,6 @@ launchers back. `omarchy-install-preinstalls` undoes it.
   nvim -l scripts/check-omarchy-bindings.lua   # fails on two binds on one key
   ```
 
-- `~/.zshrc.local` holds `export TERMINAL=foot` and `alias lock=omarchy-system-lock`.
 - Your terminal configs sit next to Omarchy's as `alacritty.mine.toml`,
   `ghostty/config.mine` and `kitty.mine.conf`, to copy from. Omarchy's themes
   rewrite the real ones.
