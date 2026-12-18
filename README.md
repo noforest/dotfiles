@@ -293,6 +293,11 @@ sudo omarchy-mac-boot-update   # puts hid_apple.conf into the boot image
 reboot
 ```
 
+`omarchy-mac-boot-update` rebuilds the boot image on a Mac that boots Limine,
+which a new install does. On a Mac that still boots GRUB it only regenerates
+GRUB's menu: run `sudo mkinitcpio -P` there instead, as Omarchy's Mac manual
+says.
+
 `~/.gitconfig` comes first: without it, `omarchy setup git` and
 `gh auth setup-git` write the name, the email and the credential helper into
 the linked `~/.config/git/config`, so into the repository. The bootstrap keeps
