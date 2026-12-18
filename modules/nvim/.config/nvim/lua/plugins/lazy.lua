@@ -2753,7 +2753,7 @@ require("lazy").setup({
                     cached_diff_section(function()
                         -- Use getcwd() rather than Snacks.git.get_root(), which is unreliable on the first launch
                         local cwd = vim.fn.getcwd()
-                        local git_root_handle = io.popen("git -C " .. cwd .. " rev-parse --show-toplevel 2>/dev/null")
+                        local git_root_handle = io.popen("git -C " .. vim.fn.shellescape(cwd) .. " rev-parse --show-toplevel 2>/dev/null")
                         local git_root = git_root_handle:read("*a"):gsub("%s+$", "")
                         git_root_handle:close()
 
@@ -2770,7 +2770,7 @@ require("lazy").setup({
                         end
 
                         -- Check there are at least 2 commits
-                        local check = io.popen("git -C " .. git_root .. " rev-parse --verify HEAD~1 2>/dev/null")
+                        local check = io.popen("git -C " .. vim.fn.shellescape(git_root) .. " rev-parse --verify HEAD~1 2>/dev/null")
                         local result = check:read("*a")
                         check:close()
 
@@ -3036,7 +3036,7 @@ require("lazy").setup({
                     local ft = vim.api.nvim_get_option_value("filetype", { buf = buf })
                     if ft == "snacks_dashboard" and Snacks.dashboard then
                         local cwd = vim.fn.getcwd()
-                        local handle = io.popen("git -C " .. cwd .. " diff --name-only HEAD 2>/dev/null")
+                        local handle = io.popen("git -C " .. vim.fn.shellescape(cwd) .. " diff --name-only HEAD 2>/dev/null")
                         local result = handle:read("*a")
                         handle:close()
                         if result ~= last_git_diff then
