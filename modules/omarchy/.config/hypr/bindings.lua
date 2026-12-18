@@ -59,7 +59,8 @@ local function tile(orientation)
     local workspace = hl.get_active_workspace()
     if workspace and workspace.id and workspace.id >= 1 then
       o.workspace_mode({ workspace = tostring(workspace.id), mode = "master" })
-      local state = os.getenv("XDG_STATE_HOME") or ((os.getenv("HOME") or "") .. "/.local/state")
+      local state = os.getenv("XDG_STATE_HOME") or ""
+      if state == "" then state = (os.getenv("HOME") or "") .. "/.local/state" end
       os.remove(state .. "/omarchy/workspace-layouts/" .. workspace.id .. ".lua")
     end
     hl.dispatch(hl.dsp.layout(orientation))
