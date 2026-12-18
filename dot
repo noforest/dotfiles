@@ -730,13 +730,20 @@ cmd_system_apply() {
     head_ "system-apply ($profile, sudo)"
     command -v sudo >/dev/null || die "sudo required"
     info "  ${D}scopes: $(sys_scopes "$profile" | tr '\n' ' ')${N}"
-    local f target
+    local f target failed=0 modprobe=0
     while read -r f; do
         target="$(sys_target "$f")"
-        sudo install -Dm"$(sys_mode "$target")" "$f" "$target" && ok "$target"
+        if sudo install -Dm"$(sys_mode "$target")" "$f" "$target"; then ok "$target"
+        else err "could not install $target"; failed=$((failed+1)); fi
+        case "$target" in /etc/modprobe.d/*) modprobe=1 ;; esac
     done < <(sys_files "$profile")
     info ""
     info "  ${D}Reloading is recommended: sudo udevadm control --reload && sudo systemctl daemon-reload${N}"
+    # Module options load from the initramfs (hid_apple on the Mac): without a
+    # rebuild they only apply once the module is reloaded.
+    [ "$modprobe" -eq 0 ] || info "  ${D}Files of /etc/modprobe.d apply after an initramfs rebuild (sudo omarchy-mac-boot-update on a Limine Mac, else sudo mkinitcpio -P) and a reboot${N}"
+    info "  ${D}A file removed or renamed under system/ stays in place: sudo rm its old target${N}"
+    [ "$failed" -eq 0 ]
 }
 
 cmd_system_pull() {
