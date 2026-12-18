@@ -38,6 +38,19 @@ alias lt "eza --tree --level=2 --icons --git"
 alias yz y
 type -q omarchy-system-lock; and alias lock omarchy-system-lock
 
+# Omarchy (omarchy-mac): a reset copies its defaults through the dotfiles
+# links into the repository. Turn those links into copies first, as .zshrc
+# does. `dot link omarchy-mac` links them again.
+if type -q omarchy
+    function omarchy
+        switch "$argv[1] $argv[2]"
+            case 'reinstall*' 'refresh hyprland' 'refresh config'
+                omarchy-unlink-dotfiles; or return
+        end
+        command omarchy $argv
+    end
+end
+
 # yazi, then cd to where it was left (same as y() in .zshrc)
 function y
     set -l tmp (mktemp -t yazi-cwd.XXXXXX)
