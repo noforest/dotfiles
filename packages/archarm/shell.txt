@@ -29,6 +29,8 @@ vim
 # Monitors and file browsers
 htop
 yazi
+# yazi previews tables with it (duckdb-bin on the PC is x86_64 only)
+duckdb
 # Miscellaneous
 keychain
 pass
