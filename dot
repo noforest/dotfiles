@@ -1258,15 +1258,30 @@ cmd_bootstrap() {
     steps=$(profile_setting "$profile" steps)
     [ -n "$steps" ] || steps="$BOOTSTRAP_STEPS"
     info "  ${D}steps: $steps${N}"
+    # A typo in steps: is caught before anything runs, not halfway through.
+    for step in $steps; do
+        case " $BOOTSTRAP_STEPS gnome-settings system-pull " in
+            *" $step "*) ;;
+            *) die "unknown step in profiles/$profile.conf: $step" ;;
+        esac
+    done
+    # A failed step does not stop the others, they rarely depend on it, but the
+    # failures are listed at the end and the bootstrap fails.
+    local failed=""
     for step in $steps; do
         case "$step" in
             # Only these take a profile; passing one to the others would be read
             # as their own argument (nvim-patch --save, audit <what>).
             install|link|system-apply|system-pull|services|fonts) "$0" "$step" "$profile" ;;
             *) "$0" "$step" ;;
-        esac
+        esac || failed="$failed $step"
     done
     info ""
+    if [ -n "$failed" ]; then
+        err "bootstrap finished, these steps failed:$failed"
+        info "  ${D}Their errors are above. Rerun each one alone: dot <step>${N}"
+        return 1
+    fi
     ok "bootstrap finished"
     info "  ${D}Remaining manual steps: see the \"After the bootstrap\" section of the README.${N}"
 }
