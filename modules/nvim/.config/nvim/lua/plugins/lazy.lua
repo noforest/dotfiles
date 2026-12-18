@@ -3682,10 +3682,6 @@ require("lazy").setup({
                     },
 
 
-                    -- Highlight group for the letters matched by the fuzzy matcher
-                    vim.api.nvim_set_hl(0, "BlinkCmpLabelMatch",
-                        { fg = "#ffffff", bg = "#ffff00", bold = true, underline = true }),
-
                     list = {
                         selection = {
                             preselect = true,
