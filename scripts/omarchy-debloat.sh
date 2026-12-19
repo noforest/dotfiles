@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Removes the applications Omarchy preinstalls that this setup does not use, and
 # sets the flag that keeps Omarchy's updates from bringing DHH's apps back. Other
-# updates may still add packages (containers, AI agents): run it again then.
+# updates may still add packages (podman, AI agents): run it again then.
 #
 # Omarchy has no way to skip them at install time, and its own
 # omarchy-remove-preinstalls is all or nothing (it takes LibreOffice too). This
@@ -34,15 +34,16 @@ REMOVE=(
     gliff tobi-try disktree-bin
     # Chrome goes, Firefox stays (packages/archarm/desktop.txt)
     google-chrome
-    # Containers, AI agents and dictation
-    docker docker-buildx docker-compose ufw-docker podman crun
-    herdr pi-coding-agent playwright-cli superwhisper-bin omarchy-local-ai
+    # Podman, AI agents and dictation
+    podman crun
+    herdr pi-coding-agent playwright-cli superwhisper-bin
     # finds no display to record on Apple Silicon, Omarchy uses wf-recorder there
     gpu-screen-recorder
 )
 # Kept on purpose, never in REMOVE: libreoffice-fresh, foot (default terminal),
-# plain (default editor), folio (file manager), papers, omaview, localsend, and
-# qemu-user-static-binfmt (x86 binaries through FEX on a Mac).
+# plain (default editor), folio (file manager), papers, omaview, localsend,
+# docker with docker-compose, docker-buildx and ufw-docker, omarchy-local-ai,
+# and qemu-user-static-binfmt (x86 binaries through FEX on a Mac).
 
 DRY_RUN=0
 case "${1:-}" in

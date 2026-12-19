@@ -331,16 +331,16 @@ whatever sits under `plugin/` on its own, next to our config.
 ./scripts/omarchy-debloat.sh
 ```
 
-It keeps LibreOffice and removes DHH's other apps, the web apps, Chrome
-(Firefox becomes the default browser), containers, the AI agents and
-dictation. It also renames Omarchy's `~/.config/tmux/tmux.conf`, which tmux
+It keeps LibreOffice, docker (with compose) and Omarchy's local AI, and
+removes DHH's other apps, the web apps, Chrome (Firefox becomes the default
+browser), podman, the AI agents and dictation. It also renames Omarchy's `~/.config/tmux/tmux.conf`, which tmux
 reads after `~/.tmux.conf` and which would replace its prefix and keys. It
 stops without removing anything if pacman's plan touches the
 `omarchy` package or one of its dependencies. Run it again if an update brings
 launchers or packages back, and after `omarchy reinstall` or Update > Config > Tmux, which
 bring the tmux config back. `omarchy-install-preinstalls` brings back DHH's
 apps and the web apps, nothing else: gliff, tobi-try, disktree-bin, Chrome,
-containers or agents come back
+podman or agents come back
 with `omarchy-pkg-add`, the browser prewarm with
 `systemctl --user unmask omarchy-browser-prewarm.service`, and Omarchy's tmux
 config by renaming `tmux.conf.omarchy`.
