@@ -79,6 +79,6 @@ alt-shift-m = 'move-node-to-monitor --focus-follows-window --wrap-around prev'
 alt-shift-comma = 'move-node-to-monitor --focus-follows-window --wrap-around next'
 
 # Apps
-alt-shift-enter = 'exec-and-forget open -na Terminal'
+alt-shift-enter = 'exec-and-forget open -na Ghostty'
 alt-g = 'exec-and-forget open -a Firefox'
 alt-e = 'exec-and-forget open ~'

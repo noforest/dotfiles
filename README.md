@@ -434,7 +434,11 @@ git clone https://github.com/noforest/dotfiles.git \
 cd ~/Documents/programming/github-noforest/dotfiles
 ./dot status                    # expect "distro macos" and "profile macos"
 ./dot link
+brew install --cask ghostty font-roboto-mono-nerd-font
 ```
+
+`dot link` also brings the `git` and `terminal` modules, for git and Ghostty
+(the font is the one its config asks for). The shell stays macOS's own zsh.
 
 ### 2. System Settings, for both
 
@@ -521,7 +525,7 @@ General > Login Items, then `yabai --start-service; skhd --start-service`.
 | Tab, A/Z | Previous Space, Space left/right | Same, wrapping |
 | à | Mission Control | - |
 | `,` `;`, with Shift | Other display, send there | Same |
-| Shift+Return, P, G, E | Terminal, Spotlight, Firefox, Finder | Same without P |
+| Shift+Return, P, G, E | Ghostty, Spotlight, Firefox, Finder | Same without P |
 | Shift+S | Screenshot (Cmd+Shift+5) | - |
 
 Neither has dwm's master and stack: yabai splits the focused window in two,

@@ -58,7 +58,7 @@ lalt + shift - 0x2E : yabai -m window --display prev --focus || yabai -m window 
 lalt + shift - 0x2B : yabai -m window --display next --focus || yabai -m window --display first --focus
 
 # Apps: dmenu is Spotlight, the screenshot is macOS's own tool
-lalt + shift - return : open -na Terminal
+lalt + shift - return : open -na Ghostty
 lalt - p : skhd -k "cmd - space"
 lalt - g : open -a Firefox
 lalt - e : open ~
