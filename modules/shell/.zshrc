@@ -46,7 +46,7 @@ export RAINFROG_CONFIG=~/.config/rainfrog
 
 # Under Omarchy (/usr/share/omarchy) the shell takes the colours of the
 # current theme: no LS_COLORS, bat in the terminal's palette, and Omarchy's
-# prompt (~/.config/starship.toml, further down). ~/.zshrc.local can go back
+# prompt (starship/omarchy.toml, further down). ~/.zshrc.local can go back
 # to the fixed colours, see examples/zshrc.local.
 if [[ -d /usr/share/omarchy ]]; then
     export BAT_THEME=ansi
@@ -271,9 +271,10 @@ eval "$(zoxide init zsh)"
 (( $+commands[atuin] )) && eval "$(atuin init zsh --disable-up-arrow)"
 eval "$(starship init zsh)"
 # export STARSHIP_CONFIG=~/.config/starship/customstarship_purple.toml
-# Under Omarchy, STARSHIP_CONFIG stays unset: starship reads Omarchy's
-# ~/.config/starship.toml, whose ANSI colours follow the theme.
-[[ -d /usr/share/omarchy ]] || export STARSHIP_CONFIG=~/.config/starship/customstarship.toml
+export STARSHIP_CONFIG=~/.config/starship/customstarship.toml
+# Under Omarchy, its own prompt plus the venv, a detached commit and the
+# duration of slow commands. ANSI colours, so it follows the theme.
+[[ -d /usr/share/omarchy ]] && export STARSHIP_CONFIG=~/.config/starship/omarchy.toml
 # Flat prompt on Ubuntu, no powerline segments. starship_ubuntu_2_lines.toml
 # puts the cursor on its own line.
 grep -qx 'ID=ubuntu' /etc/os-release 2>/dev/null && export STARSHIP_CONFIG=~/.config/starship/starship_ubuntu_1_line.toml

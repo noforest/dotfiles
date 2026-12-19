@@ -88,7 +88,8 @@ end
 type -q zoxide; and zoxide init fish | source
 type -q fzf; and fzf --fish | source
 if type -q starship
-    test -d /usr/share/omarchy; or set -gx STARSHIP_CONFIG $HOME/.config/starship/customstarship.toml
+    set -gx STARSHIP_CONFIG $HOME/.config/starship/customstarship.toml
+    test -d /usr/share/omarchy; and set -gx STARSHIP_CONFIG $HOME/.config/starship/omarchy.toml
     starship init fish | source
 end
 

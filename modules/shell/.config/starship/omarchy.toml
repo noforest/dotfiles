@@ -1,0 +1,58 @@
+# Omarchy's prompt (/usr/share/omarchy/config/starship.toml, copied as
+# ~/.config/starship.toml) with what customstarship.toml shows on top of it:
+# the active virtualenv on the left, the commit of a detached HEAD, the
+# duration of a slow command on the right. ANSI colour names only, so the
+# prompt follows the current Omarchy theme. After `omarchy update`, compare
+# with the stock file.
+
+add_newline = true
+command_timeout = 200
+format = "$python[$directory$git_branch$git_commit$git_status]($style)$character"
+right_format = "$cmd_duration"
+
+[character]
+error_symbol = "[✗](bold cyan)"
+success_symbol = "[❯](bold cyan)"
+
+[directory]
+truncation_length = 2
+truncation_symbol = "…/"
+repo_root_style = "bold cyan"
+repo_root_format = "[$repo_root]($repo_root_style)[$path]($style)[$read_only]($read_only_style) "
+
+[git_branch]
+format = "[$branch]($style) "
+style = "italic cyan"
+
+# Only on a detached HEAD (only_detached is starship's default).
+[git_commit]
+format = '[\($hash$tag\)]($style) '
+style = "cyan"
+
+[git_status]
+format     = '[$all_status]($style)'
+style      = "cyan"
+ahead      = "⇡${count} "
+diverged   = "⇕⇡${ahead_count}⇣${behind_count} "
+behind     = "⇣${count} "
+conflicted = " "
+up_to_date = " "
+untracked  = "? "
+modified   = " "
+stashed    = ""
+staged     = ""
+renamed    = ""
+deleted    = ""
+
+# Only when a virtualenv is active, not on every Python project.
+[python]
+format = '[\($virtualenv\)]($style) '
+style = "cyan"
+detect_extensions = []
+detect_files = []
+detect_folders = []
+
+[cmd_duration]
+min_time = 5000
+format = "[$duration]($style)"
+style = "cyan"
