@@ -1,0 +1,18 @@
+#!/bin/sh
+# space <1-9|recent|prev|next>: focus a macOS Space, for skhdrc.
+# yabai does it alone when its scripting addition is loaded (SIP partly off).
+# With SIP on it refuses, so the key macOS itself binds is pressed instead:
+# Ctrl + 1..9 for "Switch to Desktop N" and Ctrl + arrows, both turned on in
+# System Settings > Keyboard > Keyboard Shortcuts > Mission Control.
+yabai -m space --focus "$1" 2>/dev/null && exit 0
+case "$1" in
+    prev) exec skhd -k "ctrl - left" ;;
+    next) exec skhd -k "ctrl - right" ;;
+    recent) n=$(yabai -m query --spaces --space recent | sed -n 's/.*"index":\([0-9]*\).*/\1/p') ;;
+    *) n=$1 ;;
+esac
+# Key codes of the top row 1 to 9, which on a French Mac read & é " ' ( § è ! ç.
+set -- 0x12 0x13 0x14 0x15 0x17 0x16 0x1A 0x1C 0x19
+case "$n" in [1-9]) ;; *) exit 1 ;; esac
+shift $((n - 1))
+exec skhd -k "ctrl - $1"

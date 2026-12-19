@@ -1,0 +1,29 @@
+#!/usr/bin/env sh
+# yabai with dwm's habits. The keys live in ~/.config/skhd/skhdrc.
+# Written for SIP left on: no scripting addition, so no opacity, no shadows,
+# no instant Space switch. See the README, "Install on macOS".
+
+# dwm has no bsp, the closest is: the first window keeps the left half, each
+# new one splits the focused window on its right or below.
+yabai -m config layout bsp
+yabai -m config window_placement second_child
+yabai -m config split_ratio 0.50   # dwm's mfact
+yabai -m config auto_balance off
+
+# Option + left drag moves, Option + right drag resizes, as Super does in dwm.
+# Dropping a window on another swaps them.
+yabai -m config mouse_modifier alt
+yabai -m config mouse_action1 move
+yabai -m config mouse_action2 resize
+yabai -m config mouse_drop_action swap
+
+# Windows with a minimum size larger than a tile overflow it and get cut off,
+# whatever the tiler: they float instead. Both names, English and French.
+yabai -m rule --add app="^(App Store|System Settings|Réglages Système|System Information|Informations système|Calculator|Calculette|Archive Utility|Utilitaire d’archive|Font Book|Livre des polices|Photo Booth|FaceTime|Activity Monitor|Moniteur d’activité)$" manage=off
+yabai -m rule --add title="^(Settings|Preferences|Réglages|Préférences)" manage=off
+yabai -m rule --apply
+
+# Only with SIP partly off (README): load the scripting addition at start and
+# after every Dock restart.
+# yabai -m signal --add event=dock_did_restart action="sudo yabai --load-sa"
+# sudo yabai --load-sa

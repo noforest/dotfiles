@@ -15,7 +15,7 @@ One repository, several machines.
 
 Three things are detected rather than declared:
 
-- **the distribution**, read from `/etc/os-release`.
+- **the distribution**, read from `/etc/os-release` (macOS from `uname`).
   <br>It picks the package lists and one `system/` scope.
 - **the machine**, read from `machine.d/<hostname>.conf`, else from Omarchy on
   Arch Linux ARM (the Mac), else from its chassis.
@@ -25,7 +25,8 @@ Three things are detected rather than declared:
 
 Tested on Arch with dwm. Ubuntu 26.04 LTS is supported, its package lists checked
 name by name against the official archive. Omarchy on an Apple Silicon MacBook
-has its own profile, `omarchy-mac`.
+has its own profile, `omarchy-mac`, and macOS on the same Mac gets `macos`,
+which only links a tiling window manager's config.
 
 > **`man dot`** is the reference: every command, and how to read every line of
 > `dot status`. It is also printed section by section on demand, by
@@ -38,6 +39,7 @@ has its own profile, `omarchy-mac`.
 [Arch](#install-on-arch) ·
 [Ubuntu](#install-on-ubuntu) ·
 [Mac](#install-on-a-mac-omarchy) ·
+[macOS](#install-on-macos-yabai-or-aerospace) ·
 [Machine settings](#machine-specific-settings) ·
 [nvim](#nvim) ·
 [Shared folder](#shared-folder) ·
@@ -89,6 +91,7 @@ Ubuntu. Only the directory the package lists are read from changes.
 | `laptop` | Laptop running dwm. | laptop, x11-dwm, peripherals, backup, sync |
 | `full` | Everything: development, XFCE, Hyprland, virtualisation. | laptop, x11-dwm, peripherals, backup, sync |
 | `omarchy-mac` | Omarchy on an Apple Silicon MacBook, with dwm's keys. Omarchy owns the desktop. | omarchy-mac |
+| `macos` | macOS itself, with dwm's keys on yabai or AeroSpace. `dot` only links there. | none |
 
 `common` and the detected distribution are always added, so no profile repeats
 them.
@@ -401,6 +404,130 @@ The full list of keys is printed by Super+Ctrl+K. The dwm ones:
 | Super+S, Super+Alt+S | Scratchpad, send to the scratchpad |
 | Super+N, Super+Shift+N | Last notification, dismiss all |
 | Super+B, Alt+Tab | Show or hide the bar, next window |
+
+---
+
+## Install on macOS (yabai or AeroSpace)
+
+macOS itself, the other system of the MacBook next to Omarchy, with dwm's keys
+on a tiling window manager. Two are configured, to try both:
+[yabai](https://github.com/asmvik/yabai) with
+[skhd](https://github.com/asmvik/skhd) for the keys, and
+[AeroSpace](https://github.com/nikitabobko/AeroSpace). **Run one at a time,
+never both.**
+
+On macOS `dot` only links: `dot link`, `unlink`, `list`, `status` and `help`.
+Homebrew, the services and System Settings are done by hand, below. It picks
+the `macos` profile on its own, which links `modules/macos/` and nothing else.
+
+macOS cannot read Omarchy's encrypted partition, so it needs its own clone.
+Nothing to copy over with scp: clone over HTTPS, and for pushing give this
+system its own SSH key rather than copying Omarchy's.
+
+### 1. Clone and link
+
+```sh
+xcode-select --install          # git
+# Homebrew: the install command from https://brew.sh
+git clone https://github.com/noforest/dotfiles.git \
+    ~/Documents/programming/github-noforest/dotfiles
+cd ~/Documents/programming/github-noforest/dotfiles
+./dot status                    # expect "distro macos" and "profile macos"
+./dot link
+```
+
+### 2. System Settings, for both
+
+- Accessibility > Display > **Reduce motion**: Spaces fade instead of
+  sliding, the closest macOS gets to dwm's lack of animation.
+- Trackpad > More Gestures > Swipe between full-screen apps: **four fingers**
+  for yabai, **off** for AeroSpace (see below).
+
+### 3a. yabai
+
+yabai tiles the real macOS Spaces, so they are dwm's tags and the four finger
+swipe moves between them as usual.
+
+```sh
+brew install asmvik/formulae/yabai asmvik/formulae/skhd
+defaults write com.apple.dock mru-spaces -bool false && killall Dock
+yabai --start-service
+skhd --start-service            # allow both in Privacy & Security > Accessibility
+```
+
+Then, by hand:
+
+- Mission Control (F3): add Spaces up to 9.
+- Keyboard > Keyboard Shortcuts > Mission Control: turn on "Switch to Desktop
+  1" to 9 on Ctrl+1 to 9, and keep Ctrl+Left and Ctrl+Right. With SIP on,
+  yabai cannot switch Spaces itself, so skhd presses these.
+- Secure Keyboard Entry (Terminal menu) must stay off, or skhd hears nothing.
+
+Left Option is Super. Right Option still types `{ [ | ~`.
+
+Sending a window to a tag takes you there too: with SIP on, yabai moves a
+window to another Space only by following it.
+
+**SIP**, only to try what it unlocks (instant Space switch, sending a window
+without following it, opacity). It disables filesystem and debugging
+protections for the whole system and lets yabai inject code into the Dock,
+which runs as you: any program with root rights can then do the same. Undo it
+with `csrutil enable` from recovery.
+
+```sh
+# Recovery (hold the power button > Options), Utilities > Terminal:
+csrutil enable --without fs --without debug --without nvram
+# Back in macOS:
+sudo nvram boot-args=-arm64e_preview_abi && sudo reboot
+echo "$(whoami) ALL=(root) NOPASSWD: sha256:$(shasum -a 256 $(which yabai) | cut -d ' ' -f 1) $(which yabai) --load-sa" \
+    | sudo tee /private/etc/sudoers.d/yabai
+```
+
+Then uncomment the last two lines of `yabairc`. The hash changes with every
+yabai upgrade: run the `tee` line again after `brew upgrade yabai`.
+
+### 3b. AeroSpace
+
+AeroSpace ignores macOS Spaces and hides the windows of other workspaces in a
+corner of the screen. Keep a single Space, and give the four finger swipe to
+SwipeAeroSpace, since macOS's own swipe only knows Spaces.
+
+```sh
+yabai --stop-service; skhd --stop-service      # if yabai ran before
+brew install --cask nikitabobko/tap/aerospace
+defaults write com.apple.dock expose-group-apps -bool true && killall Dock
+open -a AeroSpace               # allow it in Privacy & Security > Accessibility
+brew install --cask mediosz/tap/swipeaerospace
+open -a SwipeAeroSpace          # Accessibility too, then Fingers: Four in its menu
+```
+
+`expose-group-apps` keeps Mission Control from showing AeroSpace's hidden
+windows as tiny thumbnails. Option is Super on both sides: AeroSpace cannot
+tell them apart, so Option+( and Option+Shift+( no longer type `{` and `[`.
+
+To go back to yabai: quit AeroSpace and SwipeAeroSpace, remove them from
+General > Login Items, then `yabai --start-service; skhd --start-service`.
+
+### Keys
+
+| Keys (Option = Super) | yabai | AeroSpace |
+|---|---|---|
+| 1..9 (`& é " ' ( § è ! ç`), with Shift | Space, send the window | Workspace, send the window |
+| J/K, Shift+J/K | Focus, swap, wrapping | Same |
+| H/L | Resize the largest window | Resize the focused window |
+| Return | Swap with the largest window | Move the window left |
+| T, M, F, Shift+T | bsp, monocle, float, rotate | Tiles, accordion, -, flip |
+| Shift+Space, Shift+C | Float the window, close | Same |
+| Tab, A/Z | Previous Space, Space left/right | Same, wrapping |
+| à | Mission Control | - |
+| `,` `;`, with Shift | Other display, send there | Same |
+| Shift+Return, P, G, E | Terminal, Spotlight, Firefox, Finder | Same without P |
+| Shift+S | Screenshot (Cmd+Shift+5) | - |
+
+Neither has dwm's master and stack: yabai splits the focused window in two,
+AeroSpace nests containers like i3. An app that cannot shrink below its
+minimum size (App Store, System Settings) overflows its tile under either, so
+both configs float those apps.
 
 ---
 
