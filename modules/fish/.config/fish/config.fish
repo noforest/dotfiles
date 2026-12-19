@@ -18,7 +18,13 @@ fish_add_path -g $HOME/.local/bin
 status is-interactive; or return
 
 set -g fish_greeting
-type -q vivid; and set -gx LS_COLORS (vivid generate dracula)
+# Under Omarchy the colours follow its theme, as in .zshrc. local.fish can set
+# them back.
+if test -d /usr/share/omarchy
+    set -gx BAT_THEME ansi
+else if type -q vivid
+    set -gx LS_COLORS (vivid generate dracula)
+end
 
 # Abbreviations rather than aliases: fish expands them on the command line, so
 # the history keeps the real command.
@@ -82,7 +88,7 @@ end
 type -q zoxide; and zoxide init fish | source
 type -q fzf; and fzf --fish | source
 if type -q starship
-    set -gx STARSHIP_CONFIG $HOME/.config/starship/customstarship.toml
+    test -d /usr/share/omarchy; or set -gx STARSHIP_CONFIG $HOME/.config/starship/customstarship.toml
     starship init fish | source
 end
 

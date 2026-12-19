@@ -15,3 +15,10 @@
 #     "$HOME/Documents/<project-a>"
 #     "$HOME/Documents/<project-b>"
 # )
+
+# === Omarchy: back to the fixed colours ======================================
+# Under Omarchy, .zshrc follows the current theme. To keep your own prompt and
+# colours instead:
+# export STARSHIP_CONFIG=~/.config/starship/customstarship.toml
+# export LS_COLORS="$(vivid generate dracula)"
+# unset BAT_THEME

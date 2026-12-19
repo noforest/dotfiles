@@ -374,6 +374,9 @@ config by renaming `tmux.conf.omarchy`.
 - Your terminal configs sit next to Omarchy's as `alacritty.mine.toml`,
   `ghostty/config.mine` and `kitty.mine.conf`, to copy from. Omarchy's themes
   rewrite the real ones.
+- The shell follows the theme too: zsh and fish use Omarchy's starship prompt
+  (`~/.config/starship.toml`), no `LS_COLORS` and `BAT_THEME=ansi`. To keep
+  your own prompt and colours, see the end of `examples/zshrc.local`.
 - fish is set up to try (`fish`), zsh stays the login shell.
 
 The full list of keys is printed by Super+Ctrl+K. The dwm ones:
