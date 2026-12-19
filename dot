@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dot - dotfiles management (Arch, Arch Linux ARM with Omarchy, Ubuntu)
+# dot - dotfiles management (Arch, Arch Linux ARM with Omarchy, Ubuntu, macOS)
 # See README.md for the full procedure.
 set -uo pipefail
 # comm and sort must agree on the order, whatever the locale. LC_ALL would
@@ -30,8 +30,12 @@ FALLBACK_PROFILE=laptop
 # `archarm` lists, and no distribution scope since system/archarm does not exist.
 # An Arch derivative (ID_LIKE=arch, or Omarchy should it ever name itself
 # `omarchy` there) counts as Arch.
+#
+# macOS has no /etc/os-release and reads as `macos`. There dot only links
+# configs: no packages, no system/, no services (see MACOS_COMMANDS).
 distro() {
     [ -n "${DOT_DISTRO:-}" ] && { printf '%s\n' "$DOT_DISTRO"; return 0; }
+    [ "$(uname -s)" = Darwin ] && { echo macos; return 0; }
     [ -r /etc/os-release ] || { echo unknown; return 0; }
     local id
     id=$(. /etc/os-release && case " ${ID:-} ${ID_LIKE:-} " in
@@ -59,7 +63,7 @@ distro() {
 default_profile() {
     local f="$MACHINES/$(hostname).conf" p
     if [ -r "$f" ]; then
-        p=$(grep -vE '^\s*(#|$)' "$f" | head -1 | tr -d ' \t')
+        p=$(grep -vE '^[[:space:]]*(#|$)' "$f" | head -1 | tr -d ' \t')
         [ -n "$p" ] && { printf '%s\tmachine.d/%s.conf\n' "$p" "$(hostname)"; return 0; }
     fi
     # Omarchy on Arch Linux ARM is the Mac, whose chassis would say laptop and
@@ -67,6 +71,7 @@ default_profile() {
     if [ "$(distro)" = archarm ] && [ -d /usr/share/omarchy ]; then
         printf 'omarchy-mac\tdistro\n'; return 0
     fi
+    [ "$(distro)" = macos ] && { printf 'macos\tdistro\n'; return 0; }
     case "$(hostnamectl chassis 2>/dev/null)" in
         desktop|server) printf 'desktop\tchassis\n'; return 0 ;;
         laptop|convertible|tablet|handset) printf 'laptop\tchassis\n'; return 0 ;;
@@ -116,7 +121,7 @@ profile_modules() {
     local p="${1:-$DEFAULT_PROFILE}" f="$PROFILES/${1:-$DEFAULT_PROFILE}.conf"
     [ -f "$f" ] || die "unknown profile: $p (available: $(ls "$PROFILES" | sed 's/\.conf//' | tr '\n' ' '))"
     # Lines shaped `key: value` are settings. Everything else is a module name.
-    grep -vE '^\s*(#|$)' "$f" | grep -v ':' | tr -d ' \t'
+    grep -vE '^[[:space:]]*(#|$)' "$f" | grep -v ':' | tr -d ' \t'
 }
 
 # The other half of the same grammar: the value of a `key: value` line.
@@ -466,6 +471,8 @@ cmd_status() {
     kv "host" "$(hostname), chassis $(hostnamectl chassis 2>/dev/null || echo unknown)"
     if [ -n "${DOT_DISTRO:-}" ]; then
         kv "distro" "$(distro), forced by \$DOT_DISTRO"
+    elif [ "$(distro)" = macos ]; then
+        kv "distro" "macos, from uname"
     else
         kv "distro" "$(distro), from /etc/os-release"
     fi
@@ -665,6 +672,7 @@ cmd_status() {
 # then whatever the profile declares. Order matters, see sys_files.
 sys_scopes() {
     local p="${1:-$DEFAULT_PROFILE}" d
+    [ "$(distro)" = macos ] && return 0   # system/ is Linux only
     printf 'common\n'
     d=$(distro); [ -n "$d" ] && printf '%s\n' "$d"
     profile_setting "$p" system | tr ' ' '\n' | grep -v '^$'
@@ -785,7 +793,7 @@ pkg_wanted() {
     groups=$(profile_setting "$profile" packages)
     [ -n "$groups" ] || die "profile $profile declares no package group"
     for g in $groups; do cat "$(PKGDIR)/$g.txt" 2>/dev/null; done \
-        | grep -vE '^\s*(#|$)' | sort -u
+        | grep -vE '^[[:space:]]*(#|$)' | sort -u
 }
 
 # Manually installed packages, as this distribution reports them. Empty when the
@@ -827,10 +835,10 @@ cmd_install() {
             fi
             sudo pacman -S --needed --noconfirm $native || warn "some packages failed"
             # The AUR has no equivalent elsewhere: the setting is simply ignored.
-            if grep -qE '^\s*aur:\s*yes' "$PROFILES/$profile.conf"; then
+            if grep -qE '^[[:space:]]*aur:[[:space:]]*yes' "$PROFILES/$profile.conf"; then
                 helper=$(command -v paru || command -v yay) \
                     || { warn "neither paru nor yay, AUR skipped (see packages/arch/manual.md)"; return 0; }
-                aur=$(grep -vE '^\s*(#|$)' "$(PKGDIR)/aur.txt" | sort -u)
+                aur=$(grep -vE '^[[:space:]]*(#|$)' "$(PKGDIR)/aur.txt" | sort -u)
                 info "  AUR packages: $(printf '%s\n' "$aur" | grep -c .)"
                 # One at a time: paru and yay also abort everything over a single
                 # package that left the AUR, and aur.txt mirrors what is installed
@@ -1394,7 +1402,7 @@ cmd_help() {
 
 usage() {
     cat <<EOF
-${B}dot${N} - dotfiles management for Arch, Arch Linux ARM and Ubuntu
+${B}dot${N} - dotfiles management for Arch, Arch Linux ARM, Ubuntu and macOS
 
   ${G}dot link${N} [profile]       Create the symlinks (existing files are backed up)
   ${G}dot unlink${N} [profile]     Remove the links it created
@@ -1438,6 +1446,12 @@ EOF
 
 # === dispatch ================================================================
 cmd="${1:-help}"; shift 2>/dev/null || true
+# On macOS dot links configs and nothing else: Homebrew, launchd and /etc are
+# set up by hand, as the README says.
+MACOS_COMMANDS=" link unlink list status st help -h --help "
+if [ "$(distro)" = macos ]; then
+    case "$MACOS_COMMANDS" in *" $cmd "*) ;; *) die "dot $cmd is Linux only, macOS gets:$MACOS_COMMANDS" ;; esac
+fi
 case "$cmd" in
     link)           cmd_link "$@" ;;
     unlink)         cmd_unlink "$@" ;;

@@ -5,7 +5,7 @@
 #
 #   scripts/selftest.sh
 #
-# For every profile, on each distribution dot knows:
+# For every profile, on each distribution dot knows (macOS included):
 #   - dot link into an empty $HOME succeeds and backs nothing up, and a second
 #     run creates nothing (it is idempotent);
 #   - its steps: are known commands, its system: scopes exist, and each of its
@@ -42,10 +42,11 @@ for conf in profiles/*.conf; do
     for s in $(setting "$p" system); do
         [ -d "system/$s/root" ] || fail "no scope system/$s"
     done
-    for d in arch archarm ubuntu; do
-        # The Mac profile is only for Arch Linux ARM, the dwm ones not for it.
-        case "$p:$d" in omarchy-mac:arch|omarchy-mac:ubuntu) continue ;; esac
-        case "$p:$d" in *:archarm) [ "$p" = omarchy-mac ] || continue ;; esac
+    for d in arch archarm ubuntu macos; do
+        # omarchy-mac is only for Arch Linux ARM and macos only for macOS,
+        # the other profiles for neither.
+        case "$p:$d" in omarchy-mac:archarm|macos:macos) ;;
+            omarchy-mac:*|macos:*|*:archarm|*:macos) continue ;; esac
         missing=""
         for g in $(setting "$p" packages); do
             [ -f "packages/$d/$g.txt" ] || missing="$missing $g"

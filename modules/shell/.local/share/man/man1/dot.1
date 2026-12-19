@@ -66,8 +66,8 @@ names a distribution, since that is detected from
 .IR /etc/os\-release .
 The profile comes from
 .IR machine.d/<hostname>.conf ,
-then Omarchy on Arch Linux ARM (omarchy-mac), then the chassis type, then
-laptop.
+then Omarchy on Arch Linux ARM (omarchy-mac), then macOS (macos), then the
+chassis type, then laptop.
 .I common
 and the detected distribution are always added.
 .PP
@@ -313,7 +313,7 @@ host@T{
 Hostname and chassis, as \fBhostnamectl chassis\fR reports it. The chassis is what picks the profile when no \fImachine.d/<hostname>.conf\fR exists.
 T}
 distro@T{
-The distribution, read from \fI/etc/os-release\fR, or forced by \fB$DOT_DISTRO\fR. It picks \fIpackages/<distro>/\fR and one scope, and is never declared in a profile. Arch on aarch64 reads as \fIarcharm\fR (Arch Linux ARM, Omarchy on a Mac), with its own package lists and no scope of its own.
+The distribution, read from \fI/etc/os-release\fR, or forced by \fB$DOT_DISTRO\fR. It picks \fIpackages/<distro>/\fR and one scope, and is never declared in a profile. Arch on aarch64 reads as \fIarcharm\fR (Arch Linux ARM, Omarchy on a Mac), with its own package lists and no scope of its own. macOS has no \fI/etc/os\-release\fR and reads as \fImacos\fR from \fBuname\fR: there dot only runs \fBlink\fR, \fBunlink\fR, \fBlist\fR, \fBstatus\fR and \fBhelp\fR, and deploys no scope.
 T}
 profile@T{
 The profile in force, where it came from, and the file it is read from. Four origins: \fImachine.d/<hostname>.conf\fR, the distribution (Omarchy on Arch Linux ARM), the chassis, the fallback. A profile nobody chose is printed as a warning.
