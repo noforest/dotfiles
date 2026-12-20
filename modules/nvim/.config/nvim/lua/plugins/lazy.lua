@@ -1456,7 +1456,7 @@ require("lazy").setup({
                 layerSet("n", "<esc>", mc.clearCursors)
             end)
 
-            -- The match a cursor is on stands out (IncSearch) from the other
+            -- The match a cursor is on stands out (CurSearch) from the other
             -- matches (Search). Leaving the mode clears both. Insert mode
             -- has no safe state, so the highlight goes as typing starts,
             -- rather than staying on the old extent of the word.
@@ -1491,7 +1491,7 @@ require("lazy").setup({
                         end
                     end)
                 end)
-                wordMatch = vim.fn.matchaddpos("IncSearch", pos, 20)
+                wordMatch = vim.fn.matchaddpos("CurSearch", pos, 20)
             end)
 
             -- Customize how cursors look.
