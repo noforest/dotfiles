@@ -519,7 +519,6 @@ General > Login Items, then `yabai --start-service; skhd --start-service`.
 | 1..9 (`& é " ' ( § è ! ç`), with Shift | Space, send the window | Workspace, send the window |
 | J/K, Shift+J/K | Focus, swap, wrapping | Same |
 | H/L | Resize the largest window | Resize the focused window |
-| Return | Swap with the largest window | Move the window left |
 | T, M, F, Shift+T | bsp, monocle, float, rotate | Tiles, accordion, -, flip |
 | Shift+Space, Shift+C | Float the window, close | Same |
 | Tab, A/Z | Previous Space, Space left/right | Same, wrapping |

@@ -12,8 +12,6 @@ lalt - j : yabai -m window --focus next || yabai -m window --focus first
 lalt - k : yabai -m window --focus prev || yabai -m window --focus last
 lalt + shift - j : yabai -m window --swap next || yabai -m window --swap first
 lalt + shift - k : yabai -m window --swap prev || yabai -m window --swap last
-# zoom: swap with the master, here the largest window
-lalt - return : yabai -m window --swap largest || yabai -m window --swap recent
 # mfact: move the largest window's free edge
 lalt - h : yabai -m window largest --resize right:-50:0 || yabai -m window largest --resize left:50:0
 lalt - l : yabai -m window largest --resize right:50:0 || yabai -m window largest --resize left:-50:0

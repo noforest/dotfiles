@@ -37,8 +37,6 @@ alt-j = 'focus --boundaries-action wrap-around-the-workspace dfs-next'
 alt-k = 'focus --boundaries-action wrap-around-the-workspace dfs-prev'
 alt-shift-j = 'swap --wrap-around dfs-next'
 alt-shift-k = 'swap --wrap-around dfs-prev'
-# zoom: no master in AeroSpace, the window goes first in the tree
-alt-enter = 'move left'
 alt-h = 'resize smart -50'
 alt-l = 'resize smart +50'
 alt-shift-c = 'close'
