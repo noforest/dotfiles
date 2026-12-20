@@ -1432,56 +1432,60 @@ require("lazy").setup({
         event = "VeryLazy", -- right after startup, its mappings are many
         config = function()
             local mc = require("multicursor-nvim")
-            mc.setup()
+            mc.setup({ hlsearch = true }) -- keep the matches highlighted
 
-            local set = vim.keymap.set
+            -- Multicursor mode: <leader>n once highlights every match of the
+            -- word under the cursor and puts a cursor on the next one. Then,
+            -- until <Esc>: n/N add the next/previous match, x deletes the main
+            -- cursor, the arrows move between cursors.
+            local word, wordMatch
+            vim.keymap.set("n", "<leader>n", function()
+                word = vim.fn.expand("<cword>")
+                if word == "" then return end
+                vim.fn.setreg("/", "\\V\\<" .. vim.fn.escape(word, "\\") .. "\\>")
+                vim.v.hlsearch = 1
+                mc.matchAddCursor(1)
+            end)
 
-            -- Add or skip cursor above/below the main cursor.
-            -- set({"n", "x"}, "<up>", function() mc.lineAddCursor(-1) end)
-            -- set({"n", "x"}, "<down>", function() mc.lineAddCursor(1) end)
-            -- set({"n", "x"}, "<leader><up>", function() mc.lineSkipCursor(-1) end)
-            -- set({"n", "x"}, "<leader><down>", function() mc.lineSkipCursor(1) end)
-
-            -- Add or skip adding a new cursor by matching word/selection
-            set({ "n", "x" }, "<leader>n", function() mc.matchAddCursor(1) end)
-            set({ "n", "x" }, "gb", function() mc.matchAddCursor(1) end) -- same as VSCodeVim
-            set({ "n", "x" }, "<leader>N", function() mc.matchAddCursor(-1) end)
-
-            set({ "n", "x" }, "<leader>s", function() mc.matchSkipCursor(1) end)
-            set({ "n", "x" }, "<leader>S", function() mc.matchSkipCursor(-1) end)
-
-            -- Add and remove cursors with control + left click.
-            set("n", "<c-leftmouse>", mc.handleMouse)
-            set("n", "<c-leftdrag>", mc.handleMouseDrag)
-            set("n", "<c-leftrelease>", mc.handleMouseRelease)
-
-            -- Disable and enable cursors.
-            set({ "n", "x" }, "<c-q>", mc.toggleCursor)
-
-            -- Mappings defined in a keymap layer only apply when there are
-            -- multiple cursors. This lets you have overlapping mappings.
             mc.addKeymapLayer(function(layerSet)
-                -- Select a different cursor as the main one.
-                layerSet({ "n", "x" }, "<left>", mc.prevCursor)
-                layerSet({ "n", "x" }, "<right>", mc.nextCursor)
+                layerSet("n", "n", function() mc.matchAddCursor(1) end)
+                layerSet("n", "N", function() mc.matchAddCursor(-1) end)
+                layerSet("n", "x", mc.deleteCursor)
+                layerSet("n", "<left>", mc.prevCursor)
+                layerSet("n", "<right>", mc.nextCursor)
+                layerSet("n", "<esc>", mc.clearCursors)
+            end)
 
-                -- Once in multicursor mode, no leader: n/N add the next or
-                -- previous match, x deletes the main cursor.
-                layerSet({ "n", "x" }, "n", function() mc.matchAddCursor(1) end)
-                layerSet({ "n", "x" }, "N", function() mc.matchAddCursor(-1) end)
-                layerSet({ "n", "x" }, "x", mc.deleteCursor)
-
-                -- Delete the main cursor.
-                layerSet({ "n", "x" }, "<leader>x", mc.deleteCursor)
-
-                -- Enable and clear cursors using escape.
-                layerSet("n", "<esc>", function()
-                    if not mc.cursorsEnabled() then
-                        mc.enableCursors()
-                    else
-                        mc.clearCursors()
-                    end
+            -- The match a cursor is on stands out (CurSearch) from the other
+            -- matches (Search). Leaving the mode clears both.
+            mc.onSafeState(function()
+                if wordMatch then
+                    pcall(vim.fn.matchdelete, wordMatch)
+                    wordMatch = nil
+                end
+                if not word then return end
+                if not mc.hasCursors() then
+                    word = nil
+                    -- :nohlsearch is undone when a callback returns, not
+                    -- when it runs from the main loop.
+                    vim.schedule(function() vim.cmd.nohlsearch() end)
+                    return
+                end
+                local pos = {}
+                mc.action(function(ctx)
+                    ctx:forEachCursor(function(cursor)
+                        local p = cursor:getPos()
+                        local line = vim.fn.getline(p[1])
+                        local s, e = nil, 0
+                        repeat
+                            s, e = line:find(word, e + 1, true)
+                        until not s or e >= p[2]
+                        if s and s <= p[2] then
+                            pos[#pos + 1] = { p[1], s, #word }
+                        end
+                    end)
                 end)
+                wordMatch = vim.fn.matchaddpos("CurSearch", pos, 20)
             end)
 
             -- Customize how cursors look.
