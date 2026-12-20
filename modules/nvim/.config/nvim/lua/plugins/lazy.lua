@@ -1465,6 +1465,12 @@ require("lazy").setup({
                 layerSet({ "n", "x" }, "<left>", mc.prevCursor)
                 layerSet({ "n", "x" }, "<right>", mc.nextCursor)
 
+                -- Once in multicursor mode, no leader: n/N add the next or
+                -- previous match, x deletes the main cursor.
+                layerSet({ "n", "x" }, "n", function() mc.matchAddCursor(1) end)
+                layerSet({ "n", "x" }, "N", function() mc.matchAddCursor(-1) end)
+                layerSet({ "n", "x" }, "x", mc.deleteCursor)
+
                 -- Delete the main cursor.
                 layerSet({ "n", "x" }, "<leader>x", mc.deleteCursor)
 
