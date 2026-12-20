@@ -1,0 +1,20 @@
+#!/bin/sh
+# dwm's master and stack, which AeroSpace lacks. Run for every new window
+# and on Option + T, it lays the workspace out again: the first window on the
+# left half, the others stacked on the right.
+# ponytail: lays out the whole workspace each time, so an accordion or a
+# Shift + T flip is undone by the next window, and closing the master leaves
+# the layout as it is until the next window or Option + T.
+PATH=/opt/homebrew/bin:$PATH
+new=$AEROSPACE_WINDOW_ID
+aerospace flatten-workspace-tree
+aerospace focus --dfs-index 0 2>/dev/null || exit 0
+aerospace layout h_tiles
+# Window 2 joins window 1 in a column, the next ones go into that column.
+i=2
+while aerospace focus --dfs-index "$i" 2>/dev/null; do
+    aerospace join-with left
+    i=$((i + 1))
+done
+[ -n "$new" ] && aerospace focus --window-id "$new"
+exit 0

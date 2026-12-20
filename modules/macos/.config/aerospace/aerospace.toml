@@ -1,15 +1,12 @@
-# AeroSpace with dwm's habits. Option is Super, as on the Omarchy side of this
-# Mac. AeroSpace cannot tell left Option from right Option, so Option + ( and
-# Option + Shift + ( stop typing { and [ while it runs (tag 5): type them with
-# the other Mac shortcuts or move tag 5 below.
-#
-# Key names are US QWERTY positions, not the characters printed on a French
-# Mac: the A key is `q`, Z is `w`, M is `semicolon`, the comma is `m`, the
-# semicolon is `comma`, and & é " ' ( § è ! ç are 1 to 9.
-# AeroSpace workspaces replace macOS Spaces: keep a single Space (README).
+# AeroSpace with dwm's habits. The keys are in ../skhd/aerospacerc: AeroSpace
+# cannot tell left Option from right Option, skhd can, so right Option still
+# types { [ | ~. AeroSpace workspaces replace macOS Spaces: keep a single
+# Space (README).
 
 config-version = 2
 start-at-login = true
+# skhd holds the keys. Only one skhd runs at a time: stop yabai's service first.
+after-startup-command = ['exec-and-forget skhd -c ~/.config/skhd/aerospacerc']
 enable-normalization-flatten-containers = true
 enable-normalization-opposite-orientation-for-nested-containers = true
 default-root-container-layout = 'tiles'
@@ -29,54 +26,9 @@ on-window-detected = [
     { if = 'test %{app-bundle-id} = com.apple.FontBook', run = 'layout floating' },
     { if = 'test %{app-bundle-id} = com.apple.FaceTime', run = 'layout floating' },
     { if = 'test %{app-bundle-id} = com.apple.ActivityMonitor', run = 'layout floating' },
+    # Every other window: dwm's master and stack
+    { if = 'true', run = 'exec-and-forget ~/.config/aerospace/master' },
 ]
 
+# No binding of AeroSpace's own: skhd has them all.
 [mode.main.binding]
-# Windows of the current workspace
-alt-j = 'focus --boundaries-action wrap-around-the-workspace dfs-next'
-alt-k = 'focus --boundaries-action wrap-around-the-workspace dfs-prev'
-alt-shift-j = 'swap --wrap-around dfs-next'
-alt-shift-k = 'swap --wrap-around dfs-prev'
-alt-h = 'resize smart -50'
-alt-l = 'resize smart +50'
-alt-shift-c = 'close'
-alt-shift-space = 'layout floating tiling'
-
-# Layouts: tile, monocle (accordion), master on top
-alt-t = 'layout tiles horizontal vertical'
-alt-semicolon = 'layout accordion horizontal vertical'
-alt-shift-t = 'layout horizontal vertical'
-
-# Tags
-alt-1 = 'workspace 1'
-alt-2 = 'workspace 2'
-alt-3 = 'workspace 3'
-alt-4 = 'workspace 4'
-alt-5 = 'workspace 5'
-alt-6 = 'workspace 6'
-alt-7 = 'workspace 7'
-alt-8 = 'workspace 8'
-alt-9 = 'workspace 9'
-alt-shift-1 = 'move-node-to-workspace 1'
-alt-shift-2 = 'move-node-to-workspace 2'
-alt-shift-3 = 'move-node-to-workspace 3'
-alt-shift-4 = 'move-node-to-workspace 4'
-alt-shift-5 = 'move-node-to-workspace 5'
-alt-shift-6 = 'move-node-to-workspace 6'
-alt-shift-7 = 'move-node-to-workspace 7'
-alt-shift-8 = 'move-node-to-workspace 8'
-alt-shift-9 = 'move-node-to-workspace 9'
-alt-tab = 'workspace-back-and-forth'
-alt-q = 'workspace --wrap-around prev'
-alt-w = 'workspace --wrap-around next'
-
-# Monitors
-alt-m = 'focus-monitor --wrap-around prev'
-alt-comma = 'focus-monitor --wrap-around next'
-alt-shift-m = 'move-node-to-monitor --focus-follows-window --wrap-around prev'
-alt-shift-comma = 'move-node-to-monitor --focus-follows-window --wrap-around next'
-
-# Apps
-alt-shift-enter = 'exec-and-forget open -na Ghostty'
-alt-g = 'exec-and-forget open -a Firefox'
-alt-e = 'exec-and-forget open ~'

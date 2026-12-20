@@ -499,6 +499,7 @@ SwipeAeroSpace, since macOS's own swipe only knows Spaces.
 ```sh
 yabai --stop-service; skhd --stop-service      # if yabai ran before
 brew install --cask nikitabobko/tap/aerospace
+brew install asmvik/formulae/skhd               # holds the keys, AeroSpace starts it
 defaults write com.apple.dock expose-group-apps -bool true && killall Dock
 open -a AeroSpace               # allow it in Privacy & Security > Accessibility
 brew install --cask mediosz/tap/swipeaerospace
@@ -506,29 +507,33 @@ open -a SwipeAeroSpace          # Accessibility too, then Fingers: Four in its m
 ```
 
 `expose-group-apps` keeps Mission Control from showing AeroSpace's hidden
-windows as tiny thumbnails. Option is Super on both sides: AeroSpace cannot
-tell them apart, so Option+( and Option+Shift+( no longer type `{` and `[`.
+windows as tiny thumbnails. AeroSpace cannot tell left Option from right
+Option, so its keys are in `~/.config/skhd/aerospacerc` and AeroSpace starts
+skhd with that file. If the keys do nothing, allow skhd in Accessibility too.
+Every new window runs `~/.config/aerospace/master`, which lays the workspace
+out as dwm's master and stack: the first window on the left, the others
+stacked on the right.
 
 To go back to yabai: quit AeroSpace and SwipeAeroSpace, remove them from
-General > Login Items, then `yabai --start-service; skhd --start-service`.
+General > Login Items, then `pkill -x skhd; yabai --start-service; skhd --start-service`.
 
 ### Keys
 
-| Keys (Option = Super) | yabai | AeroSpace |
+| Keys (left Option = Super) | yabai | AeroSpace |
 |---|---|---|
 | 1..9 (`& é " ' ( § è ! ç`), with Shift | Space, send the window | Workspace, send the window |
 | J/K, Shift+J/K | Focus, swap, wrapping | Same |
 | H/L | Resize the largest window | Resize the focused window |
-| T, M, F, Shift+T | bsp, monocle, float, rotate | Tiles, accordion, -, flip |
+| T, M, F, Shift+T | bsp, monocle, float, rotate | Master and stack, accordion, -, flip |
 | Shift+Space, Shift+C | Float the window, close | Same |
 | Tab, A/Z | Previous Space, Space left/right | Same, wrapping |
 | à | Mission Control | - |
 | `,` `;`, with Shift | Other display, send there | Same |
-| Shift+Return, P, G, E | Ghostty, Spotlight, Firefox, Finder | Same without P |
-| Shift+S | Screenshot (Cmd+Shift+5) | - |
+| Shift+Return, P, G, E | Ghostty, Spotlight, Firefox, Finder | Same |
+| Shift+S | Screenshot (Cmd+Shift+5) | Same |
 
-Neither has dwm's master and stack: yabai splits the focused window in two,
-AeroSpace nests containers like i3. An app that cannot shrink below its
+yabai splits the focused window in two (bsp), it has no master and stack.
+AeroSpace gets one from the `master` script. An app that cannot shrink below its
 minimum size (App Store, System Settings) overflows its tile under either, so
 both configs float those apps.
 
