@@ -39,7 +39,7 @@ which only links a tiling window manager's config.
 [Arch](#install-on-arch) ·
 [Ubuntu](#install-on-ubuntu) ·
 [Mac](#install-on-a-mac-omarchy) ·
-[macOS](#install-on-macos-yabai-or-aerospace) ·
+[macOS](#install-on-macos-yabai-aerospace-or-rift) ·
 [Machine settings](#machine-specific-settings) ·
 [nvim](#nvim) ·
 [Shared folder](#shared-folder) ·
@@ -91,7 +91,7 @@ Ubuntu. Only the directory the package lists are read from changes.
 | `laptop` | Laptop running dwm. | laptop, x11-dwm, peripherals, backup, sync |
 | `full` | Everything: development, XFCE, Hyprland, virtualisation. | laptop, x11-dwm, peripherals, backup, sync |
 | `omarchy-mac` | Omarchy on an Apple Silicon MacBook, with dwm's keys. Omarchy owns the desktop. | omarchy-mac |
-| `macos` | macOS itself, with dwm's keys on yabai or AeroSpace. `dot` only links there. | none |
+| `macos` | macOS itself, with dwm's keys on yabai, AeroSpace or Rift. `dot` only links there. | none |
 
 `common` and the detected distribution are always added, so no profile repeats
 them.
@@ -407,14 +407,14 @@ The full list of keys is printed by Super+Ctrl+K. The dwm ones:
 
 ---
 
-## Install on macOS (yabai or AeroSpace)
+## Install on macOS (yabai, AeroSpace or Rift)
 
 macOS itself, the other system of the MacBook next to Omarchy, with dwm's keys
-on a tiling window manager. Two are configured, to try both:
+on a tiling window manager. Three are configured, to compare them:
 [yabai](https://github.com/asmvik/yabai) with
-[skhd](https://github.com/asmvik/skhd) for the keys, and
-[AeroSpace](https://github.com/nikitabobko/AeroSpace). **Run one at a time,
-never both.**
+[skhd](https://github.com/asmvik/skhd) for the keys,
+[AeroSpace](https://github.com/nikitabobko/AeroSpace) (skhd too) and
+[Rift](https://github.com/acsandmann/rift). **Run one at a time, never two.**
 
 On macOS `dot` only links: `dot link`, `unlink`, `list`, `status` and `help`.
 Homebrew, the services and System Settings are done by hand, below. It picks
@@ -445,7 +445,7 @@ brew install --cask ghostty font-roboto-mono-nerd-font
 - Accessibility > Display > **Reduce motion**: Spaces fade instead of
   sliding, the closest macOS gets to dwm's lack of animation.
 - Trackpad > More Gestures > Swipe between full-screen apps: **four fingers**
-  for yabai, **off** for AeroSpace (see below).
+  for yabai, **off** for AeroSpace and Rift (see below).
 
 ### 3a. yabai
 
@@ -517,25 +517,48 @@ stacked on the right.
 To go back to yabai: quit AeroSpace and SwipeAeroSpace, remove them from
 General > Login Items, then `pkill -x skhd; yabai --start-service; skhd --start-service`.
 
+### 3c. Rift
+
+Rift has dwm's master and stack built in, tells left Option from right Option
+and swipes between its own workspaces with four fingers, so it needs neither
+skhd nor a helper. It is young (0.9) and mostly one person's work, and its
+release is signed with its author's own certificate, not notarized by Apple:
+upgrade it on purpose, not with every `brew upgrade`.
+
+```sh
+yabai --stop-service; skhd --stop-service; pkill -x skhd   # whatever ran before
+osascript -e 'quit app "AeroSpace"'; osascript -e 'quit app "SwipeAeroSpace"'
+brew install acsandmann/tap/rift
+rift service install && rift service start   # allow rift in Accessibility, then:
+rift service restart
+```
+
+It needs System Settings > Desktop & Dock > **Displays have separate Spaces**
+(on by default). Keep a single Space: Rift's workspaces live inside it. Its
+config hot reloads. Option+P asks once to let Rift control System Events,
+which sends Cmd+Space to Spotlight.
+
+To leave Rift: `rift service stop`, then start the other one.
+
 ### Keys
 
-| Keys (left Option = Super) | yabai | AeroSpace |
-|---|---|---|
-| 1..9 (`& é " ' ( § è ! ç`), with Shift | Space, send the window | Workspace, send the window |
-| J/K, Shift+J/K | Focus, swap, wrapping | Same |
-| H/L | Resize the largest window | Resize the focused window |
-| T, M, F, Shift+T | bsp, monocle, float, rotate | Master and stack, accordion, -, flip |
-| Shift+Space, Shift+C | Float the window, close | Same |
-| Tab, A/Z | Previous Space, Space left/right | Same, wrapping |
-| à | Mission Control | - |
-| `,` `;`, with Shift | Other display, send there | Same |
-| Shift+Return, P, G, E | Ghostty, Spotlight, Firefox, Finder | Same |
-| Shift+S | Screenshot (Cmd+Shift+5) | Same |
+| Keys (left Option = Super) | yabai | AeroSpace | Rift |
+|---|---|---|---|
+| 1..9 (`& é " ' ( § è ! ç`), with Shift | Space, send the window | Workspace, send the window | Same |
+| J/K, Shift+J/K | Focus, swap, wrapping | Same | Focus, swap (Shift+H/L across master and stack) |
+| H/L | Resize the largest window | Resize the focused window | Master width |
+| T, M, F, Shift+T | bsp, monocle, float, rotate | Master and stack, accordion, -, flip | Master and stack, monocle, float, - |
+| Shift+Space, Shift+C | Float the window, close | Same | Same |
+| Tab, A/Z | Previous Space, Space left/right | Same, wrapping | Same, wrapping |
+| à | Mission Control | - | - |
+| `,` `;`, with Shift | Other display, send there | Same | Same |
+| Shift+Return, P, G, E | Ghostty, Spotlight, Firefox, Finder | Same | Same |
+| Shift+S | Screenshot (Cmd+Shift+5) | Same | Same |
 
 yabai splits the focused window in two (bsp), it has no master and stack.
-AeroSpace gets one from the `master` script. An app that cannot shrink below its
-minimum size (App Store, System Settings) overflows its tile under either, so
-both configs float those apps.
+AeroSpace gets one from the `master` script, Rift has its own. An app that
+cannot shrink below its minimum size (App Store, System Settings) overflows its
+tile under any of them, so all three configs float those apps.
 
 ---
 

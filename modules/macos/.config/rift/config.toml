@@ -1,0 +1,134 @@
+# Rift with dwm's habits: master and stack, nine tags, left Option as Super.
+# Right Option still types { [ | ~ on the French Mac layout. Rift reads a
+# one-character key on the current layout, so the top row is written as
+# printed: & é " ' ( § è ! ç. Digits would land on the numeric keypad codes.
+# Bundled defaults and every option: rift.default.toml in Rift's repository.
+
+[settings]
+animate = false
+# dwm focuses the window under the mouse and never moves the mouse
+focus_follows_mouse = true
+mouse_follows_focus = false
+mouse_hides_on_focus = false
+# Manage every Space without a toggle first
+default_disable = false
+hot_reload = true
+run_on_start = []
+
+[settings.layout]
+mode = "master_stack"
+
+[settings.layout.master_stack]
+master_ratio = 0.5
+master_count = 1
+master_side = "left"
+# A new window takes the master, as in dwm. "stack" keeps the first one there.
+new_window_placement = "master"
+
+[settings.layout.gaps.outer]
+top = 0
+left = 0
+bottom = 0
+right = 0
+
+[settings.layout.gaps.inner]
+horizontal = 0
+vertical = 0
+
+# Four finger swipe between tags. Turn macOS's own swipe off (README).
+[settings.gestures]
+enabled = true
+fingers = 4
+consume_dock_swipe = true
+
+# Option + drag moves a window, Option + right drag resizes it
+[settings.drag_drop]
+enabled = true
+modifier = "alt"
+action1 = "move"
+action2 = "resize"
+drop_action = "swap"
+
+[virtual_workspaces]
+enabled = true
+mode = "per_display"
+default_workspace_count = 9
+workspace_names = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+auto_assign_windows = true
+preserve_focus_per_workspace = true
+prevent_wrapping = false
+workspace_rules = []
+
+# Windows with a minimum size larger than a tile overflow it and get cut off,
+# whatever the tiler: they float instead.
+app_rules = [
+    { is_resizable = false, floating = true },
+    { app_id = "com.apple.AppStore", floating = true },
+    { app_id = "com.apple.systempreferences", floating = true },
+    { app_id = "com.apple.SystemProfiler", floating = true },
+    { app_id = "com.apple.calculator", floating = true },
+    { app_id = "com.apple.archiveutility", floating = true },
+    { app_id = "com.apple.FontBook", floating = true },
+    { app_id = "com.apple.FaceTime", floating = true },
+    { app_id = "com.apple.ActivityMonitor", floating = true },
+]
+
+[modifier_combinations]
+mod = "AltLeft"
+modshift = "AltLeft + Shift"
+
+# Replaces Rift's bundled keys entirely. Tags and indices count from 0.
+[keys]
+# Windows of the current tag
+"mod + J" = "next_window"
+"mod + K" = "prev_window"
+# Swap within the master or the stack, and across the two with H and L
+"modshift + J" = { move_node = "down" }
+"modshift + K" = { move_node = "up" }
+"modshift + H" = { move_node = "left" }
+"modshift + L" = { move_node = "right" }
+"mod + H" = { adjust_master_ratio = -0.05 }
+"mod + L" = { adjust_master_ratio = 0.05 }
+"modshift + C" = "close_window"
+"modshift + Space" = { toggle_window_floating = { center = true } }
+
+# Layouts: tile, monocle, floating
+"mod + T" = { set_workspace_layout = { mode = "master_stack" } }
+"mod + M" = { set_workspace_layout = { mode = "stack" } }
+"mod + F" = { set_workspace_layout = { mode = "floating" } }
+
+# Tags. Shift sends the window and stays, as in dwm.
+"mod + &" = { switch_to_workspace = 0 }
+"mod + é" = { switch_to_workspace = 1 }
+'mod + "' = { switch_to_workspace = 2 }
+"mod + '" = { switch_to_workspace = 3 }
+"mod + (" = { switch_to_workspace = 4 }
+"mod + §" = { switch_to_workspace = 5 }
+"mod + è" = { switch_to_workspace = 6 }
+"mod + !" = { switch_to_workspace = 7 }
+"mod + ç" = { switch_to_workspace = 8 }
+"modshift + &" = { move_window_to_workspace = { workspace = 0, follow = false } }
+"modshift + é" = { move_window_to_workspace = { workspace = 1, follow = false } }
+'modshift + "' = { move_window_to_workspace = { workspace = 2, follow = false } }
+"modshift + '" = { move_window_to_workspace = { workspace = 3, follow = false } }
+"modshift + (" = { move_window_to_workspace = { workspace = 4, follow = false } }
+"modshift + §" = { move_window_to_workspace = { workspace = 5, follow = false } }
+"modshift + è" = { move_window_to_workspace = { workspace = 6, follow = false } }
+"modshift + !" = { move_window_to_workspace = { workspace = 7, follow = false } }
+"modshift + ç" = { move_window_to_workspace = { workspace = 8, follow = false } }
+"mod + Tab" = "switch_to_last_workspace"
+"mod + A" = { prev_workspace = false }
+"mod + Z" = { next_workspace = false }
+
+# Displays
+"mod + ," = { focus_display = "left" }
+"mod + ;" = { focus_display = "right" }
+"modshift + ," = { move_window_to_display = { selector = "left" } }
+"modshift + ;" = { move_window_to_display = { selector = "right" } }
+
+# Apps
+"modshift + Enter" = { exec = ["open", "-na", "Ghostty"] }
+"mod + P" = { exec = ["osascript", "-e", "tell application \"System Events\" to keystroke space using command down"] }
+"mod + G" = { exec = ["open", "-a", "Firefox"] }
+"mod + E" = { exec = ["/bin/sh", "-c", "open ~"] }
+"modshift + S" = { exec = ["open", "-a", "Screenshot"] }
