@@ -1458,17 +1458,23 @@ require("lazy").setup({
 
             -- The match a cursor is on stands out (CurSearch) from the other
             -- matches (Search). Leaving the mode clears both. Insert mode
-            -- has no safe state, so the highlight goes as typing starts,
-            -- rather than staying on the old extent of the word.
-            local function clearWordMatch()
+            -- has no safe state: the word being typed loses its highlight as
+            -- typing starts, the other cursors keep theirs until <Esc>.
+            local others = {}
+            local function setWordMatch(pos)
                 if wordMatch then
                     pcall(vim.fn.matchdelete, wordMatch)
                     wordMatch = nil
                 end
+                if #pos > 0 then
+                    wordMatch = vim.fn.matchaddpos("CurSearch", pos, 20)
+                end
             end
-            vim.api.nvim_create_autocmd("InsertEnter", { callback = clearWordMatch })
+            vim.api.nvim_create_autocmd("InsertEnter", {
+                callback = function() if wordMatch then setWordMatch(others) end end,
+            })
             mc.onSafeState(function()
-                clearWordMatch()
+                setWordMatch({})
                 if not word then return end
                 if not mc.hasCursors() then
                     word = nil
@@ -1478,6 +1484,7 @@ require("lazy").setup({
                     return
                 end
                 local pos = {}
+                others = {}
                 mc.action(function(ctx)
                     ctx:forEachCursor(function(cursor)
                         local p = cursor:getPos()
@@ -1488,10 +1495,13 @@ require("lazy").setup({
                         until not s or e >= p[2]
                         if s and s <= p[2] then
                             pos[#pos + 1] = { p[1], s, #word }
+                            if not cursor:isMainCursor() then
+                                others[#others + 1] = pos[#pos]
+                            end
                         end
                     end)
                 end)
-                wordMatch = vim.fn.matchaddpos("CurSearch", pos, 20)
+                setWordMatch(pos)
             end)
 
             -- Customize how cursors look.
