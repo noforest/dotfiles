@@ -254,6 +254,8 @@ if command -v rclone >/dev/null; then
 else note "rclone missing, the backup is not checked"; fi
 
 printf '%s\n' "== shell scripts"
+out=$(git grep -nE '^[^#]*(^User=|/home/[a-z]|\bsu [a-z]+ -c)' -- system ':!system/*.md')
+[ -z "$out" ] && pass "no user name in system/" || fail "a user name in system/: $out"
 n=0
 while read -r f; do
     [ -f "$f" ] && [ ! -L "$f" ] && head -n 1 "$f" | grep -qE '^#!.*(bash|/sh)' || continue

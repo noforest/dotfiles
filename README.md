@@ -802,8 +802,7 @@ rather than linked file by file, because `patch` refuses to touch a symlink and
 **Scripts run by root are user agnostic.** Those called by udev, acpid or systemd
 source `/usr/local/bin/desktop-env.sh`, which finds the active session instead of
 hardcoding a home directory. It cannot carry the logind session, which is why
-suspending from acpid needs a polkit rule. Two files still name the user:
-`autolock-power` (acpid) and `xset-r-rate.service`.
+suspending from acpid needs a polkit rule.
 
 **The nvim plugins are patched only where their API cannot reach.** Customisations
 go through the API each plugin provides, because patches against third party code

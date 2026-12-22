@@ -6,6 +6,11 @@
 #
 
 . /usr/local/bin/desktop-env.sh   # sets DESKTOP_USER, USER_HOME, DISPLAY, XAUTHORITY
+# acpid runs this as root, xidlehook belongs to the user of the session
+if [ "$(id -u)" -eq 0 ]; then
+    [ "$DESKTOP_USER" != root ] || exit 0   # nobody is logged in
+    exec su "$DESKTOP_USER" -c /usr/local/bin/xidlehook-start.sh
+fi
 export PULSE_RUNTIME_PATH=/run/user/$(id -u "$DESKTOP_USER")/pulse
 export PULSE_SERVER=unix:${PULSE_RUNTIME_PATH}/native
 
