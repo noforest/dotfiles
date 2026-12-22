@@ -115,6 +115,10 @@ die()  { err "$*"; exit 1; }
 profile_check() {
     local p="${1:-$DEFAULT_PROFILE}"
     [ -f "$PROFILES/$p.conf" ] || die "unknown profile: $p (available: $(ls "$PROFILES" | sed 's/\.conf//' | tr '\n' ' '))"
+    local mod
+    while read -r mod; do
+        [ -d "$MODULES/$mod" ] || die "unknown module in profiles/$p.conf: $mod"
+    done < <(profile_modules "$p")
 }
 
 profile_modules() {
@@ -212,8 +216,9 @@ cmd_check_never_link() {  # cmd_check_never_link <relative-path> -> 0 if forbidd
 # and changing it means changing them here, then running `dot link`.
 git_filters() {
     git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || return 0
-    git -C "$REPO" config filter.flameshot.clean \
-        "sed -e '/^savePath=/d' -e 's/^drawColor=.*/drawColor=#698dda/' -e 's/^drawThickness=.*/drawThickness=10/'"
+    local clean="sed -e '/^savePath=/d' -e 's/^drawColor=.*/drawColor=#698dda/' -e 's/^drawThickness=.*/drawThickness=10/'"
+    [ "$(git -C "$REPO" config filter.flameshot.clean)" = "$clean" ] ||
+        git -C "$REPO" config filter.flameshot.clean "$clean"
 }
 
 # True when the directory of $1 resolves into the repository: a whole
@@ -225,7 +230,7 @@ through_repo() {
 }
 
 cmd_link() {
-    local profile="${1:-$DEFAULT_PROFILE}" stamp created=0 backed=0 already=0
+    local profile="${1:-$DEFAULT_PROFILE}" stamp created=0 backed=0 already=0 failed=0
     profile_check "$profile"
     stamp=$(date +%Y%m%d-%H%M%S)
     head_ "link ($profile)"
@@ -242,34 +247,34 @@ cmd_link() {
             [ -n "$rel" ] || continue
             if cmd_check_never_link "$rel"; then
                 err "REFUSED (daemon state, not configuration): $rel"
-                continue
+                failed=$((failed+1)); continue
             fi
             src="$MODULES/$mod/$rel"; dst="$HOME/$rel"
             if through_repo "$dst"; then
                 err "~/$(dirname "$rel") is a link into the repository, replace it with a directory: $rel skipped"
-                continue
+                failed=$((failed+1)); continue
             fi
             if [ -L "$dst" ] && [ "$(readlink -f "$dst")" = "$(readlink -f "$src")" ]; then
                 already=$((already+1)); continue
             fi
-            mkdir -p "$(dirname "$dst")"
+            mkdir -p "$(dirname "$dst")" || { failed=$((failed+1)); continue; }
             if [ -e "$dst" ] || [ -L "$dst" ]; then
-                mv "$dst" "$dst.bak-$stamp" || { err "could not back up: $rel"; continue; }
+                mv "$dst" "$dst.bak-$stamp" || { err "could not back up: $rel"; failed=$((failed+1)); continue; }
                 warn "$rel ${D}-> backed up as $(basename "$dst").bak-$stamp${N}"
                 backed=$((backed+1))
             fi
-            ln -s "$src" "$dst" && created=$((created+1))
+            if ln -s "$src" "$dst"; then created=$((created+1)); else failed=$((failed+1)); fi
         done < <(module_units "$mod")
     done < <(profile_modules "$profile")
-    git_filters
+    git_filters || { err "could not register the flameshot filter in the git config"; failed=$((failed+1)); }
     info ""
     ok "$created link(s) created, $already already in place, $backed backup(s)"
     [ "$backed" -gt 0 ] && info "  ${D}Backups carry the .bak-$stamp suffix. Delete them once you have checked.${N}"
-    return 0
+    [ "$failed" -eq 0 ] || { err "$failed failure(s), see above"; return 1; }
 }
 
 cmd_unlink() {
-    local profile="${1:-$DEFAULT_PROFILE}" n=0 mod rel dst
+    local profile="${1:-$DEFAULT_PROFILE}" n=0 failed=0 mod rel dst
     profile_check "$profile"
     head_ "unlink ($profile)"
     while read -r mod; do
@@ -277,11 +282,12 @@ cmd_unlink() {
             [ -n "$rel" ] || continue
             dst="$HOME/$rel"
             if [ -L "$dst" ] && [ "$(readlink -f "$dst")" = "$(readlink -f "$MODULES/$mod/$rel")" ]; then
-                rm "$dst" && n=$((n+1))
+                if rm "$dst"; then n=$((n+1)); else failed=$((failed+1)); fi
             fi
         done < <(module_units "$mod")
     done < <(profile_modules "$profile")
     ok "$n link(s) removed, the .bak-* files are kept"
+    [ "$failed" -eq 0 ]
 }
 
 cmd_list() {
@@ -360,7 +366,7 @@ adopt_one() {  # adopt_one <absolute-file> <module>
     [ -e "$dst" ] && { err "already present in module $mod: $rel"; return 1; }
     mkdir -p "$(dirname "$dst")"
     mv "$abs" "$dst" || { err "move failed: $rel"; return 1; }
-    ln -s "$dst" "$abs"
+    ln -s "$dst" "$abs" || { mv "$dst" "$abs"; err "link failed, file put back: $rel"; return 1; }
     ok "$rel"
 }
 
@@ -792,7 +798,10 @@ pkg_wanted() {
     local profile="$1" groups g
     groups=$(profile_setting "$profile" packages)
     [ -n "$groups" ] || die "profile $profile declares no package group"
-    for g in $groups; do cat "$(PKGDIR)/$g.txt" 2>/dev/null; done \
+    for g in $groups; do
+        [ -f "$(PKGDIR)/$g.txt" ] || { warn "no package group for $(distro): $g" >&2; continue; }
+        cat "$(PKGDIR)/$g.txt"
+    done \
         | grep -vE '^[[:space:]]*(#|$)' | sort -u
 }
 
@@ -815,9 +824,10 @@ cmd_install() {
     profile_check "$profile"
     head_ "install ($profile, $(distro))"
     [ -d "$(PKGDIR)" ] || die "no package list for $(distro): $(PKGDIR) does not exist"
-    local native aur helper
+    local native aur helper wanted rc=0
     native=$(pkg_wanted "$profile")
     [ -n "$native" ] || die "no package to install: $(PKGDIR) is empty for these groups"
+    wanted=$native   # native loses the names the distribution does not know
     info "  Official packages: $(printf '%s\n' "$native" | wc -l)"
     case "$(distro)" in
         arch|archarm)
@@ -833,21 +843,21 @@ cmd_install() {
                 warn "not in the official repositories, skipped: $(printf '%s ' $unknown)"
                 native=$(comm -13 <(printf '%s\n' "$unknown") <(printf '%s\n' "$native"))
             fi
-            sudo pacman -S --needed --noconfirm $native || warn "some packages failed"
+            sudo pacman -S --needed --noconfirm $native || { err "some packages failed"; rc=1; }
             # The AUR has no equivalent elsewhere: the setting is simply ignored.
             if grep -qE '^[[:space:]]*aur:[[:space:]]*yes' "$PROFILES/$profile.conf"; then
                 helper=$(command -v paru || command -v yay) \
-                    || { warn "neither paru nor yay, AUR skipped (see packages/arch/manual.md)"; return 0; }
+                    || { warn "neither paru nor yay, AUR skipped (see packages/arch/manual.md)"; return $rc; }
                 aur=$(grep -vE '^[[:space:]]*(#|$)' "$(PKGDIR)/aur.txt" | sort -u)
                 info "  AUR packages: $(printf '%s\n' "$aur" | grep -c .)"
                 # One at a time: paru and yay also abort everything over a single
-                # package that left the AUR, and aur.txt mirrors what is installed
-                # here, including packages the AUR has since dropped.
+                # package that left the AUR. One that did has to leave aur.txt too,
+                # or the install keeps failing on it.
                 local p failed=""
                 for p in $aur; do
                     "$helper" -S --needed --noconfirm "$p" || failed="$failed $p"
                 done
-                [ -z "$failed" ] || warn "AUR packages that failed:$failed"
+                [ -z "$failed" ] || { err "AUR packages that failed:$failed"; rc=1; }
             fi ;;
         ubuntu|debian)
             # apt resolves versions from its local index. On a machine that has
@@ -861,7 +871,7 @@ cmd_install() {
                 warn "not in the archive, skipped: $(printf '%s ' $unknown)"
                 native=$(comm -13 <(printf '%s\n' "$unknown") <(printf '%s\n' "$native"))
             fi
-            sudo apt-get install -y $native || warn "some packages failed"
+            sudo apt-get install -y $native || { err "some packages failed"; rc=1; }
             # Debian renames two binaries the configs call by their upstream name
             local pair
             mkdir -p "$HOME/.local/bin"
@@ -871,15 +881,16 @@ cmd_install() {
                 ln -s "$(command -v "${pair%%:*}")" "$HOME/.local/bin/${pair#*:}" && ok "${pair#*:} -> ${pair%%:*}"
             done
             # The archive's neovim is too old for the config (see the script).
-            if printf '%s\n' "$native" | grep -qx 'tree-sitter-cli'; then
-                "$REPO/scripts/ubuntu-install-neovim.sh" || warn "neovim not installed, run scripts/ubuntu-install-neovim.sh"
+            if printf '%s\n' "$wanted" | grep -x 'tree-sitter-cli' >/dev/null; then
+                "$REPO/scripts/ubuntu-install-neovim.sh" || { err "neovim not installed, run scripts/ubuntu-install-neovim.sh"; rc=1; }
             fi
             # So is its tmux, for the floating pane of Alt+E (see the script).
-            if printf '%s\n' "$native" | grep -qx 'tmux'; then
-                "$REPO/scripts/ubuntu-install-tmux.sh" || warn "tmux not built, run scripts/ubuntu-install-tmux.sh"
+            if printf '%s\n' "$wanted" | grep -x 'tmux' >/dev/null; then
+                "$REPO/scripts/ubuntu-install-tmux.sh" || { err "tmux not built, run scripts/ubuntu-install-tmux.sh"; rc=1; }
             fi ;;
         *)  die "unsupported distribution: $(distro) (add packages/$(distro)/ and a case here)" ;;
     esac
+    return $rc
 }
 
 # === suckless ================================================================
@@ -889,14 +900,17 @@ cmd_build_suckless() {
     for p in dwm st dmenu slock dwmblocks; do
         [ -d "$REPO/suckless/$p" ] || continue
         info "  ${B}$p${N}"
-        if (cd "$REPO/suckless/$p" && make clean >/dev/null 2>&1; sudo make install >/dev/null 2>&1); then
+        if (cd "$REPO/suckless/$p" || exit 1; make clean >/dev/null 2>&1; sudo make install >/dev/null 2>&1); then
             ok "$p installed"
         else
             err "$p: build failed, run it by hand: cd suckless/$p && make"
             rc=1
         fi
     done
-    [ -e /usr/local/bin/slock ] && sudo chmod u+s /usr/local/bin/slock && ok "setuid bit set on slock"
+    if [ -e /usr/local/bin/slock ]; then
+        if sudo chmod u+s /usr/local/bin/slock; then ok "setuid bit set on slock"
+        else err "slock has no setuid bit, it cannot lock the screen"; rc=1; fi
+    fi
     return $rc
 }
 
@@ -969,13 +983,14 @@ cmd_state() {
         [ -d /boot/grub ] && echo "bootloader : grub"
         [ -d /boot/loader ] && echo "bootloader : systemd-boot"
         echo '```'
-    } > "$out"
+    } > "$out" || { err "could not write ${out#"$REPO"/}"; return 1; }
     ok "${out#"$REPO"/} regenerated"
 }
 
 # === fonts ===================================================================
 cmd_fonts() {
     local profile="${1:-$DEFAULT_PROFILE}" suckless=0
+    profile_check "$profile"
     head_ "fonts ($profile)"
     # UnifontExMono and icons-in-terminal only serve st and dwmblocks. Elsewhere
     # UnifontExMono even gets in the way: it comes before Noto Color Emoji in the
@@ -1049,8 +1064,9 @@ cmd_nvim_setup() {
     git -C "$REPO" diff --quiet -- "$lock" \
         || warn "lazy-lock.json differs from the committed one, plugins follow the local copy ${D}(dotgit restore $lock)${N}"
     info "  ${D}plugins: nvim --headless +Lazy! restore${N}"
-    nvim --headless "+Lazy! restore" +qall >/dev/null 2>&1 || warn "lazy.nvim reported an error, open nvim and run :Lazy"
-    ok "plugins restored from lazy-lock.json"
+    local rc=0
+    if nvim --headless "+Lazy! restore" +qall >/dev/null 2>&1; then ok "plugins restored from lazy-lock.json"
+    else err "lazy.nvim reported an error, open nvim and run :Lazy"; rc=1; fi
 
     # Loaded from the repository, not with require(): links are per file, so a
     # machine that pulled this module without rerunning dot link does not have it.
@@ -1058,16 +1074,18 @@ cmd_nvim_setup() {
         ok "language servers and treesitter parsers installed"
     else
         err "some servers or parsers could not be installed, see above (rerun: dot nvim-setup)"
-        return 1
+        rc=1
     fi
+    return $rc
 }
 
 cmd_nvim_patch() {
     local mode="${1:-apply}" dir="$MODULES/nvim/.config/nvim/patches" lazy="$HOME/.local/share/nvim/lazy"
     head_ "nvim-patch ($mode)"
     [ -d "$dir" ] || { warn "no patch"; return 0; }
+    command -v nvim >/dev/null || { warn "nvim not installed, skipping (dot install first)"; return 0; }
     # On a new machine the plugins are not there yet, and a patch needs them.
-    if [ ! -d "$lazy" ] && command -v nvim >/dev/null; then
+    if [ ! -d "$lazy" ]; then
         info "  ${D}installing the plugins first: nvim --headless +Lazy! install${N}"
         nvim --headless "+Lazy! install" +qa >/dev/null 2>&1 && ok "plugins installed"
     fi
@@ -1075,7 +1093,7 @@ cmd_nvim_patch() {
     for p in "$dir"/*.patch; do
         [ -e "$p" ] || { warn "no patch"; return 0; }
         name=$(basename "$p" .patch); plug="$lazy/$name"
-        [ -d "$plug/.git" ] || { warn "$name: plugin not installed (run nvim, then :Lazy sync)"; continue; }
+        [ -d "$plug/.git" ] || { err "$name: plugin not installed (run nvim, then :Lazy sync)"; rc=1; continue; }
         if [ "$mode" = "--save" ]; then
             warn "$name: regeneration is disabled, this patch is written by hand and carries an explanation in its header"
         elif git -C "$plug" apply --check --reverse "$p" 2>/dev/null; then
@@ -1099,7 +1117,7 @@ cmd_nvim_patch() {
 # profile is distribution neutral, so ly for instance does not exist on Ubuntu.
 # Without this step a new machine reboots to a console with no network.
 cmd_services() {
-    local profile="${1:-$DEFAULT_PROFILE}" u
+    local profile="${1:-$DEFAULT_PROFILE}" u rc=0
     profile_check "$profile"
     head_ "services ($profile, sudo)"
     local units
@@ -1112,9 +1130,10 @@ cmd_services() {
         elif sudo systemctl enable "$u" >/dev/null 2>&1; then
             ok "$u enabled"
         else
-            err "$u: could not be enabled, try sudo systemctl enable $u"
+            err "$u: could not be enabled, try sudo systemctl enable $u"; rc=1
         fi
     done
+    return $rc
 }
 
 # === usage audit =============================================================
@@ -1206,6 +1225,9 @@ ghostty_key_repeat() {
 cmd_gnome_settings() {
     head_ "gnome-settings"
     command -v gsettings >/dev/null || { warn "gsettings not installed, skipping"; return 0; }
+    # Every setting below is tried even if one fails, and any failure counts.
+    local rc=0
+    gsettings() { command gsettings "$@" || { rc=1; return 1; }; }
     local k=org.gnome.desktop.peripherals.keyboard
     gsettings set $k repeat true &&
     gsettings set $k delay 250 &&
@@ -1265,7 +1287,9 @@ cmd_gnome_settings() {
     else
         warn "$font not installed, monospace font left alone ${D}(dot fonts, then dot gnome-settings)${N}"
     fi
-    ghostty_key_repeat
+    ghostty_key_repeat || rc=1
+    [ "$rc" -eq 0 ] || err "some settings were refused, see above"
+    return $rc
 }
 
 # === bootstrap ===============================================================

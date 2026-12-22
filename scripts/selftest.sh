@@ -14,6 +14,8 @@
 # Then zsh and bash start with nothing but the base tools, twice since some of it
 # only runs once ~/.last_dir exists: no error, ls and cat work, and the modern
 # replacements take over as soon as they are installed.
+# Then the commands of dot with every external tool failing: each has to return
+# an error, or a bootstrap would call itself finished.
 # Then bash -n on every shell script, and the checks that need a tool only when
 # the tool is there: the Omarchy bindings checker (Omarchy's source, from
 # $OMARCHY_PATH or /usr/share/omarchy) and the nvim hover self-test.
@@ -28,16 +30,16 @@ trap 'rm -rf "$tmp"' EXIT
 git clone -q "$REPO" "$tmp/repo" || exit 1
 cd "$tmp/repo" || exit 1
 
-fails=0
+: > "$tmp/fails"   # a file: the checks run in subshells
 pass() { printf '  \033[32m✓\033[0m %s\n' "$*"; }
-fail() { printf '  \033[31m✗\033[0m %s\n' "$*"; fails=$((fails+1)); }
+fail() { printf '  \033[31m✗\033[0m %s\n' "$*"; echo x >> "$tmp/fails"; }
 note() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 
 steps_known=" $(sed -n 's/^BOOTSTRAP_STEPS="\(.*\)"/\1/p' dot) gnome-settings system-pull "
 setting() { sed -n "s/^$2:[[:space:]]*//p" "profiles/$1.conf"; }
 
-for conf in profiles/*.conf; do
-    p=$(basename "$conf" .conf)
+check_profile() {
+    local p=$1 s d g h missing out again
     printf '%s\n' "== $p"
     for s in $(setting "$p" steps); do
         case "$steps_known" in *" $s "*) ;; *) fail "unknown step: $s" ;; esac
@@ -63,7 +65,15 @@ for conf in profiles/*.conf; do
         case "$again" in *" 0 link(s) created"*) pass "$d: dot link, twice" ;;
             *) fail "$d: a second dot link still created links" ;; esac
     done
+}
+# Side by side, each into its own file, printed in order.
+git config filter.flameshot.clean cat; HOME="$tmp/home-git" ./dot link macos >/dev/null 2>&1   # sets the filter once, before the race
+for conf in profiles/*.conf; do
+    p=$(basename "$conf" .conf)
+    check_profile "$p" > "$tmp/out-$p" 2>&1 &
 done
+wait
+for conf in profiles/*.conf; do cat "$tmp/out-$(basename "$conf" .conf)"; done
 
 printf '%s\n' "== shell on a bare machine"
 bare="$tmp/bare"; h="$tmp/home-shell"; mkdir -p "$bare" "$h"
@@ -97,6 +107,50 @@ if [ -x "$bare/zsh" ]; then
         || fail "zsh aliases with the tools installed: $out"
 fi
 
+printf '%s\n' "== a failing step fails"
+# Stand-ins for everything that would touch the machine: they all fail, except
+# the listings dot reads to know which packages exist.
+stub="$tmp/stub"; mkdir -p "$stub"
+for c in sudo pacman paru yay apt-get apt-cache systemctl chsh make nvim ya curl gsettings; do
+    printf '#!/bin/sh\nexit 1\n' > "$stub/$c"
+done
+printf '#!/bin/sh\ncase $1 in -Slq) cat "%s"/packages/arch/*.txt ;; *) exit 1 ;; esac\n' "$PWD" > "$stub/pacman"
+printf '#!/bin/sh\ncat "%s"/packages/ubuntu/*.txt\n' "$PWD" > "$stub/apt-cache"
+printf '#!/bin/sh\n[ "$1" = cat ]\n' > "$stub/systemctl"
+chmod +x "$stub"/*
+# must_fail <distro> <dot arguments>: the command returns an error
+must_fail() {
+    local d=$1 h; shift
+    h=$(mktemp -d "$tmp/home-XXXX")
+    if HOME="$h" DOT_DISTRO="$d" PATH="$stub:$PATH" ./dot "$@" >/dev/null 2>&1 </dev/null
+    then fail "$d: dot $* returned 0"; else pass "$d: dot $*"; fi
+}
+{
+    must_fail arch install laptop &
+    must_fail ubuntu install minimal &
+    must_fail arch system-apply minimal &
+    must_fail arch services desktop &
+    must_fail arch build-suckless &
+    must_fail arch fonts desktop &
+    must_fail arch nvim-setup &
+    must_fail arch nvim-patch &
+    must_fail ubuntu gnome-settings &
+    must_fail arch bootstrap minimal &
+    wait
+}
+# Only the AUR fails: sudo works here
+ok_sudo="$tmp/ok-sudo"; mkdir -p "$ok_sudo" "$tmp/home-aur"
+printf '#!/bin/sh\nexit 0\n' > "$ok_sudo/sudo"; chmod +x "$ok_sudo/sudo"
+HOME="$tmp/home-aur" DOT_DISTRO=arch PATH="$ok_sudo:$stub:$PATH" ./dot install laptop >/dev/null 2>&1 \
+    && fail "dot install returned 0 with every AUR package failing" || pass "dot install, AUR failing"
+h="$tmp/home-ro"; mkdir -p "$h/.config"; chmod a-w "$h/.config"
+HOME="$h" ./dot link minimal >/dev/null 2>&1 && [ "$(id -u)" != 0 ] && fail "dot link returned 0 in a read-only ~/.config" \
+    || pass "dot link, read-only ~/.config"
+chmod u+w "$h/.config"
+printf 'nosuchmodule\n' > profiles/broken.conf
+HOME="$tmp/home-ro" ./dot link broken >/dev/null 2>&1 && fail "dot link accepts an unknown module" || pass "dot link, unknown module"
+rm profiles/broken.conf
+
 printf '%s\n' "== shell scripts"
 n=0
 while read -r f; do
@@ -118,5 +172,6 @@ if command -v nvim >/dev/null && [ -d "$HOME/.local/share/nvim/lazy" ]; then
 else note "nvim or its plugins missing, hover not checked"; fi
 
 printf '\n'
+fails=$(wc -l < "$tmp/fails")
 [ "$fails" -eq 0 ] && { pass "all checks passed"; exit 0; }
 printf '  \033[31m%s check(s) failed\033[0m\n' "$fails"; exit 1
