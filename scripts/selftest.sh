@@ -227,9 +227,16 @@ n=0
 while read -r f; do
     [ -f "$f" ] && [ ! -L "$f" ] && head -n 1 "$f" | grep -qE '^#!.*(bash|/sh)' || continue
     n=$((n+1))
+    printf '%s\n' "$f" >> "$tmp/scripts"
     bash -n "$f" 2>/dev/null || fail "syntax: $f"
 done < <(git ls-files)
 pass "$n scripts parsed"
+if command -v shellcheck >/dev/null; then
+    # Exceptions are in .shellcheckrc or next to the line, each with its reason
+    if out=$(xargs shellcheck -f gcc < "$tmp/scripts"); then pass "shellcheck"
+    else fail "shellcheck:
+$out"; fi
+else note "shellcheck missing, scripts only parsed"; fi
 
 printf '%s\n' "== optional checks"
 omarchy=${OMARCHY_PATH:-/usr/share/omarchy}
