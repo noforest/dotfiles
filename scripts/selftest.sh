@@ -138,6 +138,8 @@ done
 printf '#!/bin/sh\ncase $1 in -Slq) cat "%s"/packages/arch/*.txt ;; *) exit 1 ;; esac\n' "$PWD" > "$stub/pacman"
 printf '#!/bin/sh\ncat "%s"/packages/ubuntu/*.txt\n' "$PWD" > "$stub/apt-cache"
 printf '#!/bin/sh\n[ "$1" = cat ]\n' > "$stub/systemctl"
+# nvim starts, only its plugins cannot be fetched
+printf '#!/bin/sh\ncase "$*" in *Lazy*) exit 1 ;; esac\n' > "$stub/nvim"
 chmod +x "$stub"/*
 # must_fail <distro> <dot arguments>: the command returns an error
 must_fail() {
@@ -188,11 +190,19 @@ echo edited > "$target"; dot_lost system-pull minimal
 echo mine > "$src"
 if dot_lost system-pull minimal || [ "$(cat "$src")" != mine ]; then fail "system-pull lost an uncommitted edit"
 else pass "system-pull keeps an uncommitted edit"; fi
+# The same for a file git has never seen, of which no copy would be left
+echo edited > "$tmp/etc/g"; echo mine > "$(dirname "$src")/g"
+if dot_lost system-pull minimal || [ "$(cat "$(dirname "$src")/g")" != mine ]; then fail "system-pull lost an untracked file"
+else pass "system-pull keeps an untracked file"; fi
+echo "$(basename "$src")" > "$(dirname "$src")/.gitignore"; in_lost rm -q --cached "$src"; in_lost commit -qm ignored
+if dot_lost system-pull minimal || [ "$(cat "$src")" != mine ]; then fail "system-pull lost a git-ignored file"
+else pass "system-pull keeps a git-ignored file"; fi
 mkdir -p "$lost/modules/shell/.ssh"; echo x > "$lost/modules/shell/.ssh/config"; echo x > "$lost/modules/shell/clé.pem"
 in_lost add -f modules/shell/.ssh/config; in_lost commit -qm secret
 in_lost update-index --force-remove modules/shell/.ssh/config
 in_lost add -f modules/shell/clé.pem
-dot_lost sync && fail "sync returned 0 with a secret staged" || pass "sync reports a secret"
+out=$(HOME="$h" DOT_DISTRO=arch PATH="$stub:$PATH" "$lost/dot" sync 2>&1 </dev/null) && fail "sync returned 0 with a secret staged"
+case "$out" in *"sensitive files"*) pass "sync reports a secret" ;; *) fail "sync did not name the secret" ;; esac
 [ -z "$(in_lost ls-files modules/shell/.ssh 'modules/shell/*.pem')" ] && pass "sync leaves secrets out of the index" \
     || fail "sync put a secret back in the index"
 [ -s "$lost/packages/arch/aur.txt" ] && pass "sync keeps aur.txt when pacman fails" || fail "sync emptied aur.txt"
@@ -204,22 +214,43 @@ printf '%s\n' "== Google Drive backup"
 # Between two local folders: a path is a valid rclone remote.
 if command -v rclone >/dev/null; then
     b="$tmp/backup"; mkdir -p "$b/conf" "$b/src/.venv" "$b/drive"; : > "$b/conf/filters"
-    printf 'SRC1="%s/src"\nBASE_REMOTE="%s/drive"\n' "$b" "$b" > "$b/conf/config"
-    backup() { BACKUP_GDRIVE_CONF_DIR="$b/conf" RCLONE_CONFIG=/dev/null DBUS_SESSION_BUS_ADDRESS=/dev/null \
-        MAX_DELETE=2 bash system/backup/root/usr/local/bin/backup-to-gdrive.sh >/dev/null 2>&1; }
+    printf 'SRC1="%s/src"\nBASE_REMOTE="%s/drive"\nMAX_DELETE=2\n' "$b" "$b" > "$b/conf/config"
+    # backup <home> [VAR=value]
+    backup() { local home=$1; shift; env HOME="$tmp/$home" BACKUP_GDRIVE_CONF_DIR="$b/conf" RCLONE_CONFIG=/dev/null \
+        DBUS_SESSION_BUS_ADDRESS=/dev/null "$@" bash system/backup/root/usr/local/bin/backup-to-gdrive.sh >/dev/null 2>&1; }
     dest="$b/drive/$(hostname)"
+    sent() { find "$dest" -type f | wc -l; }
     touch "$b/src/.env" "$b/src/.venv/lib" "$b/src/model.pt"
-    for f in 1 2 3 4 5 6; do echo "$f" > "$b/src/$f.md"; done
-    backup && [ "$(cd "$dest/Documents" && find . -type f | wc -l)" = 6 ] && pass "sends the files, not .env, .venv nor weights" \
+    for f in 1 2 3 4 5 6 7 8; do echo "$f" > "$b/src/$f.md"; done
+    backup home-b && [ "$(sent)" = 8 ] && pass "sends the files, not .env, .venv nor weights" \
         || fail "backup: wrong files sent"
     mv "$b/src/1.md" "$b/1.md"
-    backup && [ -n "$(find "${dest}_old" -name 1.md)" ] && pass "keeps what it deletes" || fail "backup: a deleted file is lost"
-    mkdir "$b/away"; mv "$b"/src/[2-6].md "$b/away"
-    backup && fail "backup: no limit on deletions" || pass "stops at MAX_DELETE"
+    backup home-b && [ -n "$(find "${dest}_old" -name 1.md)" ] && pass "keeps what it deletes" || fail "backup: a deleted file is lost"
+    left=$(sent); mkdir "$b/away"; mv "$b"/src/[2-7].md "$b/away"
+    if backup home-reinstalled || [ "$(sent)" != "$left" ]; then fail "backup: a new system drains the old backup"
+    else pass "a new system leaves the backup alone"; fi
+    backup home-b && fail "backup: no limit on deletions"
+    left=$(sent)
+    if backup home-b || [ "$(sent)" != "$left" ]; then fail "backup: the next run goes on deleting"
+    else pass "stops at MAX_DELETE, and stays stopped"; fi
+    backup home-b MAX_DELETE=50 && backup home-b && [ "$(sent)" = 1 ] && pass "goes on once run by hand" \
+        || fail "backup: MAX_DELETE by hand does not unlock it"
     mv "$b/src" "$b/gone"; mkdir "$b/src"
-    left=$(find "$dest" -type f | wc -l)
-    if backup || [ "$(find "$dest" -type f | wc -l)" != "$left" ]; then fail "backup: an empty source is sent"
+    if backup home-b || [ "$(sent)" != 1 ]; then fail "backup: an empty source is sent"
     else pass "refuses an empty source"; fi
+    # A first run cut short, as by the network, then a machine without a name
+    mkdir "$b/conf2" "$b/src2" "$tmp/nohost"; : > "$b/conf2/filters"; echo 1 > "$b/src2/1"; echo 2 > "$b/src2/2"
+    printf 'SRC1="%s/src2"\nBASE_REMOTE="%s/drive2"\n' "$b" "$b" > "$b/conf2/config"
+    printf '#!/bin/sh\n' > "$tmp/nohost/hostname"; chmod +x "$tmp/nohost/hostname"
+    if backup home-new BACKUP_GDRIVE_CONF_DIR="$b/conf2" PATH="$tmp/nohost:$PATH" || [ -e "$b/drive2" ]; then
+        fail "backup: runs without a hostname"
+    else pass "refuses an empty hostname"; fi
+    if [ "$(id -u)" != 0 ]; then
+        chmod 000 "$b/src2/2"; backup home-new BACKUP_GDRIVE_CONF_DIR="$b/conf2" && fail "backup: an unreadable file goes unnoticed"
+        chmod 644 "$b/src2/2"
+        backup home-new BACKUP_GDRIVE_CONF_DIR="$b/conf2" && pass "tries again after a first run cut short" \
+            || fail "backup: a failed first run blocks the next"
+    fi
 else note "rclone missing, the backup is not checked"; fi
 
 printf '%s\n' "== shell scripts"
@@ -232,7 +263,7 @@ while read -r f; do
 done < <(git ls-files)
 pass "$n scripts parsed"
 if command -v shellcheck >/dev/null; then
-    # Exceptions are in .shellcheckrc or next to the line, each with its reason
+    # An exception goes next to its line, with the reason
     if out=$(xargs shellcheck -f gcc < "$tmp/scripts"); then pass "shellcheck"
     else fail "shellcheck:
 $out"; fi

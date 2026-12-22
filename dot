@@ -786,20 +786,21 @@ cmd_system_apply() {
 # A file that differs is not always an edit made on the system. When the
 # installed copy is a version the repository already had, the repository moved on
 # and system-apply is late: pulling it back would undo commits. When it is not
-# and the repository copy has uncommitted edits, both sides changed.
+# and the repository copy has uncommitted edits, both sides changed. A file git
+# ignores (connect_*) counts as one: no commit holds a copy of it.
 cmd_system_pull() {
     local profile="${1:-$DEFAULT_PROFILE}"
     profile_check "$profile"
     head_ "system-pull ($profile)"
-    local f target n=0 rc=0 late=0
+    local f target st n=0 rc=0 late=0
     while read -r f; do
         target="$(sys_target "$f")"
         if [ -r "$target" ] && ! cmp -s "$f" "$target"; then
             if [ -n "$(git -C "$REPO" log -1 --format=%h --find-object="$(git -C "$REPO" hash-object "$target")" 2>/dev/null)" ]; then
                 warn "older than the repository, not pulled: $target"; late=1
-            elif ! git -C "$REPO" diff --quiet HEAD -- "$f"; then
+            elif ! st=$(git -C "$REPO" status --porcelain --ignored -uall -- "$f") || [ -n "$st" ]; then
                 err "edited on both sides, not pulled: $target"
-                info "      ${D}commit or drop ${f#"$REPO"/} first${N}"; rc=1
+                info "      ${D}commit or drop ${f#"$REPO"/} first, or copy by hand if git ignores it${N}"; rc=1
             elif cp "$target" "$f" && chmod u+w "$f"; then ok "$target"; n=$((n+1))
             else err "could not pull $target"; rc=1; fi
         fi

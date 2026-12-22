@@ -174,8 +174,9 @@ reboot                                             # ly, udev rules and groups t
 ```
 
 Copy `~/Documents` back before enabling `backup_gdrive.timer`: the backup makes
-Drive identical to it. It refuses an empty folder and stops after 500 deletions,
-see the header of `backup-to-gdrive.sh`.
+Drive identical to it. On a new system it refuses to touch an existing backup
+until you run `MAX_DELETE=500 backup-to-gdrive.sh` once by hand. The header of the
+script says why.
 
 On a laptop, also install auto-cpufreq, see
 [packages/arch/manual.md](packages/arch/manual.md).

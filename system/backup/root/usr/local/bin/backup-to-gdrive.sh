@@ -4,12 +4,16 @@
 #
 # Because deletions travel, a machine just reinstalled under the same hostname
 # would empty its own backup before the files are copied back. Hence:
-#   - an empty source is refused;
-#   - a run that deletes more than MAX_DELETE files stops there;
+#   - a system that never sent a backup does not touch one that is already on
+#     Drive, and an empty source is refused;
+#   - a run that deletes more than MAX_DELETE files stops there, and so does
+#     every later one, or each would delete that many again;
 #   - whatever a run deletes or replaces on Drive is moved to
 #     <host>_old/<date>/, next to the backup. Never emptied: do it by hand.
 #
-#   MAX_DELETE=5000 backup-to-gdrive.sh     after a big cleanup of ~/Documents
+# Naming the limit by hand goes through, once ~/Documents is known to be right.
+# Give it more than the number of deletions you expect:
+#   MAX_DELETE=500 backup-to-gdrive.sh
 #
 # A file that becomes excluded is no longer sent, but its copy on Drive stays.
 set -uo pipefail
@@ -22,10 +26,13 @@ FILTERS="$CONF_DIR/filters"
 SRC1="$HOME/Documents"                            # first source
 SRC2=""                                           # second source, optional
 BASE_REMOTE="gdrive:_BackupsLinux"                # root on Drive
-MAX_DELETE="${MAX_DELETE:-500}"
+STATE="$HOME/.local/state/backup-to-gdrive/last"  # ok, or stopped at the limit
 
 # Optional local overrides: SRC1, SRC2, BASE_REMOTE, MAX_DELETE
+given="${MAX_DELETE:-}"
+MAX_DELETE=500
 [ -r "$CONF_DIR/config" ] && . "$CONF_DIR/config"
+MAX_DELETE="${given:-$MAX_DELETE}"
 
 HOST="$(hostname)"                                # machine name
 DEST="$BASE_REMOTE/$HOST"                         # main remote folder
@@ -38,12 +45,23 @@ fail() {
     exit 1
 }
 
+[ -n "$HOST" ] || fail "no hostname, so no folder of its own on Drive"
 [ -r "$FILTERS" ] || fail "missing filters file: $FILTERS (copy examples/backup-to-gdrive.filters from the repository and adapt it)"
+
+mkdir -p "$(dirname "$STATE")" || fail "cannot write $STATE"
+if [ -z "$given" ] && [ "$(cat "$STATE" 2>/dev/null)" != ok ]; then
+    there=$(rclone lsf "$DEST" 2>/dev/null)
+    case $? in 0|3) ;; *) fail "cannot read $DEST" ;; esac   # 3: no such folder
+    [ -z "$there" ] || fail "$DEST exists, and this system never sent a backup or the last one stopped at the limit. Check that ~/Documents is complete, then run MAX_DELETE=<more than the deletions you expect> backup-to-gdrive.sh"
+fi
 
 # === SYNCHRONISATION ===
 backup() {  # backup <source> <name on Drive> [rclone options]
     local src=$1 name=$2; shift 2
     [ -n "$(ls -A "$src" 2>/dev/null)" ] || fail "$src is empty or missing, nothing sent"
+    # Allowed to go on from here. Written before the transfer: after a first one
+    # cut short, what it did send must not pass for the backup of an old system.
+    echo ok > "$STATE" || fail "cannot write $STATE"
     rclone sync \
         --verbose \
         --progress \
@@ -55,8 +73,15 @@ backup() {  # backup <source> <name on Drive> [rclone options]
         --backup-dir "$OLD/$name" \
         "$@" \
         "$src" \
-        "$DEST/$name" \
-        || fail "the backup of $src failed or stopped at $MAX_DELETE deletions, run it by hand to see why"
+        "$DEST/$name"
+    case $? in
+        0) ;;
+        # Fatal, the deletion limit among others. The next run would go on
+        # deleting, a network error (any other code) is just tried again.
+        7) echo stopped > "$STATE"
+           fail "the backup of $src stopped, probably at $MAX_DELETE deletions. Check that $src is complete, then run MAX_DELETE=<more than the deletions you expect> backup-to-gdrive.sh" ;;
+        *) fail "the backup of $src failed, run it by hand to see why" ;;
+    esac
 }
 
 # What can be rebuilt or downloaded again, then secrets. data/ is not in the
