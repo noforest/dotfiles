@@ -218,6 +218,7 @@ chpwd() {
     for d in ${TD_AUTO_DIRS[@]:-}; do
         [[ "$PWD" == "$d" ]] && { td; break; }
     done
+    [[ "$PWD" == "$DOTFILES_DIR" ]] && echo "Reminder: consider migrating to chezmoi (see TODO.md)"
     update_last_dir;
 }  # Called automatically after every `cd`
 

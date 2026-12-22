@@ -101,6 +101,8 @@ for sh in zsh bash; do
         [ "$out" = "$(printf 'file\ncontent')" ] || bad="$bad
 $out"
     done
+    [ "$sh" = bash ] || start zsh 'cd $DOTFILES_DIR' | grep -q chezmoi || bad="$bad
+no reminder on cd into the repository"
     if [ -z "$bad" ]; then pass "$sh starts clean, ls and cat work"
     else fail "$sh on a bare machine:$bad"; fi
 done
