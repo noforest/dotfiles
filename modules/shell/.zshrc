@@ -18,13 +18,16 @@ setopt hist_ignore_dups
 setopt hist_verify
 
 
-export SUDO_EDITOR="nvim"
 # Omarchy sets TERMINAL to xdg-terminal-exec for its session, which follows
 # the terminal picked in its menu.
 export TERMINAL=${TERMINAL:-ghostty}
-export EDITOR=nvim
-export LC_ALL=en_US.UTF-8
-export LC_TIME=en_US.UTF-8
+# Generating a locale takes root: on a machine without en_US, naming it anyway
+# makes bash, perl and python complain at every start.
+if locale -a 2>/dev/null | command grep -qiE '^en_US\.utf-?8$'; then
+    export LC_ALL=en_US.UTF-8 LC_TIME=en_US.UTF-8
+else
+    export LC_ALL=C.UTF-8 LC_TIME=C.UTF-8
+fi
 export VIMPAGER_VIM=vim
 # export VIMPAGER_OPTIONS="--cmd 'set mouse=a'"
 # vimpager only exists in the AUR. git runs $PAGER without checking it, so on a
@@ -50,7 +53,7 @@ export RAINFROG_CONFIG=~/.config/rainfrog
 # to the fixed colours, see examples/zshrc.local.
 if [[ -d /usr/share/omarchy ]]; then
     export BAT_THEME=ansi
-else
+elif (( $+commands[vivid] )); then
     # Colours for eza, tree, etc... (perfect for purple)
     export LS_COLORS="$(vivid generate dracula)"
 fi
@@ -92,16 +95,22 @@ if (( $+commands[pyenv] )); then
     # 0.2 s of every start: pyenv's pip hook rehashes after an install.
     eval "$(pyenv init - --no-rehash zsh)"
 fi
+# Below the PATH lines: on Ubuntu nvim is in ~/.local/bin.
+for e in nvim vim vi nano; do
+    (( $+commands[$e] )) && { export EDITOR=$e SUDO_EDITOR=$e; break }
+done
+unset e
 # AUR python packages must build against the system python, not pyenv's
 alias paru='PATH=/usr/bin:$PATH paru'
 alias yay='PATH=/usr/bin:$PATH yay'
 
 
-alias vlc="vlc-resume"
+# Installed by dot system-apply, so absent without root
+(( $+commands[vlc-resume] )) && alias vlc="vlc-resume"
 # alias pdftoimage="pdftoppm"
 alias pdf2image="pdftoppm"
 alias pdf2ocr="ocrmypdf -l fra+eng"
-alias okular="pdf"  # NOTE: script located at /usr/local/bin/pdf
+(( $+commands[pdf] )) && alias okular="pdf"  # NOTE: script located at /usr/local/bin/pdf
 alias sudo='sudo '
 alias nv='nvim'
 alias sn='shutdown now'
@@ -111,7 +120,8 @@ alias rm="rm -i"
 # Ubuntu ships delta, not diff-so-fancy.
 diffu() {
     if (( $+commands[diff-so-fancy] )); then diff -u "$@" | diff-so-fancy
-    else diff -u "$@" | delta; fi
+    elif (( $+commands[delta] )); then diff -u "$@" | delta
+    else diff -u --color=auto "$@"; fi
 }
 alias clang14=/usr/lib/llvm14/bin/clang
 if (( $+commands[omarchy-system-lock] )); then
@@ -123,19 +133,31 @@ fi
 
 alias py="python3"
 alias todo="td"
-alias cat=bat
+# The modern replacements shadow a standard command only where they are
+# installed. One alias per line: scripts/audit-usage.sh reads them.
+if (( $+commands[bat] )); then
+    alias cat=bat
+fi
 # alias less="bat --paging always"
-alias du="dust -r"
+if (( $+commands[dust] )); then
+    alias du="dust -r"
+fi
 alias yzai="y"
 alias yz="y"
 # alias ya="y"
 alias grep="grep --color"
 
-alias l="eza -l --icons --git --group-directories-first"
-alias ls="l"
+if (( $+commands[eza] )); then
+    alias l="eza -l --icons --git --group-directories-first"
+    alias ls="l"
+    alias la='eza -al --git --group-directories-first --icons=always'
+    alias lt="eza --tree --level=2 --icons --git"
+else
+    alias l="ls -lh"
+    alias ls="ls --color=auto"
+    alias la="ls -lAh"
+fi
 alias ll="l"
-alias la='eza -al --git --group-directories-first --icons=always'
-alias lt="eza --tree --level=2 --icons --git"
 
 # ~~~~~~~(becoming obsolete)~~~~~~~~~~~
 alias "ls -ll"="ll"
@@ -155,7 +177,9 @@ alias lg="lazygit"
 # alias dotfiles='git --git-dir=$HOME/.dotfiles_old/ --work-tree=$HOME'
 
 # New repository and its CLI (see $DOTFILES_DIR/README.md)
-export DOTFILES_DIR="$HOME/Documents/programming/github-noforest/dotfiles"
+# Found from this file, a link into the repository, wherever it was cloned.
+export DOTFILES_DIR=${${(%):-%x}:A:h:h:h}
+[[ -x $DOTFILES_DIR/dot ]] || DOTFILES_DIR="$HOME/Documents/programming/github-noforest/dotfiles"
 alias dotfiles="cd $DOTFILES_DIR"
 alias dot="$DOTFILES_DIR/dot"
 alias dotgit="git -C $DOTFILES_DIR"
@@ -218,7 +242,8 @@ git() {
 export TERMINAL_LAST_DIR="$HOME"
 
 update_last_dir() {
-    echo "$PWD" > "$HOME/.last_dir"
+    # A full or read-only home must not print an error at every cd
+    { echo "$PWD" > "$HOME/.last_dir" } 2>/dev/null
 }
 
 chpwd() {
@@ -233,7 +258,7 @@ chpwd() {
 
 # Load the last directory at startup
 if [ -f "$HOME/.last_dir" ]; then
-    export TERMINAL_LAST_DIR="$(cat "$HOME/.last_dir")"
+    export TERMINAL_LAST_DIR="$(<"$HOME/.last_dir")"
 fi
 
 
@@ -266,10 +291,13 @@ fi
 
 
 
-export PS1='[\u@\h] \W :: $(git branch --show-current 2>/dev/null)> '
-eval "$(zoxide init zsh)"
+(( $+commands[zoxide] )) && eval "$(zoxide init zsh)"
 (( $+commands[atuin] )) && eval "$(atuin init zsh --disable-up-arrow)"
-eval "$(starship init zsh)"
+if (( $+commands[starship] )); then
+    eval "$(starship init zsh)"
+else
+    PROMPT='[%n@%m] %1~ :: $(git branch --show-current 2>/dev/null)> '
+fi
 # export STARSHIP_CONFIG=~/.config/starship/customstarship_purple.toml
 export STARSHIP_CONFIG=~/.config/starship/customstarship.toml
 # Under Omarchy, its own prompt plus the venv, a detached commit and the

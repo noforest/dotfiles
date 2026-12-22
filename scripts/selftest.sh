@@ -11,6 +11,9 @@
 #   - its steps: are known commands, its system: scopes exist, and each of its
 #     package groups exists for that distribution (a missing one is reported,
 #     not failed: packages/ubuntu has no dev.txt yet).
+# Then zsh and bash start with nothing but the base tools, twice since some of it
+# only runs once ~/.last_dir exists: no error, ls and cat work, and the modern
+# replacements take over as soon as they are installed.
 # Then bash -n on every shell script, and the checks that need a tool only when
 # the tool is there: the Omarchy bindings checker (Omarchy's source, from
 # $OMARCHY_PATH or /usr/share/omarchy) and the nvim hover self-test.
@@ -61,6 +64,38 @@ for conf in profiles/*.conf; do
             *) fail "$d: a second dot link still created links" ;; esac
     done
 done
+
+printf '%s\n' "== shell on a bare machine"
+bare="$tmp/bare"; h="$tmp/home-shell"; mkdir -p "$bare" "$h"
+for c in awk basename bash cat cut date diff dirname env git grep head hostname id \
+         less ln locale ls mkdir mktemp mv readlink rm sed sort stat tail tr uname wc zsh; do
+    p=$(type -P "$c") && ln -s "$p" "$bare/$c"
+done
+echo content > "$h/file"
+HOME="$h" ./dot link minimal >/dev/null 2>&1 || fail "dot link minimal failed"
+# start <shell> <command>: an interactive shell in the bare environment. eval, so
+# that the command is parsed once the aliases exist.
+start() { env -i HOME="$h" USER="${USER:-me}" TERM=xterm-256color PATH="$bare" \
+    "$1" -i -c "eval '$2'" 2>&1 </dev/null | grep -vE 'job control|terminal process group'; }
+for sh in zsh bash; do
+    [ -x "$bare/$sh" ] || { note "$sh missing, its startup not checked"; continue; }
+    bad=""
+    for run in 1 2; do
+        out=$(start "$sh" "cd /; cd ~; ls -d file; cat file; ll -d file >/dev/null; la -d file >/dev/null")
+        [ "$out" = "$(printf 'file\ncontent')" ] || bad="$bad
+$out"
+    done
+    if [ -z "$bad" ]; then pass "$sh starts clean, ls and cat work"
+    else fail "$sh on a bare machine:$bad"; fi
+done
+for c in eza bat dust vivid zoxide starship; do
+    printf '#!/bin/sh\n' > "$bare/$c"; chmod +x "$bare/$c"
+done
+if [ -x "$bare/zsh" ]; then
+    out=$(start zsh "alias ls cat du")
+    [ "$out" = "$(printf "ls=l\ncat=bat\ndu='dust -r'")" ] && pass "zsh uses eza, bat and dust when installed" \
+        || fail "zsh aliases with the tools installed: $out"
+fi
 
 printf '%s\n' "== shell scripts"
 n=0
