@@ -47,6 +47,6 @@ documented in [manual.md](manual.md), to read before the first `dot bootstrap`.
 
 ## Groups still missing
 
-`dev.txt` and `extra.txt`, which only the `full` profile declares. A missing group is
-skipped silently, so `full` installs partially on Ubuntu without reporting
-anything.
+`dev.txt`, which `gnome`, `desktop`, `laptop` and `full` declare, and `extra.txt`,
+which only `full` does. `dot install` names the missing group and installs the
+rest: no development tools and no docker, whose service `dot services` then skips.

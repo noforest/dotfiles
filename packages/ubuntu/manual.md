@@ -3,22 +3,10 @@
 Ubuntu 26.04 LTS. These tools are referenced by the configs but have no package in
 the official archive. `dot install` does not handle them.
 
-## 0. Run these first
+## 0. Remove snap first
 
-```sh
-./scripts/ubuntu-remove-snap.sh --list    # what you would lose, with replacements
-./scripts/ubuntu-install-firefox-deb.sh   # real Firefox deb, before losing the snap
-./scripts/ubuntu-remove-snap.sh           # purges snapd and blocks it in apt
-./scripts/ubuntu-no-ads-no-telemetry.sh   # Ubuntu Pro adverts, APT News, MOTD, reporting
-```
-
-No package in `packages/ubuntu/` pulls in a snap, every name was checked against
-the archive index for that. But a fresh Ubuntu ships snapd already installed, so
-removing it is a separate step.
-
-Order matters. `--list` prints every installed snap with a suggested non-snap
-replacement and removes nothing, so you can install what you need first. The
-Firefox script follows Mozilla's official instructions, including the fingerprint
+The four scripts and their order are in the [README](../../README.md#install-on-ubuntu).
+The Firefox one follows Mozilla's official instructions, including the fingerprint
 check and the deb822 `.sources` format that 26.04 expects.
 
 ## 1. neovim comes from its own release
@@ -45,11 +33,10 @@ To move to a newer release, change the version and the sum in the script.
 
 Debian renames two commands, and `.zshrc` calls them by their upstream name.
 `dot install` links them in `~/.local/bin` right after apt: `bat` to `batcat`,
-`fd` to `fdfind`. Without these links, `alias cat=bat` fails.
+`fd` to `fdfind`. Without these links, `cat` stays the plain one.
 
 `diff-so-fancy` has no package either. `git-delta` is installed instead and does
-the same job, but the binary is `delta`, so `alias diffu` (`.zshrc:65`) needs
-adapting.
+the same job under the name `delta`, which `diffu` in `.zshrc` also tries.
 
 `vimpager` and `git-graph` are not packaged. `.zshrc` checks for both: without
 `vimpager`, `$PAGER` is `less`, and without `git-graph`, `git glog` is the plain
@@ -86,8 +73,7 @@ checks the result.
 ## 3. Display manager
 
 `ly` is not packaged. Either build it from source, or use the one Ubuntu ships
-(`lightdm` plus `lightdm-gtk-greeter`) and drop the `arch` scope of `system/`,
-which is what carries `/etc/ly/config.ini`.
+(`lightdm` plus `lightdm-gtk-greeter`).
 
 The dwm session entry comes from `system/x11-dwm/root/usr/share/xsessions/dwm.desktop`
 and works with any display manager.

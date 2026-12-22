@@ -13,20 +13,21 @@ dotgit commit -m "mpv: initial config"
 
 One repository, several machines.
 
-Three things are detected rather than declared:
+Two things are detected rather than declared:
 
 - **the distribution**, read from `/etc/os-release` (macOS from `uname`).
   <br>It picks the package lists and one `system/` scope.
 - **the machine**, read from `machine.d/<hostname>.conf`, else from Omarchy on
   Arch Linux ARM (the Mac), else from its chassis.
   <br>It picks the profile.
-- **the graphical environment**, a module plus a scope.
-  <br>Several can coexist and be chosen at login.
+
+The graphical environment is declared by the profile, as a module plus a scope.
+Several can coexist and be chosen at login.
 
 Tested on Arch with dwm. Ubuntu 26.04 LTS is supported, its package lists checked
 name by name against the official archive. Omarchy on an Apple Silicon MacBook
 has its own profile, `omarchy-mac`, and macOS on the same Mac gets `macos`,
-which only links a tiling window manager's config.
+which only links configs: a tiling window manager's, git's and Ghostty's.
 
 > **`man dot`** is the reference: every command, and how to read every line of
 > `dot status`. It is also printed section by section on demand, by
@@ -86,6 +87,7 @@ Ubuntu. Only the directory the package lists are read from changes.
 | Profile | For what | `system:` scopes |
 |---|---|---|
 | `minimal` | Server, VM, machine you pass through. No graphical session. | none |
+| `nosudo` | The same on a machine where you are not root. Writes only into `$HOME`. | nothing deployed |
 | `desktop` | Tower running dwm. No battery, backlight, touchpad or lid. | x11-dwm, peripherals, backup, sync |
 | `gnome` | Tower on the desktop its distribution ships (GNOME on Ubuntu). No dwm. | peripherals, sync |
 | `laptop` | Laptop running dwm. | laptop, x11-dwm, peripherals, backup, sync |
@@ -96,14 +98,8 @@ Ubuntu. Only the directory the package lists are read from changes.
 `common` and the detected distribution are always added, so no profile repeats
 them.
 
-A profile may also carry `steps:` to override the `dot bootstrap` chain. That is
-how `minimal` keeps only `install`, `link`, `system-apply`, `nvim-setup` and
-`nvim-patch`: no login shell, services, fonts, suckless build or yazi plugins.
-
-`services:` lists the systemd units the profile needs, `ly@tty2` and
-`NetworkManager` first, so a new machine reboots to a login screen with the
-network up. `dot services` enables them one by one and skips any that is not
-installed, since ly for instance does not exist on Ubuntu.
+A profile may also carry `steps:`, to run only part of the `dot bootstrap` chain,
+and `services:`, the systemd units to enable. `man dot` has the details.
 
 ---
 
@@ -111,26 +107,19 @@ installed, since ly for instance does not exist on Ubuntu.
 
 Three commands cover almost everything.
 
-- **`dot adopt <path> [module]`** brings a new file under control. It moves the
-  file into the module and links it back, so there is nothing to run afterwards.
-  Without the module it asks.
-- **`dot sync`** picks up what lives outside `$HOME`, `/etc` into `system/`, the
-  AUR list, `system/state-<distro>.md`, then `git add -A`. The commit stays yours.
-- **`dot link`** repairs. Run it after a `git pull` and for anything `dot status`
-  calls missing, blocked or broken. It backs up whatever it replaces.
+- **`dot adopt <path> [module]`** brings a new file under control.
+- **`dot sync`** picks up what lives outside `$HOME` and stages everything. The
+  commit stays yours.
+- **`dot link`** repairs the links. Run it after a `git pull`.
 
-Editing a file the repo already tracks needs **no command at all**: the path in
-`$HOME` is a link into the repo, so your editor writes straight into it.
+`dot status` tells what drifted. Editing a file the repo already tracks needs
+**no command at all**: the path in `$HOME` is a link into the repo, so your editor
+writes straight into it.
 
-`dot status` reports drift of links, `system/` against the root filesystem,
-uncatalogued packages, and it fails on any sensitive file in the index. `dot sync`
-takes such a file back out of the index before it can be committed.
-
-`scripts/selftest.sh` checks the repository itself, in a scratch clone and a fake
-`$HOME`: `dot link` for every profile on each distribution, twice, the profiles'
-steps, scopes and package groups, the syntax of every shell script, and the
-Omarchy bindings and the nvim hover when their tools are there. Run it after
-changing `dot`, a profile or the layout of a module.
+`scripts/selftest.sh` checks the repository itself, in scratch clones and fake
+homes. Its header lists what it covers. Run it after changing `dot`, a profile,
+the shell or the layout of a module: it tests the last commit, not the working
+tree.
 
 > **`man dot`**, section **EXAMPLES**, has the situation to command table.
 > Section **READING DOT STATUS** explains every verdict and its fix.
@@ -176,11 +165,17 @@ sudo usermod -aG docker "$USER"                    # plus vboxusers on the full 
 pyenv install 3.11.11                              # the Python .zshrc puts on the PATH
 
 rclone config                                      # create the gdrive: remote, backup_gdrive.timer needs it
+mkdir -p ~/.config/backup-to-gdrive                # and its filters, to adapt
+cp examples/backup-to-gdrive.filters ~/.config/backup-to-gdrive/filters
 systemctl --user enable --now pipewire pipewire-pulse wireplumber \
                               ssh-agent.socket backup_gdrive.timer
 
 reboot                                             # ly, udev rules and groups take effect
 ```
+
+Copy `~/Documents` back before enabling `backup_gdrive.timer`: the backup makes
+Drive identical to it. It refuses an empty folder and stops after 500 deletions,
+see the header of `backup-to-gdrive.sh`.
 
 On a laptop, also install auto-cpufreq, see
 [packages/arch/manual.md](packages/arch/manual.md).
@@ -222,8 +217,8 @@ replacement, so you can install what you need before losing it.
 **[packages/ubuntu/manual.md](packages/ubuntu/manual.md)**, before the bootstrap.
 Three things matter:
 
-- Debian renames two binaries. `bat` installs `batcat` and `fd-find` installs
-  `fdfind`, while `.zshrc` calls them by their upstream name. `dot install` links them in `~/.local/bin`.
+- neovim and tmux are too old in the archive. `dot install` puts newer ones in
+  `~/.local`.
 - `clipster`, `libinput-gestures` and `xidlehook` are called by `.xinitrc` and are
   not packaged. The session starts without them, minus clipboard and gestures.
 - `ly` is not packaged either. Use `lightdm`, or build ly from source.
@@ -256,10 +251,29 @@ It needs a newer rclone than apt provides, see
 
 Then see [Machine specific settings](#machine-specific-settings).
 
-`packages/ubuntu/` has no `dev.txt` nor `extra.txt` yet, so every profile that
-lists `dev` (`gnome`, `desktop`, `laptop`, `full`) installs only partially there,
-silently: no development tools and no docker, whose service `dot services` then
-skips.
+`packages/ubuntu/` has no development tools yet, docker included, see
+[packages/ubuntu/README.md](packages/ubuntu/README.md).
+
+### Without root
+
+On a machine where you only have an account, git is enough:
+
+```sh
+git clone --recursive https://github.com/noforest/dotfiles.git \
+    ~/Documents/programming/github-noforest/dotfiles
+cd ~/Documents/programming/github-noforest/dotfiles
+echo nosudo > machine.d/$(hostname).conf
+./scripts/ubuntu-install-neovim.sh   # optional, into ~/.local
+./dot bootstrap
+```
+
+It never calls sudo. The shell starts on whatever is installed: `ls`, `cat` and
+the prompt are the plain ones until eza, bat and starship are there. If `chsh`
+is refused, run `zsh` by hand.
+
+On a shared machine where you do have sudo, `nosudo` still leaves `/etc` alone.
+`minimal` installs packages and deploys `system/common`, an sshd setting
+included.
 
 ---
 
@@ -420,7 +434,8 @@ on a tiling window manager. Five are configured, to compare them:
 
 On macOS `dot` only links: `dot link`, `unlink`, `list`, `status` and `help`.
 Homebrew, the services and System Settings are done by hand, below. It picks
-the `macos` profile on its own, which links `modules/macos/` and nothing else.
+the `macos` profile on its own, which links the `macos`, `git` and `terminal`
+modules.
 
 macOS cannot read Omarchy's encrypted partition, so it needs its own clone.
 Nothing to copy over with scp: clone over HTTPS, and for pushing give this
@@ -439,8 +454,7 @@ cd ~/Documents/programming/github-noforest/dotfiles
 brew install --cask ghostty font-roboto-mono-nerd-font
 ```
 
-`dot link` also brings the `git` and `terminal` modules, for git and Ghostty
-(the font is the one its config asks for). The shell stays macOS's own zsh.
+The font is the one Ghostty's config asks for. The shell stays macOS's own zsh.
 
 ### 2. System Settings, for all of them
 
@@ -602,13 +616,15 @@ tile under any of them, so every config floats those apps.
 
 ## Machine specific settings
 
-Five files, and that is all that stays machine specific.
+These files stay on the machine.
 
 | File | What it holds | Template |
 |---|---|---|
 | `machine.d/<hostname>.conf` | One line, the profile this machine defaults to. Optional, the chassis is used otherwise, but it turns a guess into a decision. Not versioned. | [`machine.d/README.md`](machine.d/README.md) |
 | `~/.gitconfig` | Git identity and per account routing. Without it git has no author and refuses to commit, and `git config --global` writes into the repository. | [`examples/gitconfig`](examples/gitconfig) |
 | `~/.zshrc.local` | Project paths and local variables. Sourced at the end of `.zshrc`. | [`examples/zshrc.local`](examples/zshrc.local) |
+| `~/.zshenv.local` | The same for every zsh, scripts included. Sourced by `.zshenv`. | none |
+| `~/.config/backup-to-gdrive/filters` | What the Google Drive backup skips. It does not run without it. | [`examples/backup-to-gdrive.filters`](examples/backup-to-gdrive.filters) |
 | `~/.config/atuin/config.toml` | Shell history settings. Kept out of git because it can hold sync credentials. | [`examples/atuin-config.toml`](examples/atuin-config.toml) |
 | `modules/x11-dwm/.config/dwm/machine.d/<hostname>.sh` | xinput identifiers. Names like `"ELAN2204:00 04F3:3109 Touchpad"` hold for one laptop only. | copy `archlinux.sh`, then `xinput list` |
 
@@ -683,8 +699,6 @@ Three traps:
 - **Two modules may not claim the same path.** `.Xresources`, `.Xmodmap` and
   `.xserverrc` are shared by every X11 environment, so they live in
   `modules/x11-common/`, which both dwm and the newcomer list as a dependency.
-  Copy them into your new module instead and `dot link` refuses to run at all,
-  naming both culprits.
 - **`.xinitrc` belongs to one environment, not to all of them.** It ends with
   `exec dwm`, so it stays in `modules/x11-dwm/`. A Wayland compositor never reads
   it at all.
@@ -692,14 +706,9 @@ Three traps:
   xfconfd rewrites and watches through inotify, so `NEVER_LINK` refuses it and
   `dot link` says so rather than corrupting it.
 
-A milder case is a settings file the application also writes state into.
-flameshot keeps the directory of the last saved screenshot as `savePath=` in
-`flameshot.ini`, an absolute path that differs on every machine. The file stays
-linked, and `.gitattributes` sends it through a clean filter that drops that
-line before it reaches the index. The colour and the width last drawn with,
-`drawColor=` and `drawThickness=`, are written back the same way: the filter
-pins them to the shared default, so drawing in another colour never shows up
-as a change. `dot link` registers the filter in the clone.
+A milder case is a settings file the application also writes state into, such as
+`flameshot.ini`. It stays linked, and a git filter keeps that state out of the
+index: see `git_filters` in `dot`.
 
 ---
 
@@ -714,21 +723,9 @@ both:
 ./dot nvim-setup   # plugins, language servers, treesitter parsers
 ```
 
-- `packages/<distro>/nvim.txt` lists every tool the config calls: a compiler and
-  the tree-sitter CLI for the parsers, Node, Python with venv, Go, Java and Rust
-  for the language servers, ripgrep and fd for the pickers.
-- On Ubuntu, `dot install` also runs `scripts/ubuntu-install-neovim.sh`: the
-  archive has neovim 0.11, so the official 0.12 release goes to `~/.local`, after
-  a SHA256 check against the sum pinned in the script.
-- It runs `scripts/ubuntu-install-tmux.sh` the same way: the archive has tmux
-  3.6a, and the floating pane `Alt+E` opens yazi in is tmux 3.7, so 3.8 is built
-  from the release tarball into `~/.local`.
-- `dot nvim-setup` checks that these tools are there and names the missing ones.
-  Then it restores the plugins pinned in `lazy-lock.json`, installs the
-  language servers through mason and builds the treesitter parsers. It waits for all
-  of it: left to itself, nvim installs them in the background the first time it
-  opens a window, and not at all when started headless. Running it again costs a
-  few seconds and changes nothing.
+`packages/<distro>/nvim.txt` lists every tool the config calls. What `dot
+nvim-setup` does is in `man dot`, and the newer neovim Ubuntu needs is in
+[packages/ubuntu/manual.md](packages/ubuntu/manual.md).
 
 Tried from an empty container on both distributions: about five minutes of
 packages on Ubuntu, then two and a half for `dot nvim-setup`.
@@ -789,6 +786,10 @@ it is declared, and `dot status` always says where it came from.
 both culprits, because the alternative is linking the last one silently and
 reporting `link points elsewhere` forever afterwards.
 
+**A bare machine first, comfort second.** The shell only uses a modern tool where
+it is installed, and `selftest.sh` starts it without any. One config then holds on
+a machine you do not control.
+
 **Symlinks for `$HOME`, copies for the root filesystem.** `/etc/udev/rules.d` and
 `/etc/ly/config.ini` are read at boot before `/home` is necessarily mounted, so a
 link into the repository would break the boot.
@@ -800,7 +801,8 @@ rather than linked file by file, because `patch` refuses to touch a symlink and
 **Scripts run by root are user agnostic.** Those called by udev, acpid or systemd
 source `/usr/local/bin/desktop-env.sh`, which finds the active session instead of
 hardcoding a home directory. It cannot carry the logind session, which is why
-suspending from acpid needs a polkit rule.
+suspending from acpid needs a polkit rule. Two files still name the user:
+`autolock-power` (acpid) and `xset-r-rate.service`.
 
 **The nvim plugins are patched only where their API cannot reach.** Customisations
 go through the API each plugin provides, because patches against third party code

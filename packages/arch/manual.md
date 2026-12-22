@@ -24,7 +24,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ## 3. Starship (shell prompt)
 
 ```sh
-curl -sS https://starship.rs/install/install.sh | sh   # installs into /usr/local/bin
+curl -sS https://starship.rs/install.sh | sh   # installs into /usr/local/bin
 ```
 
 Configured by `~/.config/starship/customstarship.toml` (the `STARSHIP_CONFIG` variable in `.zshrc`).
@@ -73,5 +73,5 @@ sources are in the repo.
 
 ## 9. Fonts
 
-`dot fonts` fetches UnifontExMono and icons-in-terminal. Everything else is in
+`dot fonts` fetches UnifontExMono and icons-in-terminal for the dwm profiles. Everything else is in
 `packages/arch/fonts.txt`.

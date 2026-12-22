@@ -50,13 +50,14 @@ distro() {
 }
 
 # The profile to use when the command line does not name one, as
-# `<profile><TAB><where it comes from>`. Three sources, most explicit first:
+# `<profile><TAB><where it comes from>`. Most explicit first:
 #
 #   1. machine.d/<hostname>.conf, which a machine writes for itself. NOT
 #      versioned: the repository is public and hostnames have no business in it.
-#   2. the chassis, so that a tower does not silently inherit the touchpad,
+#   2. the distribution, for Omarchy on Arch Linux ARM and for macOS.
+#   3. the chassis, so that a tower does not silently inherit the touchpad,
 #      backlight and lid rules of a laptop just because the fallback said so.
-#   3. FALLBACK_PROFILE, when even the chassis is unknown (a VM says "vm").
+#   4. FALLBACK_PROFILE, when even the chassis is unknown (a VM says "vm").
 #
 # The source is carried along because a profile nobody chose deserves to be
 # reported as such, especially before system-apply writes into /etc as root.
@@ -673,8 +674,8 @@ cmd_status() {
 # === system ==================================================================
 # system/<scope>/root/ mirrors the real tree: system/common/root/etc/x maps to
 # /etc/x. A scope is a reason to deploy a file: the distribution (arch, ubuntu),
-# the hardware (laptop, peripherals), the graphical environment (x11-dwm,
-# hyprland). Splitting them is what keeps a tower from receiving the touchpad and
+# the hardware (laptop, peripherals), the graphical environment (x11-dwm).
+# Splitting them is what keeps a tower from receiving the touchpad and
 # backlight rules of a laptop.
 #
 # Scope names are free: `dot` never enumerates them. Adding sway means creating
@@ -1029,8 +1030,6 @@ cmd_fonts() {
 }
 
 # === nvim ====================================================================
-# One single change cannot be expressed as configuration. The patch header
-# explains which one. Everything else lives in lazy.lua.
 # yazi plugins and flavors are not tracked: package.toml pins each one by rev and
 # hash, and this restores them from it. Keeping the vendored trees out of the repo
 # is what lets `ya pkg upgrade` own that directory without fighting `dot link`.
@@ -1108,6 +1107,8 @@ cmd_nvim_setup() {
     return $rc
 }
 
+# One single change cannot be expressed as configuration. The patch header
+# explains which one. Everything else lives in lazy.lua.
 cmd_nvim_patch() {
     local mode="${1:-apply}" dir="$MODULES/nvim/.config/nvim/patches" lazy="$HOME/.local/share/nvim/lazy"
     head_ "nvim-patch ($mode)"
@@ -1394,7 +1395,7 @@ cmd_bootstrap() {
 MANPAGE="$MODULES/shell/.local/share/man/man1/dot.1"
 
 # A section of the manual is a manual page, so it is read with whatever reads
-# them here: $MANPAGER, which .zshrc sets to vimpager. vim brings the syntax
+# them here: $MANPAGER, which .zshrc sets to vim. It brings the syntax
 # highlighting man pages deserve, the C of a SYNOPSIS in particular, and visual
 # mode to select across the whole page rather than across one screen. Anything
 # else falls back to less, then to plain text.
