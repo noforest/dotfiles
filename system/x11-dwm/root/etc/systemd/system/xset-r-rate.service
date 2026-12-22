@@ -4,9 +4,8 @@ After=suspend.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/xset r rate 250 50
-Environment=DISPLAY=:0
-User=for
+# Root, with the DISPLAY and XAUTHORITY of whoever has the session
+ExecStart=/bin/sh -c '. /usr/local/bin/desktop-env.sh && exec /usr/bin/xset r rate 250 50'
 
 [Install]
 WantedBy=suspend.target

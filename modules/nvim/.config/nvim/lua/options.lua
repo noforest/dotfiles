@@ -1,9 +1,5 @@
 vim.cmd("let g:netrw_liststyle = 3")
 
--- -- Disable the background colour to get the terminal's
--- vim.cmd("hi Normal guibg=NONE ctermbg=NONE")
--- vim.cmd("hi LineNr guibg=NONE ctermbg=NONE")
--- vim.cmd("hi SignColumn guibg=NONE ctermbg=NONE")
 
 local opt = vim.opt
 
@@ -57,19 +53,6 @@ vim.opt.fileencodings = { "utf-8", "latin1" }
 opt.wrap = false
 opt.linebreak = true          -- wrap cleanly without breaking words
 opt.breakindent = true        -- keep the indentation for wrapped lines
--- -- opt.showbreak = "↳"          -- symbol marking the start of a wrapped line
---
---
--- -- Move by visual line in normal and visual mode
--- for _, mode in ipairs({ "n", "v" }) do
---     vim.keymap.set(mode, "j", "gj", { noremap = true, silent = true })
---     vim.keymap.set(mode, "k", "gk", { noremap = true, silent = true })
---     vim.keymap.set(mode, "<Down>", "gj", { noremap = true, silent = true })
---     vim.keymap.set(mode, "<Up>", "gk", { noremap = true, silent = true })
---     vim.keymap.set(mode, "$", "g$", { noremap = true, silent = true })
---     vim.keymap.set(mode, "0", "g0", { noremap = true, silent = true })
--- end
-
 
 
 vim.o.autoread = true
@@ -155,41 +138,6 @@ vim.o.shell = "/bin/bash"
 -- I also don't want <CR> to move me down a line
 vim.api.nvim_set_keymap('n', '<CR>', ':nohlsearch<CR>', { noremap = true, silent = true })
 
--- -- :noh on <CR>, and markdown links moved to <leader><CR>
--- vim.api.nvim_create_autocmd("BufEnter", {
---     pattern = "*.md",
---     callback = function()
---         local buf = vim.api.nvim_get_current_buf()
---
---         -- Get the plugin's existing <CR> mapping
---         local original_cr
---         local maps = vim.api.nvim_buf_get_keymap(buf, 'n')
---         for _, m in ipairs(maps) do
---             if m.lhs == "<CR>" then
---                 original_cr = m.rhs
---                 break
---             end
---         end
---
---         -- Remap <CR> to :noh
---         vim.keymap.set("n", "<CR>", ":noh<CR>", { silent = true, buffer = true })
---
---         -- Remap <C-CR> for the old behaviour
---         if original_cr then
---             vim.keymap.set("n", "<leader><CR>", original_cr, { silent = true, buffer = true })
---         end
---     end,
--- })
-
--- a link can no longer be opened with <CR> in markdown (use :gx)
--- vim.api.nvim_create_autocmd("FileType", {
---     pattern = "markdown",
---     callback = function()
---         vim.keymap.set("n", "<CR>", function()
---             vim.cmd("noh")
---         end, { buffer = true, silent = true })
---     end,
--- })
 
 --disables comment autocompletion
 vim.api.nvim_create_autocmd("BufEnter", {
@@ -209,12 +157,6 @@ vim.api.nvim_create_autocmd({ "UIEnter", "ColorScheme" }, {
   end,
 })
 
--- vim.api.nvim_create_autocmd("VimLeave", {
---   callback = function()
---     -- Explicitly changes the background colour on quit
---     io.write("\027]11;#101010\027\\")  -- Replace #000000 with the default colour of your `st` terminal
---   end,
--- })
 vim.api.nvim_create_autocmd("VimLeave", {
     callback = function()
         -- Resets the background colour to the terminal default
@@ -230,27 +172,6 @@ vim.api.nvim_create_autocmd('BufReadPost', {
     command = 'silent! normal! g`"zv'
 })
 
--- -- ~~~~~~~ The code below keeps the cursor from stepping back when entering normal mode
-
--- vim.api.nvim_create_autocmd("InsertLeave", {
---   callback = function()
---     if vim.fn.col('.') < vim.fn.col('$') then
---       vim.cmd("normal! l")
---     end
---   end,
--- })
-
-
-
--- local function update_bufferline()
---     local buffer_count = #vim.api.nvim_list_bufs()
---     if buffer_count == 1 then
---         vim.opt_local.showtabline = 0  -- Hide the tab line (bufferline)
---     else
---         vim.opt_local.showtabline = 2  -- Always show the tab line
---     end
--- end
-
 
 -- Keep terminal colors consistent after quitting Vim in tmux
 
@@ -262,30 +183,6 @@ if exists('$TMUX')
     set t_8b=\\<Esc>[48;2;%lu;%lu;%lum
     endif
     ]])
-
--- vim.api.nvim_create_autocmd("BufEnter", {
---     pattern = "*.rs",
---     callback = function()
---         -- Save the cursor position
---         local cursor_pos = vim.api.nvim_win_get_cursor(0)
---         local view = vim.fn.winsaveview()
---
---         -- Go to the end of the file
---         vim.cmd("normal! G")
---
---         -- Add a new line
---         vim.cmd("normal! o")
---
---         -- Delete the line just added
---         vim.cmd("normal! dd")
---
---         -- Restore the cursor position and the view
---         vim.fn.winrestview(view)
---         vim.api.nvim_win_set_cursor(0, cursor_pos)
---         vim.bo.modified = true
---     end,
---     desc = "Marks Rust files as modified when opened"
--- })
 
 
 -- Files nvim cannot show go to the desktop's default app (xdg-open, so okular

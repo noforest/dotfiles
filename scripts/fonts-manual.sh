@@ -6,6 +6,7 @@ set -euo pipefail
 
 DEST="${XDG_DATA_HOME:-$HOME/.local/share}/fonts"
 mkdir -p "$DEST"
+rc=0   # a failed download does not stop the others, but the script fails
 
 # UnifontExMono, the fallback font st uses for exotic glyphs
 # (see font2[] in suckless/st/config.h)
@@ -27,7 +28,7 @@ fetch() {  # fetch <url> <name>
     else
         rm -f "$DEST/$name.part"
         printf '  \033[33m!\033[0m %s: download failed, fetch it by hand:\n     %s\n' "$name" "$url"
-        return 0   # not fatal, the rest of the install carries on
+        rc=1
     fi
 }
 
@@ -49,6 +50,7 @@ fetch_nerd() {
     else
         rm -rf "${DEST:?}/$archive"
         printf '  \033[33m!\033[0m %s: download failed, fetch it by hand:\n     %s\n' "$family" "$NERD_URL/$archive.tar.xz"
+        rc=1
     fi
 }
 
@@ -65,4 +67,6 @@ fetch_nerd NerdFontsSymbolsOnly "Symbols Nerd Font Mono"
 # `dot gnome-settings`
 fetch_nerd RobotoMono "RobotoMono Nerd Font"
 
-fc-cache -f "$DEST" >/dev/null 2>&1 && printf '  \033[32m✓\033[0m font cache rebuilt\n'
+if fc-cache -f "$DEST" >/dev/null 2>&1; then printf '  \033[32m✓\033[0m font cache rebuilt\n'
+else printf '  \033[33m!\033[0m fc-cache failed or is missing (fontconfig)\n'; rc=1; fi
+exit $rc

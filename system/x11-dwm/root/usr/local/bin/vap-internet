@@ -40,24 +40,15 @@ if [ -e "/sys/class/net/$interface/operstate" ]; then
         
         # Pick the icons from the signal percentage
         if [ "$wifi_percentage" -ge 80 ]; then
-            # wifi_icon="󰢾  " # Wi-Fi full
             wifi_icon="󰢾 " # Wi-Fi full
-            # wifi_icon="󰤨  " # Wi-Fi full
         elif [ "$wifi_percentage" -ge 40 ]; then
-            # wifi_icon="󰢽  "    # Wi-Fi half
             wifi_icon="󰢽 "    # Wi-Fi half
-            # wifi_icon="󰤢  "    # Wi-Fi half
         else
-            # wifi_icon="󰢼  "  # Wi-Fi empty (for a weak signal)
             wifi_icon="󰢼 "  # Wi-Fi empty (for a weak signal)
-            # wifi_icon="󰤟  "  # Wi-Fi empty (for a weak signal)
         fi
-        # wifi_status="$wifi_icon${wifi_percentage}% "
         wifi_status="$wifi_icon${wifi_percentage}%"
     else
-        # wifi_status=" "
         wifi_status=""
-        # wifi_status="󰤮 "
     fi
 else
     wifi_status=""  # no Wi-Fi card, a tower on Ethernet
@@ -79,10 +70,7 @@ done
 # A link can be up without reaching the internet: vap-internet-watch pings
 # and leaves this flag while it fails
 [ -e "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/internet-offline" ] && offline=" "
-# offline=" "
-# offline=" 󰈿"
 
 # Show the Wi-Fi icon
 echo " $wifi_status$ethernet_status$offline "
-# printf "%s%s\u200A\n" " $wifi_status" "$ethernet_status"
 

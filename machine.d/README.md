@@ -1,18 +1,13 @@
 # machine.d
 
-The default profile of each machine, in `machine.d/<hostname>.conf`.
-
-Without this file, `dot` takes `omarchy-mac` on Omarchy for Arch Linux ARM, else
-the profile of the chassis (`desktop` for a tower or a server, `laptop` for a
-laptop), else `laptop`. With it, `dot status`,
-`dot link`, `dot system-apply` etc. no longer need the profile named
-on the command line.
-
-The file holds a single line: the profile name.
+The default profile of each machine, in `machine.d/<hostname>.conf`. The file
+holds a single line, the profile name:
 
 ```sh
 echo desktop > machine.d/$(hostname).conf
 ```
+
+Without it `dot` guesses, and `dot status` says from what.
 
 The `*.conf` files here are **not versioned**: the repository is public and a hostname
 has no business in it. Only this README is.

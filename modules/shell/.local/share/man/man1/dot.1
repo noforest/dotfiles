@@ -1,5 +1,5 @@
 '\" t
-.TH DOT 1 "2026-08-21" "dotfiles" "User Commands"
+.TH DOT 1 "2026-12-22" "dotfiles" "User Commands"
 .SH NAME
 dot \- manage the dotfiles repository: links, system files, packages
 .SH SYNOPSIS
@@ -54,8 +54,7 @@ the hardware
 .RI ( laptop ,
 .IR peripherals ),
 the graphical environment
-.RI ( x11\-dwm ,
-.IR hyprland ).
+.RI ( x11\-dwm ).
 Splitting them keeps a tower from receiving the touchpad and backlight rules of a
 laptop.
 .PP
@@ -69,9 +68,16 @@ The profile comes from
 then Omarchy on Arch Linux ARM (omarchy-mac), then macOS (macos), then the
 chassis type, then laptop.
 .I common
-and the detected distribution are always added.
+and the detected distribution are always added, except in a profile whose
+.I steps:
+leave out
+.BR system\-apply :
+.I nosudo
+deploys no scope at all.
 .PP
-Every command takes an optional profile. Without one the detected profile is used,
+The commands marked
+.I [prof]
+below take an optional profile. Without one the detected profile is used,
 and
 .B dot status
 always says which it took and where that came from.
@@ -82,7 +88,7 @@ lb lb
 lb lx.
 Command@What it does
 dot link [prof]@T{
-Create the symlinks. Backs up anything in the way as \fI.bak-<date>\fR. Idempotent. The repair command for everything \fBdot status\fR flags.
+Create the symlinks. Backs up anything in the way as \fI.bak-<date>\fR. Idempotent. The repair command for the links \fBdot status\fR flags.
 T}
 dot unlink [prof]@T{
 Remove the links this profile created, and only those. Keeps the backups.
@@ -102,11 +108,11 @@ T}
 dot state@T{
 Regenerate \fIsystem/state-<distro>.md\fR: enabled units, groups, shell, locale, timezone.
 T}
-dot system-apply@T{
+dot system-apply [prof]@T{
 Copy the profile scopes of \fIsystem/\fR onto the root filesystem. Needs sudo.
 T}
-dot system-pull@T{
-The other direction: copy the system version back into the repository if it differs.
+dot system-pull [prof]@T{
+The other direction: bring an edit made on the system back into the repository.
 T}
 dot install [prof]@T{
 Install the package groups of the profile with the detected package manager.
@@ -118,7 +124,7 @@ dot fonts [prof]@T{
 Install the fonts that no package provides.
 T}
 dot login-shell@T{
-Make zsh the login shell, with chsh.
+Make zsh the login shell, with chsh. Needs no root, but some machines refuse it.
 T}
 dot gnome-settings@T{
 Apply the GNOME settings: Caps Lock as Escape, the key repeat, a few dwm keys.
@@ -136,7 +142,7 @@ dot nvim-patch@T{
 Apply the patches that a plugin's own API cannot express.
 T}
 dot sync@T{
-Regenerate everything generated, then \fBgit add -A\fR. Does not commit.
+Regenerate everything generated, then \fBgit add -A\fR, secrets left out. Does not commit.
 T}
 dot bootstrap [prof]@T{
 A bare machine to a full environment, in one chain. Asks first when no profile is named.
@@ -153,7 +159,9 @@ The details that matter follow.
 Anything already sitting at a target path is renamed to
 .I <name>.bak\-<date>
 before the link is made, so nothing is ever destroyed. Rerun it freely. It refuses
-to do anything at all if two modules claim the same path.
+to do anything at all if two modules claim the same path or if the profile names a
+module that does not exist. A path it could not link is reported, the others are
+still made, and it exits non zero.
 .IP
 It also registers, in the configuration of this clone, the git filters named by
 .IR .gitattributes .
@@ -206,6 +214,11 @@ and
 .BR "systemctl daemon-reload" .
 .TP
 .B dot system-pull
+Leaves alone an installed file that is an older version of the repository's:
+.B system-apply
+is what it needs. Refuses, and exits non zero, when the repository copy has
+uncommitted edits too, or is ignored by git.
+.IP
 Only touches files the repository already tracks. It never discovers new ones, so
 a genuinely new
 .I /etc
@@ -225,7 +238,17 @@ Without either, the AUR step is skipped with a warning.
 .IP
 A name the official repositories do not know is reported and set aside rather
 than failing the whole pacman transaction. AUR packages go one at a time for the
-same reason, and the failures are listed at the end.
+same reason, and the failures are listed at the end. A package that fails makes the
+command exit non zero, so one the AUR dropped has to leave
+.IR aur.txt .
+.IP
+A group without a list for the distribution is named and skipped. On Ubuntu it
+also links
+.B bat
+and
+.B fd
+under those names, and installs a newer neovim and tmux into
+.IR ~/.local .
 .TP
 .B dot build-suckless
 For each of the five projects:
@@ -258,8 +281,9 @@ does not exist on Ubuntu. Does not start them, the reboot does.
 .TP
 .B dot nvim-setup
 Makes nvim ready before it is first opened. Checks that nvim is 0.12 or newer and
-that the tools the config calls (a C compiler, git, ripgrep, fd, node, latexmk
-and others) are installed, and stops with the list of the missing ones otherwise. Then restores
+that the tools the config calls (a C compiler, ripgrep, fd, latexmk and others) are
+installed. It names the missing ones and carries on, except without git, which
+fetches the plugins. Then restores
 the plugins from
 .IR lazy-lock.json ,
 installs the language servers of the config through mason and builds its
@@ -285,7 +309,10 @@ the AUR list (Arch and Arch Linux ARM),
 .BR "dot state" ,
 then
 .BR "git add -A" .
-It stops there. The commit is yours to write.
+It stops there. The commit is yours to write. A sensitive file is taken back out
+of the index and named, and
+.I aur.txt
+is left alone when pacman lists nothing. Either makes it exit non zero.
 .TP
 .BI "dot bootstrap " [profile]
 Chains
@@ -316,7 +343,7 @@ distro@T{
 The distribution, read from \fI/etc/os-release\fR, or forced by \fB$DOT_DISTRO\fR. It picks \fIpackages/<distro>/\fR and one scope, and is never declared in a profile. Arch on aarch64 reads as \fIarcharm\fR (Arch Linux ARM, Omarchy on a Mac), with its own package lists and no scope of its own. macOS has no \fI/etc/os\-release\fR and reads as \fImacos\fR from \fBuname\fR: there dot only runs \fBlink\fR, \fBunlink\fR, \fBlist\fR, \fBstatus\fR and \fBhelp\fR, and deploys no scope.
 T}
 profile@T{
-The profile in force, where it came from, and the file it is read from. Four origins: \fImachine.d/<hostname>.conf\fR, the distribution (Omarchy on Arch Linux ARM), the chassis, the fallback. A profile nobody chose is printed as a warning.
+The profile in force, where it came from, and the file it is read from. Four origins: \fImachine.d/<hostname>.conf\fR, the distribution (Omarchy on Arch Linux ARM, macOS), the chassis, the fallback. A profile nobody chose is printed as a warning.
 T}
 modules@T{
 The modules this profile links into $HOME. The \fBlinks\fR section below compares exactly these.
@@ -364,7 +391,9 @@ In short,
 .B dot link
 answers everything that is not
 .BR linked ,
-and it backs up before it replaces. If the version it backed up was the one you
+and it backs up before it replaces. The exception is a directory of $HOME that is
+itself a link into the repository: status and link both name it, and you replace
+it with a real directory by hand. If the version it backed up was the one you
 wanted, copy the contents of
 .I <name>.bak\-<date>
 into the module and rerun.
@@ -400,7 +429,7 @@ repo is newer@T{
 You edited the repository copy and never deployed it.
 T}@dot system-apply
 system is newer@T{
-Something edited the live file, or you did, and the repository has not caught up.
+Something edited the live file, or you did, and the repository has not caught up. The dates are only a hint, since git rewrites them: \fBsystem-pull\fR checks the history.
 T}@dot system-pull
 missing from the system@T{
 The repository has the file, the root filesystem does not.
@@ -425,7 +454,7 @@ T}@T{
 add it to a list (\fBdot sync\fR writes the AUR one)
 T}
 secrets@T{
-Any sensitive file tracked by git: SSH and GPG keys, \fIrclone.conf\fR, \fIatuin/config.toml\fR, \fI.npmrc\fR, \fIgh/hosts.yml\fR, \fIsolaar/config.yaml\fR. A hit is serious.
+Any sensitive file tracked by git: private keys, \fI.env\fR, tokens, VPN and cloud credentials, shell histories. The list is \fBSECRET_PATTERNS\fR in \fIdot\fR. A hit is serious.
 T}@T{
 .nf
 git rm --cached
@@ -569,6 +598,10 @@ Width the manual is rendered at. Without it,
 .B dot help
 follows the terminal, capped at 100 columns.
 .SH EXIT STATUS
+A command exits non zero when something it was asked to do failed, even if it
+carried on with the rest. A tool that is not installed, or a unit or a package
+group the distribution lacks, is a warning and does not count.
+.PP
 .B dot status
 exits non zero when something is wrong: a broken or blocked link, two modules
 claiming the same path, a directory of $HOME linked into the repository, a divergence
@@ -579,5 +612,5 @@ does not count.
 .BR stow (1),
 .BR man (1).
 .PP
-The repository README covers installing on a new machine, the five machine
-specific files, and the reasoning behind the design.
+The repository README covers installing on a new machine, the files that stay on
+each machine, and the reasoning behind the design.

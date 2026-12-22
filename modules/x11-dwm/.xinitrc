@@ -37,9 +37,6 @@ systemctl --user import-environment DISPLAY XAUTHORITY 2>/dev/null
 picom -b &
 dunst &
 playerctld daemon &
-# feh --bg-fill ~/Pictures/from_twitter/IMG_7741.JPG &
-# feh --bg-fill Pictures/Wallpapers/a_ski_lift_with_a_chair_in_the_air.jpg &
-# feh --bg-fill ~/Pictures/Wallpapers/purple_mountain.JPG &
 
 export WALLPAPER="${WALLPAPER:-$HOME/Pictures/Wallpapers/banshee_of_inisherin.png}"
 [ -f "$WALLPAPER" ] && feh --bg-fill "$WALLPAPER" &

@@ -16,4 +16,3 @@ kill $XIDLEHOOK_PID 2>/dev/null
 
 # Turns the screen back on if needed
 xset -dpms
-# xset dpms force on

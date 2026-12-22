@@ -11,8 +11,6 @@
 
 . /usr/local/bin/desktop-env.sh   # sets DESKTOP_USER, USER_HOME, DISPLAY, XAUTHORITY, IDLE_MODE_FILE
 
-# icon_default="󰾪   "
-# icon_caffeine="󰅶   "
 icon_default="󰾪  "
 icon_caffeine="󰅶  "
 

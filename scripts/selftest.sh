@@ -11,6 +11,15 @@
 #   - its steps: are known commands, its system: scopes exist, and each of its
 #     package groups exists for that distribution (a missing one is reported,
 #     not failed: packages/ubuntu has no dev.txt yet).
+# Then zsh and bash start with nothing but the base tools, twice since some of it
+# only runs once ~/.last_dir exists: no error, ls and cat work, and the modern
+# replacements take over as soon as they are installed.
+# Then the whole bootstrap of the nosudo profile there, with sudo watched.
+# Then the commands of dot with every external tool failing: each has to return
+# an error, or a bootstrap would call itself finished.
+# Then what must not be lost: newer files, uncommitted edits, aur.txt, and
+# secrets must stay out of the index.
+# Then the Google Drive backup between two local folders, when rclone is there.
 # Then bash -n on every shell script, and the checks that need a tool only when
 # the tool is there: the Omarchy bindings checker (Omarchy's source, from
 # $OMARCHY_PATH or /usr/share/omarchy) and the nvim hover self-test.
@@ -25,16 +34,16 @@ trap 'rm -rf "$tmp"' EXIT
 git clone -q "$REPO" "$tmp/repo" || exit 1
 cd "$tmp/repo" || exit 1
 
-fails=0
+: > "$tmp/fails"   # a file: the checks run in subshells
 pass() { printf '  \033[32m✓\033[0m %s\n' "$*"; }
-fail() { printf '  \033[31m✗\033[0m %s\n' "$*"; fails=$((fails+1)); }
+fail() { printf '  \033[31m✗\033[0m %s\n' "$*"; echo x >> "$tmp/fails"; }
 note() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 
 steps_known=" $(sed -n 's/^BOOTSTRAP_STEPS="\(.*\)"/\1/p' dot) gnome-settings system-pull "
 setting() { sed -n "s/^$2:[[:space:]]*//p" "profiles/$1.conf"; }
 
-for conf in profiles/*.conf; do
-    p=$(basename "$conf" .conf)
+check_profile() {
+    local p=$1 s d g h missing out again
     printf '%s\n' "== $p"
     for s in $(setting "$p" steps); do
         case "$steps_known" in *" $s "*) ;; *) fail "unknown step: $s" ;; esac
@@ -60,16 +69,207 @@ for conf in profiles/*.conf; do
         case "$again" in *" 0 link(s) created"*) pass "$d: dot link, twice" ;;
             *) fail "$d: a second dot link still created links" ;; esac
     done
+}
+# Side by side, each into its own file, printed in order.
+# This link writes .git/config once, before they race for it.
+HOME="$tmp/home-git" ./dot link macos >/dev/null 2>&1
+for conf in profiles/*.conf; do
+    p=$(basename "$conf" .conf)
+    check_profile "$p" > "$tmp/out-$p" 2>&1 &
 done
+wait
+for conf in profiles/*.conf; do cat "$tmp/out-$(basename "$conf" .conf)"; done
+
+printf '%s\n' "== shell on a bare machine"
+bare="$tmp/bare"; h="$tmp/home-shell"; mkdir -p "$bare" "$h"
+for c in awk basename bash cat comm cut date diff dirname env find fold getent git grep head \
+         hostname id less ln locale ls mkdir mktemp mv readlink rm sed seq sort stat tail tr \
+         uname wc zsh; do
+    p=$(type -P "$c") && ln -s "$p" "$bare/$c"
+done
+echo content > "$h/file"
+HOME="$h" ./dot link minimal >/dev/null 2>&1 || fail "dot link minimal failed"
+# start <shell> <command>: an interactive shell in the bare environment. eval, so
+# that the command is parsed once the aliases exist.
+start() { env -i HOME="$h" USER="${USER:-me}" TERM=xterm-256color PATH="$bare" \
+    "$1" -i -c "eval '$2'" 2>&1 </dev/null | grep -vE 'job control|terminal process group'; }
+for sh in zsh bash; do
+    [ -x "$bare/$sh" ] || { note "$sh missing, its startup not checked"; continue; }
+    bad=""
+    for run in 1 2; do
+        out=$(start "$sh" "cd /; cd ~; ls -d file; cat file; ll -d file >/dev/null; la -d file >/dev/null")
+        [ "$out" = "$(printf 'file\ncontent')" ] || bad="$bad
+$out"
+    done
+    [ "$sh" = bash ] || start zsh 'cd $DOTFILES_DIR' | grep -q chezmoi || bad="$bad
+no reminder on cd into the repository"
+    if [ -z "$bad" ]; then pass "$sh starts clean, ls and cat work"
+    else fail "$sh on a bare machine:$bad"; fi
+done
+for c in eza bat dust vivid zoxide starship; do
+    printf '#!/bin/sh\n' > "$bare/$c"; chmod +x "$bare/$c"
+done
+if [ -x "$bare/zsh" ]; then
+    out=$(start zsh "alias ls cat du")
+    [ "$out" = "$(printf "ls=l\ncat=bat\ndu='dust -r'")" ] && pass "zsh uses eza, bat and dust when installed" \
+        || fail "zsh aliases with the tools installed: $out"
+fi
+
+printf '%s\n' "== without sudo"
+# The bare machine again, with a sudo that tells on whoever calls it.
+trap_="$tmp/trap"; h="$tmp/home-nosudo"; mkdir -p "$trap_" "$h"
+printf '#!/bin/sh\necho "$*" >> "%s/sudo-calls"\nexit 1\n' "$tmp" > "$trap_/sudo"
+printf '#!/bin/sh\nexit 0\n' > "$trap_/chsh"
+chmod +x "$trap_"/*
+nosudo() { env -i HOME="$h" USER="${USER:-me}" DOT_DISTRO=ubuntu PATH="$trap_:$bare" ./dot "$@" 2>&1 </dev/null; }
+if out=$(nosudo bootstrap nosudo && nosudo status nosudo); then pass "bootstrap and status"
+else fail "nosudo:
+$out"; fi
+[ -e "$tmp/sudo-calls" ] && fail "nosudo called sudo: $(cat "$tmp/sudo-calls")" || pass "sudo never called"
+[ -L "$h/.zshrc" ] || fail "nosudo did not link .zshrc"
+
+printf '%s\n' "== a failing step fails"
+# Stand-ins for everything that would touch the machine: they all fail, except
+# the listings dot reads to know which packages exist.
+stub="$tmp/stub"; mkdir -p "$stub"
+for c in sudo pacman paru yay apt-get apt-cache systemctl chsh make nvim ya curl gsettings; do
+    printf '#!/bin/sh\nexit 1\n' > "$stub/$c"
+done
+printf '#!/bin/sh\ncase $1 in -Slq) cat "%s"/packages/arch/*.txt ;; *) exit 1 ;; esac\n' "$PWD" > "$stub/pacman"
+printf '#!/bin/sh\ncat "%s"/packages/ubuntu/*.txt\n' "$PWD" > "$stub/apt-cache"
+printf '#!/bin/sh\n[ "$1" = cat ]\n' > "$stub/systemctl"
+# nvim starts, only its plugins cannot be fetched
+printf '#!/bin/sh\ncase "$*" in *Lazy*) exit 1 ;; esac\n' > "$stub/nvim"
+chmod +x "$stub"/*
+# must_fail <distro> <dot arguments>: the command returns an error
+must_fail() {
+    local d=$1 h; shift
+    h=$(mktemp -d "$tmp/home-XXXX")
+    if HOME="$h" DOT_DISTRO="$d" PATH="$stub:$PATH" ./dot "$@" >/dev/null 2>&1 </dev/null
+    then fail "$d: dot $* returned 0"; else pass "$d: dot $*"; fi
+}
+{
+    must_fail arch install laptop &
+    must_fail ubuntu install minimal &
+    must_fail arch system-apply minimal &
+    must_fail arch services desktop &
+    must_fail arch build-suckless &
+    must_fail arch fonts desktop &
+    must_fail arch nvim-setup &
+    must_fail arch nvim-patch &
+    must_fail ubuntu gnome-settings &
+    must_fail arch bootstrap minimal &
+    wait
+}
+# Only the AUR fails: sudo works here
+ok_sudo="$tmp/ok-sudo"; mkdir -p "$ok_sudo" "$tmp/home-aur"
+printf '#!/bin/sh\nexit 0\n' > "$ok_sudo/sudo"; chmod +x "$ok_sudo/sudo"
+HOME="$tmp/home-aur" DOT_DISTRO=arch PATH="$ok_sudo:$stub:$PATH" ./dot install laptop >/dev/null 2>&1 \
+    && fail "dot install returned 0 with every AUR package failing" || pass "dot install, AUR failing"
+h="$tmp/home-ro"; mkdir -p "$h/.config"; chmod a-w "$h/.config"
+HOME="$h" ./dot link minimal >/dev/null 2>&1 && [ "$(id -u)" != 0 ] && fail "dot link returned 0 in a read-only ~/.config" \
+    || pass "dot link, read-only ~/.config"
+chmod u+w "$h/.config"
+printf 'nosuchmodule\n' > profiles/broken.conf
+HOME="$tmp/home-ro" ./dot link broken >/dev/null 2>&1 && fail "dot link accepts an unknown module" || pass "dot link, unknown module"
+rm profiles/broken.conf
+
+printf '%s\n' "== nothing is lost"
+# A clone of its own, since these commit. The file used has its target inside
+# $tmp: nothing is written outside of it.
+lost="$tmp/lost"; git clone -q "$PWD" "$lost"; h="$tmp/home-lost"; mkdir -p "$h"
+in_lost() { git -C "$lost" -c user.name=t -c user.email=t@t "$@"; }
+dot_lost() { HOME="$h" DOT_DISTRO=arch PATH="$stub:$PATH" "$lost/dot" "$@" >/dev/null 2>&1 </dev/null; }
+target="$tmp/etc/f"; src="$lost/system/common/root$target"; mkdir -p "$tmp/etc" "$(dirname "$src")"
+echo old > "$src"; in_lost add -A; in_lost commit -qm old
+echo new > "$src"; in_lost commit -qam new
+echo old > "$target"; dot_lost system-pull minimal
+[ "$(cat "$src")" = new ] && pass "system-pull keeps a newer file" || fail "system-pull undid a commit"
+echo edited > "$target"; dot_lost system-pull minimal
+[ "$(cat "$src")" = edited ] && pass "system-pull takes an edit of the system" || fail "system-pull missed an edit"
+echo mine > "$src"
+if dot_lost system-pull minimal || [ "$(cat "$src")" != mine ]; then fail "system-pull lost an uncommitted edit"
+else pass "system-pull keeps an uncommitted edit"; fi
+# The same for a file git has never seen, of which no copy would be left
+echo edited > "$tmp/etc/g"; echo mine > "$(dirname "$src")/g"
+if dot_lost system-pull minimal || [ "$(cat "$(dirname "$src")/g")" != mine ]; then fail "system-pull lost an untracked file"
+else pass "system-pull keeps an untracked file"; fi
+echo "$(basename "$src")" > "$(dirname "$src")/.gitignore"; in_lost rm -q --cached "$src"; in_lost commit -qm ignored
+if dot_lost system-pull minimal || [ "$(cat "$src")" != mine ]; then fail "system-pull lost a git-ignored file"
+else pass "system-pull keeps a git-ignored file"; fi
+mkdir -p "$lost/modules/shell/.ssh"; echo x > "$lost/modules/shell/.ssh/config"; echo x > "$lost/modules/shell/clé.pem"
+in_lost add -f modules/shell/.ssh/config; in_lost commit -qm secret
+in_lost update-index --force-remove modules/shell/.ssh/config
+in_lost add -f modules/shell/clé.pem
+out=$(HOME="$h" DOT_DISTRO=arch PATH="$stub:$PATH" "$lost/dot" sync 2>&1 </dev/null) && fail "sync returned 0 with a secret staged"
+case "$out" in *"sensitive files"*) pass "sync reports a secret" ;; *) fail "sync did not name the secret" ;; esac
+[ -z "$(in_lost ls-files modules/shell/.ssh 'modules/shell/*.pem')" ] && pass "sync leaves secrets out of the index" \
+    || fail "sync put a secret back in the index"
+[ -s "$lost/packages/arch/aur.txt" ] && pass "sync keeps aur.txt when pacman fails" || fail "sync emptied aur.txt"
+h="$tmp/home-through"; mkdir -p "$h"; ln -s "$lost/modules/shell/.config" "$h/.config"
+if dot_lost link minimal || [ -e "$lost/modules/shell/.config/nvim" ]; then fail "dot link wrote into the repository"
+else pass "dot link refuses a ~/.config linked into the repository"; fi
+
+printf '%s\n' "== Google Drive backup"
+# Between two local folders: a path is a valid rclone remote.
+if command -v rclone >/dev/null; then
+    b="$tmp/backup"; mkdir -p "$b/conf" "$b/src/.venv" "$b/drive"; : > "$b/conf/filters"
+    printf 'SRC1="%s/src"\nBASE_REMOTE="%s/drive"\nMAX_DELETE=2\n' "$b" "$b" > "$b/conf/config"
+    # backup <home> [VAR=value]
+    backup() { local home=$1; shift; env HOME="$tmp/$home" BACKUP_GDRIVE_CONF_DIR="$b/conf" RCLONE_CONFIG=/dev/null \
+        DBUS_SESSION_BUS_ADDRESS=/dev/null "$@" bash system/backup/root/usr/local/bin/backup-to-gdrive.sh >/dev/null 2>&1; }
+    dest="$b/drive/$(hostname)"
+    sent() { find "$dest" -type f | wc -l; }
+    touch "$b/src/.env" "$b/src/.venv/lib" "$b/src/model.pt"
+    for f in 1 2 3 4 5 6 7 8; do echo "$f" > "$b/src/$f.md"; done
+    backup home-b && [ "$(sent)" = 8 ] && pass "sends the files, not .env, .venv nor weights" \
+        || fail "backup: wrong files sent"
+    mv "$b/src/1.md" "$b/1.md"
+    backup home-b && [ -n "$(find "${dest}_old" -name 1.md)" ] && pass "keeps what it deletes" || fail "backup: a deleted file is lost"
+    left=$(sent); mkdir "$b/away"; mv "$b"/src/[2-7].md "$b/away"
+    if backup home-reinstalled || [ "$(sent)" != "$left" ]; then fail "backup: a new system drains the old backup"
+    else pass "a new system leaves the backup alone"; fi
+    backup home-b && fail "backup: no limit on deletions"
+    left=$(sent)
+    if backup home-b || [ "$(sent)" != "$left" ]; then fail "backup: the next run goes on deleting"
+    else pass "stops at MAX_DELETE, and stays stopped"; fi
+    backup home-b MAX_DELETE=50 && backup home-b && [ "$(sent)" = 1 ] && pass "goes on once run by hand" \
+        || fail "backup: MAX_DELETE by hand does not unlock it"
+    mv "$b/src" "$b/gone"; mkdir "$b/src"
+    if backup home-b || [ "$(sent)" != 1 ]; then fail "backup: an empty source is sent"
+    else pass "refuses an empty source"; fi
+    # A first run cut short, as by the network, then a machine without a name
+    mkdir "$b/conf2" "$b/src2" "$tmp/nohost"; : > "$b/conf2/filters"; echo 1 > "$b/src2/1"; echo 2 > "$b/src2/2"
+    printf 'SRC1="%s/src2"\nBASE_REMOTE="%s/drive2"\n' "$b" "$b" > "$b/conf2/config"
+    printf '#!/bin/sh\n' > "$tmp/nohost/hostname"; chmod +x "$tmp/nohost/hostname"
+    if backup home-new BACKUP_GDRIVE_CONF_DIR="$b/conf2" PATH="$tmp/nohost:$PATH" || [ -e "$b/drive2" ]; then
+        fail "backup: runs without a hostname"
+    else pass "refuses an empty hostname"; fi
+    if [ "$(id -u)" != 0 ]; then
+        chmod 000 "$b/src2/2"; backup home-new BACKUP_GDRIVE_CONF_DIR="$b/conf2" && fail "backup: an unreadable file goes unnoticed"
+        chmod 644 "$b/src2/2"
+        backup home-new BACKUP_GDRIVE_CONF_DIR="$b/conf2" && pass "tries again after a first run cut short" \
+            || fail "backup: a failed first run blocks the next"
+    fi
+else note "rclone missing, the backup is not checked"; fi
 
 printf '%s\n' "== shell scripts"
+out=$(git grep -nE '^[^#]*(^User=|/home/[a-z]|\bsu [a-z]+ -c)' -- system ':!system/*.md')
+[ -z "$out" ] && pass "no user name in system/" || fail "a user name in system/: $out"
 n=0
 while read -r f; do
     [ -f "$f" ] && [ ! -L "$f" ] && head -n 1 "$f" | grep -qE '^#!.*(bash|/sh)' || continue
     n=$((n+1))
+    printf '%s\n' "$f" >> "$tmp/scripts"
     bash -n "$f" 2>/dev/null || fail "syntax: $f"
 done < <(git ls-files)
 pass "$n scripts parsed"
+if command -v shellcheck >/dev/null; then
+    # An exception goes next to its line, with the reason
+    if out=$(xargs shellcheck -f gcc < "$tmp/scripts"); then pass "shellcheck"
+    else fail "shellcheck:
+$out"; fi
+else note "shellcheck missing, scripts only parsed"; fi
 
 printf '%s\n' "== optional checks"
 omarchy=${OMARCHY_PATH:-/usr/share/omarchy}
@@ -83,5 +283,6 @@ if command -v nvim >/dev/null && [ -d "$HOME/.local/share/nvim/lazy" ]; then
 else note "nvim or its plugins missing, hover not checked"; fi
 
 printf '\n'
+fails=$(wc -l < "$tmp/fails")
 [ "$fails" -eq 0 ] && { pass "all checks passed"; exit 0; }
 printf '  \033[31m%s check(s) failed\033[0m\n' "$fails"; exit 1

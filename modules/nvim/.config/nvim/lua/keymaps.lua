@@ -2,134 +2,16 @@
 -- space bar leader key
 vim.g.mapleader = " "
 
--- buffers
--- vim.keymap.set("n", "<leader>n", ":bn<cr>", { silent = true })
--- vim.keymap.set("n", "<leader>b", ":bp<cr>", { silent = true })
-
-
--- If bufferline is enabled!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
--- vim.keymap.set("n", ",", ":BufferLineCyclePrev<cr>", { silent = true })
--- vim.keymap.set("n", ";", ":BufferLineCycleNext<cr>", { silent = true })
-
 
 vim.keymap.set("n", ",", "<Cmd>BufferPrevious<CR>", { silent = true })
 vim.keymap.set("n", ";", "<Cmd>BufferNext<CR>", { silent = true })
 vim.keymap.set("n", "<A-,>", "<Cmd>BufferMovePrevious<CR>", { silent = true })
 vim.keymap.set("n", "<A-;>", "<Cmd>BufferMoveNext<CR>", { silent = true })
 
--- vim.keymap.set("n", "<C-,>", ":BufferLineCyclePrev<CR>", { silent = true })
--- vim.keymap.set("n", "<C-;>", ":BufferLineCycleNext<CR>", { silent = true })
-
--- If I disable bufferline !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
--- vim.keymap.set("n", ",", ":bp<cr>", { silent = true })
--- vim.keymap.set("n", ";", ":bn<cr>", { silent = true })
-
 
 ----------As in dwm, <C-j> or <leader>j or <Alt-j> switches windows (here in nvim they are splits)
 vim.keymap.set("n", "<C-j>", "<C-w><C-w>", { silent = true })
--- vim.keymap.set("n", "<M-j>", "<C-w><C-w>", { silent = true })
--- vim.keymap.set("n", "<leader>j", "<C-w><C-w>", { silent = true })
 
-
-
-
--- vim.keymap.set("n", "<leader>b", function()
---     local original_win = vim.api.nvim_get_current_win()
---
---     -- Try to move to any other split
---     local found_other_win = false
---
---     -- Try below
---     vim.cmd("wincmd j")
---     if vim.api.nvim_get_current_win() ~= original_win then
---         found_other_win = true
---     else
---         -- Try on the right
---         vim.cmd("wincmd l")
---         if vim.api.nvim_get_current_win() ~= original_win then
---             found_other_win = true
---         else
---             -- Try above
---             vim.cmd("wincmd k")
---             if vim.api.nvim_get_current_win() ~= original_win then
---                 found_other_win = true
---             else
---                 -- Try on the left
---                 vim.cmd("wincmd h")
---                 if vim.api.nvim_get_current_win() ~= original_win then
---                     found_other_win = true
---                 end
---             end
---         end
---     end
---
---     if not found_other_win then
---         print("No other split found")
---         vim.api.nvim_set_current_win(original_win)
---         return
---     end
---
---     local target_win = vim.api.nvim_get_current_win()
---     local target_buf = vim.api.nvim_win_get_buf(target_win)
---
---     -- Get the content of the target split
---     local content = vim.api.nvim_buf_get_lines(target_buf, 0, -1, false)
---     local original_filetype = vim.bo.filetype
---     local original_bufname = vim.fn.bufname(target_buf)
---
---     -- Build the file name
---     local timestamp = os.date('%H%M%S')
---     local basename = original_bufname ~= '' and 
---     vim.fn.fnamemodify(original_bufname, ':t:r') .. "_" .. timestamp or 
---     "buffer_" .. timestamp
---
---     local extension = original_filetype ~= '' and original_filetype or "txt"
---     local filename = "/tmp/" .. basename .. "." .. extension
---
---     -- Save to /tmp
---     local file = io.open(filename, "w")
---     if file then
---         file:write(table.concat(content, "\n"))
---         file:close()
---     else
---         print("Error: cannot write to " .. filename)
---         vim.api.nvim_set_current_win(original_win)
---         return
---     end
---
---     -- Close the target split
---     vim.cmd("close")
---
---     -- Go back to the original window and open the new file
---     vim.api.nvim_set_current_win(original_win)
---     vim.cmd("edit " .. filename)
---     vim.bo.buflisted = true
---     vim.bo.swapfile = false
---
---     if original_filetype ~= '' then
---         vim.bo.filetype = original_filetype
---     end
---
---     -- print('Split turned into a buffer: ' .. filename)
--- end, { silent = true })
-
--- vim.keymap.set("n", "<leader>b", function()
---     local original_win = vim.api.nvim_get_current_win()
---     vim.cmd("wincmd j")
---     local filename = "/tmp/buffer_" .. os.date('%H%M%S') .. ".txt"
---     vim.cmd("w " .. filename .. " | close | e " .. filename)
---     vim.bo.buflisted = true
--- end, { silent = true })
-
-
-
-
--- vim.keymap.set("n", "<leader>n", ":tabn<cr>", { silent = true })
-
--- vim.keymap.set("n", "<leader>c", ":Bdelete<cr>", { silent = true })
--- vim.keymap.set("n", "<Leader>C", function()
---     vim.cmd("bufdo bwipeout")
--- end, { silent = true })
 
 vim.keymap.set("n", "<leader>c", function()
     if vim.bo.modified then
@@ -167,7 +49,6 @@ vim.keymap.set("n", "<Leader>C", function()
 end, { silent = true })
 
 
-
 vim.keymap.set("n", "<C-d>", "<C-d>zz")
 vim.keymap.set("n", "<C-u>", "<C-u>zz")
 
@@ -200,17 +81,11 @@ vim.api.nvim_create_autocmd("FileType", {
   end
 })
 
--- ---------------------------------------------------------------------------------------------------
--- vim.api.nvim_set_keymap('n', 'p', "p`[v`]=<CR>`]", { noremap = true, silent = true })
--- vim.api.nvim_set_keymap('n', 'P', "P`[v`]=<CR>`]", { noremap = true, silent = true })
--- vim.api.nvim_set_keymap('x', 'p', '"_PP`[v`]=<CR>`]', { noremap = true, silent = true })
 
--- improvement over the previous ones: ties the clipboard properly to the nvim register
+-- p re-indents what it pastes, and ties the clipboard properly to the nvim register
 vim.api.nvim_set_keymap('n', 'p', '"+p`[v`]=<CR>`]', { noremap = true, silent = true })
 vim.api.nvim_set_keymap('n', 'P', '"+P`[v`]=<CR>`]', { noremap = true, silent = true })
 vim.api.nvim_set_keymap('x', 'p', '"_"+P`[v`]=<CR>`]', { noremap = true, silent = true })
-
-
 
 
 -- comment.nvim
@@ -218,41 +93,6 @@ vim.api.nvim_set_keymap('x', 'p', '"_"+P`[v`]=<CR>`]', { noremap = true, silent 
 vim.api.nvim_set_keymap('x', 'gyc', 'ygvgc', { silent = true })
 vim.api.nvim_set_keymap('x', 'gyC', 'ygvgC', { silent = true })
 
--- -- Keymap to yank without moving down a line
--- vim.api.nvim_set_keymap('x', 'y', 'ygv<Esc>', { noremap = true, silent = true })
-
-
-
-
-
--- -- OUTDATED CODE: kept as a backup just in case
--- vim.api.nvim_set_keymap('v', 'p', '"_dP`[v`]=<CR>`]', { noremap = true, silent = true })
--- vim.api.nvim_set_keymap('x', 'p', '0"_dO<Esc>P`[v`]=<CR>`]', { noremap = true, silent = true })
-
-
-
-
-
-
--- vim.api.nvim_set_keymap('x', 'P', '0"_dP`[v`]=<CR>`]', { noremap = true, silent = true })
-
--- vim.api.nvim_set_keymap('v', 'y', "y`[V$`]=<CR>`[", { noremap = true, silent = true })
--- vim.api.nvim_set_keymap('x', 'p', '0"_dP`[v`]=<CR>`]$a<CR><Esc>k$', { noremap = true, silent = true })
--- vim.keymap.set("x", "p", [["_dP]])
-
--- Remap arrow keys to move all cursors in visual multi mode
--- vim.g.VM_maps = {
---   ["Move Left"]  = "<Left>",
---   ["Move Down"]  = "<Down>",
---   ["Move Up"]    = "<Up>",
---   ["Move Right"] = "<Right>",
--- }
-
--- Remap the arrow keys
--- vim.api.nvim_set_keymap('n', '<Up>', 'k', { noremap = true, silent = true })
--- vim.api.nvim_set_keymap('n', '<Down>', 'j', { noremap = true, silent = true })
--- vim.api.nvim_set_keymap('n', '<Left>', 'h', { noremap = true, silent = true })
--- vim.api.nvim_set_keymap('n', '<Right>', 'l', { noremap = true, silent = true })
 
 vim.api.nvim_set_keymap(
   'n',
@@ -273,8 +113,6 @@ vim.keymap.set('n', 'J', ':m .+1<CR>==', { noremap = true, silent = true })
 vim.keymap.set('v', 'K', ":m '<-2<CR>gv=gv", { noremap = true, silent = true })
 vim.keymap.set('v', 'J', ":m '>+1<CR>gv=gv", { noremap = true, silent = true })
 
--- Remap Shift+V to select the line and move the cursor to its end
--- vim.api.nvim_set_keymap('n', 'V', 'V$', { noremap = true, silent = true })
 
 vim.keymap.set('n', '<S-Up>', '<Nop>')
 vim.keymap.set('n', '<S-Down>', '<Nop>')
@@ -292,36 +130,8 @@ vim.keymap.set('i', '<S-Left>', '<Nop>')
 vim.keymap.set('i', '<S-Right>', '<Nop>')
 
 
--- vim.keymap.set('n', 's', '<Nop>', { noremap = true, silent = true })
--- vim.keymap.set('x', 'S', [[:<C-u>lua MiniSurround.add('visual')<CR>]], { silent = true })
-
 vim.keymap.set("v", "<", "<gv")
 vim.keymap.set("v", ">", ">gv")
-
--- function _G.set_terminal_keymaps()
---     local opts = {buffer = 0}
---     vim.keymap.set('t', '<esc>', [[<C-\><C-n>]], opts)
---     vim.keymap.set('n', '<esc>', ":ToggleTerm<CR>", opts)
---     vim.keymap.set('t', 'jk', [[<C-\><C-n>]], opts)
---     vim.keymap.set('t', '<C-h>', [[<Cmd>wincmd h<CR>]], opts)
---     vim.keymap.set('t', '<C-j>', [[<Cmd>wincmd j<CR>]], opts)
---     vim.keymap.set('t', '<C-k>', [[<Cmd>wincmd k<CR>]], opts)
---     vim.keymap.set('t', '<C-l>', [[<Cmd>wincmd l<CR>]], opts)
---     vim.keymap.set('t', '<C-w>', [[<C-\><C-n><C-w>]], opts)
--- end
-
--- if you only want these mappings for toggle term use term://*toggleterm#* instead
--- vim.cmd('autocmd! TermOpen term://* lua set_terminal_keymaps()')
-
-
--- vim.api.nvim_set_keymap('t', '<C-ù>', '<Esc><Esc>', { noremap = true, silent = true })
--- vim.keymap.set("n", "<C-w>", "<Nop>", { remap = true, silent = true })
--- vim.keymap.set("i", "<C-w>", "<Nop>", { remap = true, silent = true })
-
-
--- vim.keymap.set("n", "n", ";", { noremap = true })
--- vim.keymap.set("n", "N", ",", { noremap = true })
-
 
 
 -- Toggle wrap with <leader>w
@@ -340,7 +150,6 @@ vim.keymap.set('n', '<leader>x', function()
         vim.wo.colorcolumn = ""
     end
 end, { desc = "Toggle colorcolumn at 80" })
-
 
 
 -- Saves the current directory at startup

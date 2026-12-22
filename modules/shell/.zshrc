@@ -19,15 +19,17 @@ setopt hist_verify
 setopt interactive_comments
 
 
-export SUDO_EDITOR="nvim"
 # Omarchy sets TERMINAL to xdg-terminal-exec for its session, which follows
 # the terminal picked in its menu.
 export TERMINAL=${TERMINAL:-ghostty}
-export EDITOR=nvim
-export LC_ALL=en_US.UTF-8
-export LC_TIME=en_US.UTF-8
+# Generating a locale takes root: on a machine without en_US, naming it anyway
+# makes bash, perl and python complain at every start.
+if locale -a 2>/dev/null | command grep -qiE '^en_US\.utf-?8$'; then
+    export LC_ALL=en_US.UTF-8 LC_TIME=en_US.UTF-8
+else
+    export LC_ALL=C.UTF-8 LC_TIME=C.UTF-8
+fi
 export VIMPAGER_VIM=vim
-# export VIMPAGER_OPTIONS="--cmd 'set mouse=a'"
 # vimpager only exists in the AUR. git runs $PAGER without checking it, so on a
 # machine without vimpager `git log` died with "unable to execute pager".
 # Both run vim, and a vim that does not start (none on a stock Ubuntu, a build
@@ -41,7 +43,6 @@ else
   unset MANPAGER
   export PAGER="less"
 fi
-# export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
 export RAINFROG_CONFIG=~/.config/rainfrog
 
 
@@ -51,11 +52,10 @@ export RAINFROG_CONFIG=~/.config/rainfrog
 # to the fixed colours, see examples/zshrc.local.
 if [[ -d /usr/share/omarchy ]]; then
     export BAT_THEME=ansi
-else
+elif (( $+commands[vivid] )); then
     # Colours for eza, tree, etc... (perfect for purple)
     export LS_COLORS="$(vivid generate dracula)"
 fi
-
 
 
 # The clone of packages/arch/manual.md, else the Arch package (the Mac), else
@@ -67,7 +67,6 @@ done
 unset f
 
 
-# export PATH="/sbin:$PATH"
 # Each nested shell (every tmux pane) prepends the same entries again: keep the
 # first of each.
 typeset -U path
@@ -93,16 +92,21 @@ if (( $+commands[pyenv] )); then
     # 0.2 s of every start: pyenv's pip hook rehashes after an install.
     eval "$(pyenv init - --no-rehash zsh)"
 fi
+# Below the PATH lines: on Ubuntu nvim is in ~/.local/bin.
+for e in nvim vim vi nano; do
+    (( $+commands[$e] )) && { export EDITOR=$e SUDO_EDITOR=$e; break }
+done
+unset e
 # AUR python packages must build against the system python, not pyenv's
 alias paru='PATH=/usr/bin:$PATH paru'
 alias yay='PATH=/usr/bin:$PATH yay'
 
 
-alias vlc="vlc-resume"
-# alias pdftoimage="pdftoppm"
+# Installed by dot system-apply, so absent without root
+(( $+commands[vlc-resume] )) && alias vlc="vlc-resume"
 alias pdf2image="pdftoppm"
 alias pdf2ocr="ocrmypdf -l fra+eng"
-alias okular="pdf"  # NOTE: script located at /usr/local/bin/pdf
+(( $+commands[pdf] )) && alias okular="pdf"  # NOTE: script located at /usr/local/bin/pdf
 alias sudo='sudo '
 alias nv='nvim'
 alias sn='shutdown now'
@@ -112,7 +116,8 @@ alias rm="rm -i"
 # Ubuntu ships delta, not diff-so-fancy.
 diffu() {
     if (( $+commands[diff-so-fancy] )); then diff -u "$@" | diff-so-fancy
-    else diff -u "$@" | delta; fi
+    elif (( $+commands[delta] )); then diff -u "$@" | delta
+    else diff -u --color=auto "$@"; fi
 }
 alias clang14=/usr/lib/llvm14/bin/clang
 if (( $+commands[omarchy-system-lock] )); then
@@ -124,19 +129,29 @@ fi
 
 alias py="python3"
 alias todo="td"
-alias cat=bat
-# alias less="bat --paging always"
-alias du="dust -r"
+# The modern replacements shadow a standard command only where they are
+# installed. One alias per line: scripts/audit-usage.sh reads them.
+if (( $+commands[bat] )); then
+    alias cat=bat
+fi
+if (( $+commands[dust] )); then
+    alias du="dust -r"
+fi
 alias yzai="y"
 alias yz="y"
-# alias ya="y"
 alias grep="grep --color"
 
-alias l="eza -l --icons --git --group-directories-first"
-alias ls="l"
+if (( $+commands[eza] )); then
+    alias l="eza -l --icons --git --group-directories-first"
+    alias ls="l"
+    alias la='eza -al --git --group-directories-first --icons=always'
+    alias lt="eza --tree --level=2 --icons --git"
+else
+    alias l="ls -lh"
+    alias ls="ls --color=auto"
+    alias la="ls -lAh"
+fi
 alias ll="l"
-alias la='eza -al --git --group-directories-first --icons=always'
-alias lt="eza --tree --level=2 --icons --git"
 
 # ~~~~~~~(becoming obsolete)~~~~~~~~~~~
 alias "ls -ll"="ll"
@@ -151,16 +166,13 @@ alias ......="cd ../../../../.."
 
 alias lg="lazygit"
 
-# # OLD bare repository, kept intact as an archive.
-# # Still browsable: `dotfiles log`, `dotfiles show HEAD:.zshrc`…
-# alias dotfiles='git --git-dir=$HOME/.dotfiles_old/ --work-tree=$HOME'
-
 # New repository and its CLI (see $DOTFILES_DIR/README.md)
-export DOTFILES_DIR="$HOME/Documents/programming/github-noforest/dotfiles"
+# Found from this file, a link into the repository, wherever it was cloned.
+export DOTFILES_DIR=${${(%):-%x}:A:h:h:h}
+[[ -x $DOTFILES_DIR/dot ]] || DOTFILES_DIR="$HOME/Documents/programming/github-noforest/dotfiles"
 alias dotfiles="cd $DOTFILES_DIR"
 alias dot="$DOTFILES_DIR/dot"
 alias dotgit="git -C $DOTFILES_DIR"
-
 
 
 # emacs keymap, to avoid entering vi normal mode. Must come before the bindkey
@@ -173,34 +185,11 @@ bindkey "^[[1;5D" backward-word    # Ctrl + left arrow
 bindkey "^[[1;5C" forward-word     # Ctrl + right arrow
 
 
-# fuzzy search in every folder, hidden ones included
-
-# fuzzy_cd() {
-#     local dir
-#     dir=$(find "$HOME" -type d ! -path '*/.*' -print 2>/dev/null \
-#         | fzf \
-#               --height=40% \
-#               --bind 'ctrl-h:reload(find . -type d -print 2>/dev/null)' \
-#               --bind 'esc:abort' \
-#               --header 'Ctrl-H: to include hidden folders') || return
-#     cd "$dir" || return
-# }
-
-
-# # for zsh
-# bindkey -s '^f' 'fuzzy_cd\n'
-
 git() {
   # Without git-graph (cargo only, not packaged on Ubuntu) glog falls through to
   # the last branch, where git finds the plain `glog` alias of git's config.
   if [[ "$1" == "glog" ]] && (( $+commands[git-graph] )); then
     shift
-    # command git-graph --format "$(echo "%h \033[90m%ad\033[0m \033[34m%an\033[0m →  %s")" 
-    
-    # with a line break 
-    # command git-graph --format "$(echo "%h \033[90m%ad\033[0m \033[34m%an\033[0m \033[31m→ \033[0m %s%n ")"    
-
-    # without a line break 
     command git-graph --format "$(echo "%h \033[90m%ad\033[0m \033[34m%an\033[0m \033[31m→ \033[0m %s%n")"    
   elif [[ "$1" == "modif" ]]; then
     command git diff --stat HEAD~1 HEAD
@@ -219,7 +208,8 @@ git() {
 export TERMINAL_LAST_DIR="$HOME"
 
 update_last_dir() {
-    echo "$PWD" > "$HOME/.last_dir"
+    # A full or read-only home must not print an error at every cd
+    { echo "$PWD" > "$HOME/.last_dir" } 2>/dev/null
 }
 
 chpwd() {
@@ -229,82 +219,31 @@ chpwd() {
     for d in ${TD_AUTO_DIRS[@]:-}; do
         [[ "$PWD" == "$d" ]] && { td; break; }
     done
+    [[ "$PWD" == "$DOTFILES_DIR" ]] && echo "Reminder: consider migrating to chezmoi (see TODO.md)" >&2
     update_last_dir;
 }  # Called automatically after every `cd`
 
 # Load the last directory at startup
 if [ -f "$HOME/.last_dir" ]; then
-    export TERMINAL_LAST_DIR="$(cat "$HOME/.last_dir")"
+    export TERMINAL_LAST_DIR="$(<"$HOME/.last_dir")"
 fi
 
 
-# setopt IGNORE_EOF
-
-# function confirm-exit() {
-#     if [[ -z $BUFFER ]]; then
-#         echo -n "Are you sure you want to quit? (y/N)"
-#         if read -q; then
-#             echo
-#             exit
-#         else
-#             echo
-#             zle redisplay
-#         fi
-#     else
-#         zle delete-char-or-list
-#     fi
-# }
-#
-# zle -N confirm-exit
-# bindkey '^D' confirm-exit
-
-
-# if [[ "$XDG_SESSION_TYPE" == "x11" ]]; then
-#     alias firefox='firefox -P default-release'
-# elif [[ "$XDG_SESSION_TYPE" == "wayland" ]]; then
-#     alias firefox='firefox -P hyprland'
-# fi
-
-
-
-export PS1='[\u@\h] \W :: $(git branch --show-current 2>/dev/null)> '
-eval "$(zoxide init zsh)"
+(( $+commands[zoxide] )) && eval "$(zoxide init zsh)"
 (( $+commands[atuin] )) && eval "$(atuin init zsh --disable-up-arrow)"
-eval "$(starship init zsh)"
-# export STARSHIP_CONFIG=~/.config/starship/customstarship_purple.toml
+if (( $+commands[starship] )); then
+    eval "$(starship init zsh)"
+else
+    PROMPT='[%n@%m] %1~ :: $(git branch --show-current 2>/dev/null)> '
+fi
 export STARSHIP_CONFIG=~/.config/starship/customstarship.toml
 # Under Omarchy, its own prompt plus the venv, a detached commit and the
 # duration of slow commands. ANSI colours, so it follows the theme.
 [[ -d /usr/share/omarchy ]] && export STARSHIP_CONFIG=~/.config/starship/omarchy.toml
-# Flat prompt on Ubuntu, no powerline segments. starship_ubuntu_2_lines.toml
-# puts the cursor on its own line.
+# Flat prompt on Ubuntu, no powerline segments.
 grep -qx 'ID=ubuntu' /etc/os-release 2>/dev/null && export STARSHIP_CONFIG=~/.config/starship/starship_ubuntu_1_line.toml
-# export STARSHIP_CONFIG=~/.config/starship/starship.toml
-# export STARSHIP_CONFIG=~/.config/starship/templateFromInternet.toml
 
 ZSH_AUTOSUGGEST_MANUAL_REBIND=0
-
-# precmd() {
-#   echo -ne "\033]0;Alacritty: ${PWD/#$HOME/~}\007"
-# }
-
-# if ps -p $(ps -o ppid= -p $$) | grep -q alacritty; then
-#     precmd() {
-#         echo -ne "\033]0;Alacritty: ${PWD/#$HOME/~}\007"
-#     }
-# fi
-
-# if [[ -n "$ALACRITTY_WINDOW_ID" ]]; then
-#     nvim() {
-#         echo -ne "\033]0;nvim: ${PWD/#$HOME/~}\007"
-#         command nvim "$@"
-#         echo -ne "\033]0;Alacritty: ${PWD/#$HOME/~}\007"
-#     }
-#
-# precmd() {
-#     echo -ne "\033]0;Alacritty: ${PWD/#$HOME/~}\007"
-# }
-# fi
 
 # Window title: the terminal's name and the current path.
 # Inside tmux the shell only gives the path, and tmux puts the name in front
@@ -452,13 +391,8 @@ fi
 #################################################################
 # config for tmux
 
-# export TERM="tmux-256color"
 export TERM="xterm-256color"
 export COLORTERM=truecolor
-
-# if [[ -z $TMUX ]] && [[ -z $DISPLAY ]]; then
-#    exec tmux
-# fi
 
 # A pane keeps the display of whoever created it: in a server started from an
 # SSH login, okular, libreoffice and what yazi opens failed with "Failed to open
