@@ -115,484 +115,6 @@ require("lazy").setup({
     { "HoNamDuong/hybrid.nvim", lazy = true, opts = {} },
     { "navarasu/onedark.nvim", lazy = true, opts = { style = "dark" } },
 
-    -- {
-    --   'nvim-telescope/telescope.nvim',
-    --   -- tag = '0.1.8',
-    --   dependencies = { 'nvim-lua/plenary.nvim' },
-    --   config = function()
-    --     local telescope = require("telescope")
-    --     local actions = require("telescope.actions")
-    --     local action_state = require('telescope.actions.state')
-    --     local bufferline = require('bufferline')
-    --     local sorters = require('telescope.sorters')
-    --     local devicons = require("nvim-web-devicons")
-    --     local entry_display = require("telescope.pickers.entry_display")
-    --
-    --
-    --     telescope.setup({
-    --       file_ignore_patterns = { "%.git/." },
-    --       defaults = {
-    --         mappings = {
-    --           -- i = {
-    --           --   ["<Tab>"] = actions.select_default,
-    --           -- },
-    --           -- n = {
-    --           --   ["<Tab>"] = actions.select_default,
-    --           -- }
-    --         },
-    --         path_display = {
-    --           "filename_first",
-    --
-    --         },
-    --         -- previewer = true,
-    --         file_ignore_patterns = { "node_modules", "package-lock.json" },
-    --         initial_mode = "insert",
-    --         select_strategy = "reset",
-    --         sorting_strategy = "ascending",
-    --         color_devicons = true,
-    --         set_env = { ["COLORTERM"] = "truecolor" }, -- default = nil,
-    --         layout_config = {
-    --           prompt_position = "top",
-    --           preview_cutoff = 120,
-    --         },
-    --         vimgrep_arguments = {
-    --           "rg",
-    --           "--color=never",
-    --           "--no-heading",
-    --           "--with-filename",
-    --           "--line-number",
-    --           "--column",
-    --           "--smart-case",
-    --           "--hidden",
-    --           "--glob=!.git/",
-    --         },
-    --
-    --       },
-    --       pickers = {
-    --         find_files = {
-    --           -- previewer = false,
-    --           -- path_display = formattedName,
-    --           sort_mru = true,
-    --           layout_config = {
-    --             -- height = 0.4,
-    --             prompt_position = "top",
-    --             preview_cutoff = 120,
-    --
-    --           },
-    --
-    --           -- mappings = {
-    --           --     i = {
-    --           --         ["<C-up>"] = function(prompt_bufnr)
-    --           --             local current_picker =
-    --           --             require("telescope.actions.state").get_current_picker(prompt_bufnr)
-    --           --             -- cwd is only set if passed as telescope option
-    --           --             local cwd = current_picker.cwd and tostring(current_picker.cwd)
-    --           --             or vim.loop.cwd()
-    --           --             local parent_dir = vim.fs.dirname(cwd)
-    --           --
-    --           --             require("telescope.actions").close(prompt_bufnr)
-    --           --             require("telescope.builtin").find_files {
-    --           --                 prompt_title = vim.fs.basename(parent_dir),
-    --           --                 cwd = parent_dir,
-    --           --             }
-    --           --         end,
-    --           --     },
-    --           -- },
-    --         },
-    --         git_files = {
-    --           -- previewer = false,
-    --           -- path_display = formattedName,
-    --           layout_config = {
-    --             -- height = 0.4,
-    --             prompt_position = "top",
-    --             preview_cutoff = 120,
-    --           },
-    --         },
-    --
-    --         buffers = {
-    --           mappings = {
-    --             n = {
-    --               ["<Del>"] = actions.delete_buffer,
-    --               ["<BS>"] = actions.delete_buffer,
-    --             },
-    --           },
-    --           previewer = false,
-    --           initial_mode = "normal",
-    --           -- theme = "dropdown",
-    --           layout_config = {
-    --             height = 0.4,
-    --             width = 0.6,
-    --             prompt_position = "top",
-    --             preview_cutoff = 120,
-    --           },
-    --           sort_mru = true;
-    --           ignore_current_buffer = true, -- Ignore the active buffer
-    --         },
-    --         current_buffer_fuzzy_find = {
-    --           previewer = true,
-    --           layout_config = {
-    --             prompt_position = "top",
-    --             preview_cutoff = 120,
-    --           },
-    --         },
-    --
-    --         -- *************** VERSION WITH PATH BUT STILL FILES ************************
-    --         live_grep = (function()
-    --             local filename_registry = {}
-    --
-    --             return {
-    --                 attach_mappings = function(_, map)
-    --                     filename_registry = {}
-    --                     vim.schedule(function()
-    --                         -- Creates the highlights if they do not exist
-    --                         vim.api.nvim_set_hl(0, "TelescopePathSeparator", { fg = "#6C7085" })
-    --                         vim.api.nvim_set_hl(0, "TelescopeMatching", {})
-    --                     end)
-    --                     return true
-    --                 end,
-    --
-    --                 entry_maker = function(line)
-    --                     local filename, lnum, col, text = line:match("^(.-):(%d+):(%d+):(.*)$")
-    --                     if not filename then return end
-    --
-    --                     local full_path = vim.fn.fnamemodify(filename, ":p")
-    --                     local basename = vim.fn.fnamemodify(full_path, ":t")
-    --                     local dir_path = vim.fn.fnamemodify(full_path, ":h")
-    --                     local relative_dir = vim.fn.fnamemodify(dir_path, ":~:.") .. "/"
-    --
-    --                     -- Handling duplicates
-    --                     if not filename_registry[basename] then
-    --                         filename_registry[basename] = {
-    --                             dirs = { [dir_path] = true },
-    --                             count = 1
-    --                         }
-    --                     else
-    --                         if not filename_registry[basename].dirs[dir_path] then
-    --                             filename_registry[basename].count = filename_registry[basename].count + 1
-    --                             filename_registry[basename].dirs[dir_path] = true
-    --                         end
-    --                     end
-    --
-    --                     local show_path = filename_registry[basename].count > 1
-    --                     local icon, icon_hl = require("nvim-web-devicons").get_icon(basename, nil, { default = true })
-    --                     icon = icon or ""
-    --                     icon_hl = icon_hl or "DevIconDefault" -- Fallback si nil
-    --
-    --                     local icon_width = vim.fn.strwidth(icon)
-    --                     local dir_width = vim.fn.strwidth(relative_dir)
-    --
-    --                     return {
-    --                         value = line,
-    --                         ordinal = basename .. " " .. text,
-    --                         display = function()
-    --                             local display_text = icon .. " "
-    --                             local highlights = {}
-    --
-    --                             -- Highlight for the icon
-    --                             table.insert(highlights, {
-    --                                 { 0, icon_width + 1 },
-    --                                 icon_hl
-    --                             })
-    --
-    --                             if show_path then
-    --                                 display_text = display_text .. relative_dir
-    --                                 -- Highlight for the path
-    --                                 table.insert(highlights, {
-    --                                     { icon_width + 2, icon_width + 2 + dir_width },
-    --                                     "TelescopePathSeparator"
-    --                                 })
-    --                             end
-    --
-    --                             display_text = display_text .. basename
-    --
-    --                             return display_text, highlights
-    --                         end,
-    --                         filename = filename,
-    --                         lnum = tonumber(lnum),
-    --                         col = tonumber(col)
-    --                     }
-    --                 end
-    --             }
-    --         end)(),
-    --
-    --
-    --         grep_string = (function()
-    --             local filename_registry = {}
-    --
-    --             return {
-    --                 attach_mappings = function(_, map)
-    --                     filename_registry = {}
-    --                     vim.schedule(function()
-    --                         -- Creates the highlights if they do not exist
-    --                         vim.api.nvim_set_hl(0, "TelescopePathSeparator", { fg = "#6C7085" })
-    --                         -- vim.api.nvim_set_hl(0, "DevIconDefault", { fg = "#FFFFFF" })
-    --                         vim.api.nvim_set_hl(0, "TelescopeMatching", {})
-    --                     end)
-    --                     return true
-    --                 end,
-    --
-    --                 entry_maker = function(line)
-    --                     local filename, lnum, col, text = line:match("^(.-):(%d+):(%d+):(.*)$")
-    --                     if not filename then return end
-    --
-    --                     local full_path = vim.fn.fnamemodify(filename, ":p")
-    --                     local basename = vim.fn.fnamemodify(full_path, ":t")
-    --                     local dir_path = vim.fn.fnamemodify(full_path, ":h")
-    --                     local relative_dir = vim.fn.fnamemodify(dir_path, ":~:.") .. "/"
-    --
-    --                     -- Handling duplicates
-    --                     if not filename_registry[basename] then
-    --                         filename_registry[basename] = {
-    --                             dirs = { [dir_path] = true },
-    --                             count = 1
-    --                         }
-    --                     else
-    --                         if not filename_registry[basename].dirs[dir_path] then
-    --                             filename_registry[basename].count = filename_registry[basename].count + 1
-    --                             filename_registry[basename].dirs[dir_path] = true
-    --                         end
-    --                     end
-    --
-    --                     local show_path = filename_registry[basename].count > 1
-    --                     local icon, icon_hl = require("nvim-web-devicons").get_icon(basename, nil, { default = true })
-    --                     icon = icon or ""
-    --                     icon_hl = icon_hl or "DevIconDefault" -- Fallback si nil
-    --
-    --                     local icon_width = vim.fn.strwidth(icon)
-    --                     local dir_width = vim.fn.strwidth(relative_dir)
-    --
-    --                     return {
-    --                         value = line,
-    --                         ordinal = basename .. " " .. text,
-    --                         display = function()
-    --                             local display_text = icon .. " "
-    --                             local highlights = {}
-    --
-    --                             -- Highlight for the icon
-    --                             table.insert(highlights, {
-    --                                 { 0, icon_width + 1 },
-    --                                 icon_hl
-    --                             })
-    --
-    --                             if show_path then
-    --                                 display_text = display_text .. relative_dir
-    --                                 -- Highlight for the path
-    --                                 table.insert(highlights, {
-    --                                     { icon_width + 2, icon_width + 2 + dir_width },
-    --                                     "TelescopePathSeparator"
-    --                                 })
-    --                             end
-    --
-    --                             display_text = display_text .. basename
-    --
-    --                             return display_text, highlights
-    --                         end,
-    --                         filename = filename,
-    --                         lnum = tonumber(lnum),
-    --                         col = tonumber(col)
-    --                     }
-    --                 end
-    --             }
-    --         end)(),
-    --
-    --
-    --         -- *********** WITHOUT GREY PATH *********************
-    --         -- grep_string = {
-    --         --     -- Disable highlighting
-    --         --     attach_mappings = function(_, map)
-    --         --         vim.schedule(function()
-    --         --             vim.api.nvim_set_hl(0, "TelescopeMatching", {})
-    --         --         end)
-    --         --         return true
-    --         --     end,
-    --         --     only_sort_text = true,
-    --         --     previewer = true,
-    --         --     entry_maker = function(line)
-    --         --         -- line in the format: "filepath:line:col:text"
-    --         --         local filename, lnum, col = line:match("^([^:]+):(%d+):(%d+):")
-    --         --         local basename = filename and vim.fn.fnamemodify(filename, ":t") or line
-    --         --
-    --         --         local icon, icon_hl = devicons.get_icon(basename, nil, { default = true })
-    --         --
-    --         --         local displayer = entry_display.create({
-    --         --             separator = " ",
-    --         --             items = {
-    --         --                 { width = 2 }, -- icon
-    --         --                 { remaining = true }, -- filename
-    --         --             },
-    --         --         })
-    --         --
-    --         --         return {
-    --         --             value = line,
-    --         --             ordinal = basename,
-    --         --             display = function(entry)
-    --         --                 return displayer({
-    --         --                     { icon, icon_hl },
-    --         --                     basename,
-    --         --                 })
-    --         --             end,
-    --         --             filename = filename,
-    --         --             lnum = lnum and tonumber(lnum) or nil,
-    --         --             col = col and tonumber(col) or nil,
-    --         --             __line = line,
-    --         --         }
-    --         --     end,
-    --         --
-    --         -- },
-    --
-    --         -- **************** VERSION WITH THE RELATIVE PATH IN GREY ********************
-    --         -- live_grep = {
-    --         --     -- disable highlighting
-    --         --     attach_mappings = function(_, map)
-    --         --         vim.schedule(function()
-    --         --             vim.api.nvim_set_hl(0, "TelescopeMatching", {})
-    --         --             -- Sets the grey colour for the path
-    --         --             vim.api.nvim_set_hl(0, "TelescopePathSeparator", { fg = "#6C7085" })
-    --         --         end)
-    --         --         return true
-    --         --     end,
-    --         --     only_sort_text = true,
-    --         --     previewer = true,
-    --         --     entry_maker = function(line)
-    --         --         local filename, lnum, col = line:match("^([^:]+):(%d+):(%d+):")
-    --         --         local directory, filename_part = "", line
-    --         --
-    --         --         if filename then
-    --         --             local relative_path = vim.fn.fnamemodify(filename, ":~:.") -- Relative path
-    --         --             directory, filename_part = relative_path:match("(.*/)([^/]+)$")
-    --         --             if not directory then
-    --         --                 directory = ""
-    --         --                 filename_part = relative_path
-    --         --             end
-    --         --         end
-    --         --
-    --         --         local icon, icon_hl = devicons.get_icon(filename_part, nil, { default = true })
-    --         --         icon = icon or ""
-    --         --
-    --         --         return {
-    --         --             value = line,
-    --         --             ordinal = filename_part,
-    --         --             display = function(entry)
-    --         --                 local icon_padding = icon .. " "
-    --         --                 local display_line = icon_padding .. directory .. filename_part
-    --         --
-    --         --                 local highlights = {
-    --         --                     { { 0, #icon_padding }, icon_hl }, -- Icon colour
-    --         --                 }
-    --         --
-    --         --                 if #directory > 0 then
-    --         --                     table.insert(highlights, {
-    --         --                         { #icon_padding, #icon_padding + #directory },
-    --         --                         "TelescopePathSeparator" -- Grey colour for the path
-    --         --                     })
-    --         --                 end
-    --         --
-    --         --                 return display_line, highlights
-    --         --             end,
-    --         --             filename = filename,
-    --         --             lnum = lnum and tonumber(lnum) or nil,
-    --         --             col = col and tonumber(col) or nil,
-    --         --             __line = line,
-    --         --         }
-    --         --     end,
-    --         -- },
-    --         --
-    --         -- grep_string = {
-    --         --
-    --         --     -- disable highlighting
-    --         --     attach_mappings = function(_, map)
-    --         --         vim.schedule(function()
-    --         --             vim.api.nvim_set_hl(0, "TelescopeMatching", {})
-    --         --             -- Sets the grey colour for the path
-    --         --             vim.api.nvim_set_hl(0, "TelescopePathSeparator", { fg = "#6C7085" })
-    --         --         end)
-    --         --         return true
-    --         --     end,
-    --         --     only_sort_text = true,
-    --         --     previewer = true,
-    --         --     entry_maker = function(line)
-    --         --         local filename, lnum, col = line:match("^([^:]+):(%d+):(%d+):")
-    --         --         local directory, filename_part = "", line
-    --         --
-    --         --         if filename then
-    --         --             local relative_path = vim.fn.fnamemodify(filename, ":~:.") -- Relative path
-    --         --             directory, filename_part = relative_path:match("(.*/)([^/]+)$")
-    --         --             if not directory then
-    --         --                 directory = ""
-    --         --                 filename_part = relative_path
-    --         --             end
-    --         --         end
-    --         --
-    --         --         local icon, icon_hl = devicons.get_icon(filename_part, nil, { default = true })
-    --         --         icon = icon or ""
-    --         --
-    --         --         return {
-    --         --             value = line,
-    --         --             ordinal = filename_part,
-    --         --             display = function(entry)
-    --         --                 local icon_padding = icon .. " "
-    --         --                 local display_line = icon_padding .. directory .. filename_part
-    --         --
-    --         --                 local highlights = {
-    --         --                     { { 0, #icon_padding }, icon_hl }, -- Icon colour
-    --         --                 }
-    --         --
-    --         --                 if #directory > 0 then
-    --         --                     table.insert(highlights, {
-    --         --                         { #icon_padding, #icon_padding + #directory },
-    --         --                         "TelescopePathSeparator" -- Grey colour for the path
-    --         --                     })
-    --         --                 end
-    --         --
-    --         --                 return display_line, highlights
-    --         --             end,
-    --         --             filename = filename,
-    --         --             lnum = lnum and tonumber(lnum) or nil,
-    --         --             col = col and tonumber(col) or nil,
-    --         --             __line = line,
-    --         --         }
-    --         --     end,
-    --         --
-    --         -- },
-    --         lsp_references = {
-    --           show_line = false,
-    --           previewer = true,
-    --         },
-    --         treesitter = {
-    --           show_line = false,
-    --           previewer = true,
-    --         },
-    --         colorscheme = {
-    --           enable_preview = true,
-    --         },
-    --       },
-    --       extensions = {
-    --         fzf = {
-    --           fuzzy = true,                   -- false will only do exact matching
-    --           override_generic_sorter = true, -- override the generic sorter
-    --           override_file_sorter = true,    -- override the file sorter
-    --           case_mode = "smart_case",       -- or "ignore_case" or "respect_case"
-    --         },
-    --         ["ui-select"] = {
-    --           require("telescope.themes").get_dropdown({
-    --             previewer = false,
-    --             initial_mode = "normal",
-    --             sorting_strategy = "ascending",
-    --             layout_strategy = "horizontal",
-    --             layout_config = {
-    --               horizontal = {
-    --                 width = 0.5,
-    --                 height = 0.4,
-    --                 preview_width = 0.6,
-    --               },
-    --             },
-    --           }),
-    --         },
-    --       },
-    --     })
-    --
-    -- end
-    -- },
 
     {
         'nvim-telescope/telescope.nvim',
@@ -833,9 +355,6 @@ require("lazy").setup({
             })
 
             -- ===== Keymaps =====
-            -- vim.keymap.set("n", "<Leader>fd", createCdFunction(vim.fn.expand('$HOME'), false), { desc = "Cd into home" })
-            -- pcall(vim.keymap.del, "n", "<C-f>")
-            -- vim.keymap.set("n", "<C-f>", createCdFunction(vim.fn.expand('$HOME'), false), { desc = "Cd into home" })
 
             -- Set right away: lazy replays the <C-f> that loaded telescope as
             -- soon as this config returns, a deferred mapping would miss it.
@@ -844,25 +363,6 @@ require("lazy").setup({
         end,
     },
 
-    -- {
-    --     "nvim-tree/nvim-tree.lua",
-    --     version = "*",
-    --     lazy = false,
-    --     requires = {
-    --         "nvim-tree/nvim-web-devicons",
-    --     },
-    --     config = function()
-    --         require("nvim-tree").setup {
-    --             sort = { sorter = "case_sensitive" },
-    --             view = {
-    --                 width = 30,
-    --                 adaptive_size = true,
-    --             },
-    --             renderer = { group_empty = true },
-    --             filters = { dotfiles = false },
-    --         }
-    --     end,
-    -- },
 
     -- Disabled: no longer used, and it is what asked for the keyring
     -- (its auth token is stored there) every time nvim opened.
@@ -1237,11 +737,6 @@ require("lazy").setup({
     },
 
 
-    -- {
-    --     'akinsho/bufferline.nvim',
-    --     version = "*",
-    --     dependencies = 'nvim-tree/nvim-web-devicons',
-    -- },
     -- NOTE: BUFFERS at the top of the window
     {
         "romgrk/barbar.nvim",
@@ -1323,14 +818,6 @@ require("lazy").setup({
             })
 
             -- NOTE: Exclude the codediff buffers from barbar
-            -- vim.api.nvim_create_autocmd("BufAdd", {
-            --     callback = function(ev)
-            --         local name = vim.api.nvim_buf_get_name(ev.buf)
-            --         if name:match("codediff:///*") or name:match("%x%x%x%x%x%x%x") then
-            --             vim.bo[ev.buf].buflisted = false
-            --         end
-            --     end,
-            -- })
         end,
     },
 
@@ -1345,87 +832,8 @@ require("lazy").setup({
             },
         },
     },
-    -- {
-    --   "3rd/image.nvim",
-    --   opts = {
-    --     backend = "kitty",
-    --     integrations = {
-    --       markdown = {
-    --         enabled = true,
-    --         clear_in_insert_mode = false,
-    --         download_remote_images = true,
-    --         only_render_image_at_cursor = false,
-    --         filetypes = { "markdown", "vimwiki" },
-    --       },
-    --     },
-    --     max_width = 100,
-    --     max_height = 12,
-    --     max_width_window_percentage = math.huge,
-    --     max_height_window_percentage = math.huge,
-    --
-    --     -- CONFIGURATION TO AVOID THE IMAGE VANISHING WITH BLINK.CMP:
-    --     window_overlap_clear_enabled = false, -- Keeps the image from being cleared when a popup opens
-    --     window_overlap_clear_ft_ignore = { 
-    --       "cmp_menu", 
-    --       "cmp_docs", 
-    --       "blink-cmp-documentation", 
-    --       "blink-cmp-menu", 
-    --       "" 
-    --     },
-    --   },
-    -- },
 
-    -- {
-    --     "karb94/neoscroll.nvim",
-    --     config = function()
-    --         require('neoscroll').setup({
-    --             mappings = { -- Keys to be mapped to their corresponding default scrolling animation
-    --                 '<C-u>', '<C-d>',
-    --                 '<C-b>', '<C-f>',
-    --                 '<C-y>', '<C-e>',
-    --                 -- 'zt', 'zz', 'zb',
-    --             },
-    --             hide_cursor = false,         -- Hide cursor while scrolling
-    --             stop_eof = true,             -- Stop at <EOF> when scrolling downwards
-    --             respect_scrolloff = false,   -- Stop scrolling when the cursor reaches the scrolloff margin of the file
-    --             cursor_scrolls_alone = true, -- The cursor will keep on scrolling even if the window cannot scroll further
-    --             easing = 'linear',           -- Default easing function
-    --             pre_hook = nil,              -- Function to run before the scrolling animation starts
-    --             post_hook = nil,             -- Function to run after the scrolling animation ends
-    --             performance_mode = false,    -- Disable "Performance Mode" on all buffers.
-    --             duration_multiplier = 0.5,   -- plus rapide
-    --             ignored_events = {           -- Events ignored while scrolling
-    --                 'WinScrolled', 'CursorMoved'
-    --             },
-    --         })
-    --     end
-    -- },
 
-    -- {
-    --     'mg979/vim-visual-multi',
-    --     config = function()
-    --         vim.g.VM_show_warnings = 0
-    --         vim.g.VM_silent_exit = 1
-    --     end
-    -- },
-    -- lazy.nvim:
-    -- {
-    --     "smoka7/multicursors.nvim",
-    --     event = "VeryLazy",
-    --     dependencies = {
-    --         'nvimtools/hydra.nvim',
-    --     },
-    --     opts = {},
-    --     cmd = { 'MCstart', 'MCvisual', 'MCclear', 'MCpattern', 'MCvisualPattern', 'MCunderCursor' },
-    --     keys = {
-    --         {
-    --             mode = { 'v', 'n' },
-    --             '<Leader>m',
-    --             '<cmd>MCstart<cr>',
-    --             desc = 'Create a selection for selected text or word under the cursor',
-    --         },
-    --     },
-    -- },
     {
         "jake-stewart/multicursor.nvim",
         branch = "1.0",
@@ -1517,26 +925,6 @@ require("lazy").setup({
     },
 
 
-    -- {
-    --     'arminveres/md-pdf.nvim',
-    --     branch = 'main', -- you can assume that main is somewhat stable until releases will be made
-    --     lazy = true,
-    --     keys = {
-    --         {
-    --             "ùll",
-    --             function() require("md-pdf").convert_md_to_pdf() end,
-    --             desc = "Markdown preview",
-    --         },
-    --     },
-    --     ---@type md-pdf.config
-    --     opts = {
-    --         -- Generate a table of contents, on by default
-    --         toc = false,
-    --         preview_cmd = function() return 'zathura' end,
-    --         margins = "1.3cm",
-    --     },
-    -- },
-
     {
         'arminveres/md-pdf.nvim',
         branch = 'main',
@@ -1606,17 +994,6 @@ require("lazy").setup({
         }
     },
 
-    -- {
-    --     "lervag/vimtex",
-    --     lazy = false, -- we don't want to lazy load VimTeX
-    --     -- tag = "v2.15", -- uncomment to pin to a specific release
-    --     init = function()
-    --         -- VimTeX configuration goes here, e.g.
-    --         vim.g.vimtex_view_method = "zathura"
-    --         vim.g.maplocalleader = "ù"
-    --         vim.g.vimtex_quickfix_mode = 0 -- removes the warning window every time I compile.
-    --     end
-    -- },
 
     {
         -- ùll
@@ -1877,11 +1254,6 @@ require("lazy").setup({
                     -- map('n', '<leader>hR', gs.reset_buffer)
                     map('n', '<leader>hu', gs.undo_stage_hunk)
                     map({'n', 'v'}, '<leader>hp', gs.preview_hunk)
-                    -- map('n', '<leader>hb', function() gs.blame_line { full = true } end)
-                    -- map('n', '<leader>hB', gs.blame)
-                    -- map('n', '<leader>tB', gs.toggle_current_line_blame)
-                    -- map('n', '<leader>hd', gs.diffthis)
-                    -- map('n', '<leader>hD', function() gs.diffthis('~') end)
                 end
             }
             -- One setup only: a second one in lua/plugins/keymaps.lua started again
@@ -1889,60 +1261,6 @@ require("lazy").setup({
         end,
 
     },
-    -- {
-    --     "esmuellert/codediff.nvim",
-    --     dependencies = { "MunifTanjim/nui.nvim" },
-    --     cmd = "CodeDiff",
-    --     opts = {
-    --
-    --         -- Explorer panel configuration
-    --         explorer = {
-    --             position = "bottom",  -- "left" or "bottom"
-    --             width = 30,         -- Width when position is "left" (columns)
-    --             height = 7,        -- Height when position is "bottom" (lines)
-    --             indent_markers = true,  -- Show indent markers in tree view (│, ├, └)
-    --             initial_focus = "modified",  -- Initial focus: "explorer", "original", or "modified"
-    --             icons = {
-    --                 folder_closed = "",  -- Nerd Font folder icon (customize as needed)
-    --                 folder_open = "",    -- Nerd Font folder-open icon
-    --             },
-    --             view_mode = "tree",    -- "list" or "tree"
-    --             file_filter = {
-    --                 ignore = {},  -- Glob patterns to hide (e.g., {"*.lock", "dist/*"})
-    --             },
-    --         },
-    --
-    --         -- History panel configuration (for :CodeDiff history)
-    --         history = {
-    --             position = "bottom",  -- "left" or "bottom" (default: bottom)
-    --             width = 40,           -- Width when position is "left" (columns)
-    --             height = 7,          -- Height when position is "bottom" (lines)
-    --             initial_focus = "modified",  -- Initial focus: "history", "original", or "modified"
-    --             view_mode = "list",   -- "list" or "tree" for files under commits
-    --         },
-    --
-    --         -- Keymaps in diff view
-    --         keymaps = {
-    --             view = {
-    --                 quit = "q",                    -- Close diff tab
-    --                 toggle_explorer = "<leader>b",  -- Toggle explorer visibility (explorer mode only)
-    --
-    --                 next_hunk = "<Right>",   -- Jump to next change
-    --                 prev_hunk = "<Left>",   -- Jump to previous change
-    --                 -- next_hunk = "<Down>",   -- Jump to next change
-    --                 -- prev_hunk = "<Up>",   -- Jump to previous change
-    --
-    --                 -- next_file = "]f",   -- Next file in explorer/history mode
-    --                 -- prev_file = "[f",   -- Previous file in explorer/history mode
-    --                 next_file = "<Tab>",
-    --                 prev_file = "<S-Tab>",
-    --                 diff_get = "do",    -- Get change from other buffer (like vimdiff)
-    --                 diff_put = "dp",    -- Put change to other buffer (like vimdiff)
-    --                 open_in_prev_tab = "gf", -- Open current buffer in previous tab (or create one before)
-    --             },
-    --         }
-    --     }
-    -- },
 
     {
         -- IMPORTANT: this is MY LOCAL PLUGIN: codediff_milestone_noah
@@ -2001,107 +1319,6 @@ require("lazy").setup({
         }
     },
 
-    -- {
-    --     "sindrets/diffview.nvim",
-    --     dependencies = "nvim-lua/plenary.nvim",
-    --     cmd = { "DiffviewOpen", "DiffviewFileHistory" },
-    --     config = function()
-    --         local actions = require("diffview.actions")
-    --         require("diffview").setup({
-    --             diff_binaries = false,
-    --             enhanced_diff_hl = false,
-    --             git_cmd = { "git" },
-    --             use_icons = true,
-    --             show_help_hints = false,
-    --             watch_index = true,
-    --             icons = {
-    --                 folder_closed = "",
-    --                 folder_open = "",
-    --             },
-    --             signs = {
-    --                 fold_closed = "",
-    --                 fold_open = "",
-    --                 done = "✓",
-    --             },
-    --             view = {
-    --                 default = {
-    --                     layout = "diff2_horizontal",
-    --                     disable_diagnostics = false,
-    --                     winbar_info = false,
-    --                 },
-    --                 merge_tool = {
-    --                     layout = "diff3_horizontal",
-    --                     disable_diagnostics = true,
-    --                     winbar_info = true,
-    --                 },
-    --                 file_history = {
-    --                     layout = "diff2_horizontal",
-    --                     disable_diagnostics = false,
-    --                     winbar_info = false,
-    --                 },
-    --             },
-    --             file_panel = {
-    --                 listing_style = "tree",
-    --                 tree_options = {
-    --                     flatten_dirs = true,
-    --                     folder_statuses = "only_folded",
-    --                 },
-    --                 win_config = {
-    --                     position = "bottom",  -- bottom
-    --                     height = 7,
-    --                     win_opts = {},
-    --                 },
-    --             },
-    --             file_history_panel = {
-    --                 log_options = {
-    --                     git = {
-    --                         single_file = { diff_merges = "combined" },
-    --                         multi_file = { diff_merges = "first-parent" },
-    --                     },
-    --                 },
-    --                 win_config = {
-    --                     position = "bottom",
-    --                     height = 7,
-    --                     win_opts = {},
-    --                 },
-    --             },
-    --             hooks = {
-    --                 diff_buf_win_enter = function(bufnr, winid, ctx)
-    --                     -- Focus the right side (modified)
-    --                     if ctx.layout_name:match("^diff2") and ctx.symbol == "b" then
-    --                         vim.schedule(function()
-    --                             vim.api.nvim_set_current_win(winid)
-    --                         end)
-    --                     end
-    --                 end,
-    --             },
-    --             keymaps = {
-    --                 disable_defaults = false,
-    --                 view = {
-    --                     { "n", "q",         actions.close,             { desc = "Close diff tab" } },
-    --                     { "n", "<leader>b", actions.toggle_files,      { desc = "Toggle file panel" } },
-    --                     { "n", "<Right>", "]c", { desc = "Next hunk" } },
-    --                     { "n", "<Left>",  "[c", { desc = "Previous hunk" } },
-    --                     { "n", "<Tab>",     actions.select_next_entry, { desc = "Next file" } },
-    --                     { "n", "<S-Tab>",   actions.select_prev_entry, { desc = "Previous file" } },
-    --                     { "n", "do",        actions.diffget,           { desc = "Get change from other buffer" } },
-    --                     { "n", "dp",        actions.diffput,           { desc = "Put change to other buffer" } },
-    --                     { "n", "gf",        actions.goto_file_edit,    { desc = "Open in previous tab" } },
-    --                 },
-    --                 file_history_panel = {
-    --                     { "n", "q",         actions.close,             { desc = "Close diff tab" } },
-    --                     { "n", "<leader>b", actions.toggle_files,      { desc = "Toggle file panel" } },
-    --                     { "n", "<Right>", "]c", { desc = "Next hunk" } },
-    --                     { "n", "<Left>",  "[c", { desc = "Previous hunk" } },
-    --                     { "n", "<Tab>",     actions.select_next_entry, { desc = "Next file" } },
-    --                     { "n", "<S-Tab>",   actions.select_prev_entry, { desc = "Previous file" } },
-    --                     { "n", "gf",        actions.goto_file_edit,    { desc = "Open in previous tab" } },
-    --                 },
-    --             },
-    --         })
-    --         vim.api.nvim_set_hl(0, "DiffDelete", { fg = "#444444" })
-    --     end,
-    -- },
 
     {'akinsho/git-conflict.nvim', version = "*", config = true, event = "BufReadPre"},
 
@@ -2209,50 +1426,6 @@ require("lazy").setup({
     },
 
 
-    -- {"ggandor/leap.nvim"}, -- once I am a vim-experienced guy
-
-    -- {
-    --   "leath-dub/snipe.nvim",
-    --   keys = {
-    --     {
-    --       "<leader><Tab>",
-    --       function()
-    --         require("snipe").open_buffer_menu()
-    --       end,
-    --       desc = "Open Snipe buffer menu",
-    --     },
-    --   },
-    --   config = function()
-    --     local snipe = require("snipe")
-    --
-    --     -- Overrides the buffer formatting method
-    --     local function custom_format(buffer)
-    --       local max_path_width = 2
-    --       local path = buffer.path or ""
-    --       -- Truncates paths that are too long
-    --       if #path > max_path_width then
-    --         path = "…" .. path:sub(-max_path_width)
-    --       end
-    --       return string.format("[%d] %s", buffer.bufnr, path)
-    --     end
-    --
-    --     -- Snipe configuration with the custom formatting function
-    --     snipe.setup({
-    --       hints = {
-    --         dictionary = "123456789",
-    --       },
-    --       navigate = {
-    --         cancel_snipe = "<esc>",
-    --         close_buffer = "d",
-    --         under_cursor = "<Tab>",
-    --       },
-    --       sort = "default",
-    --       buffer_formatter = custom_format, -- Uses our custom format
-    --     })
-    --   end,
-    -- },
-
-
     { "moll/vim-bbye", cmd = { "Bdelete", "Bwipeout" } },
 
     { "mbbill/undotree", cmd = "UndotreeToggle" },
@@ -2313,7 +1486,6 @@ require("lazy").setup({
         end,
     },
 
-    -- { 'akinsho/toggleterm.nvim', version = "*", config = true },
 
     {
         'jghauser/follow-md-links.nvim',
@@ -2701,7 +1873,6 @@ require("lazy").setup({
             },
 
 
-
             input = { enabled = true },
             win = {
                 enabled = true,
@@ -2764,11 +1935,6 @@ require("lazy").setup({
                   ]],
 
                 },
-                -- formats = {
-                --     key = function(item)
-                --         return { { "[", hl = "special" }, { item.key, hl = "key" }, { "]", hl = "special" } }
-                --     end,
-                -- },
 
                 sections = {
                     { section = "header", gap = 2 },
@@ -2857,8 +2023,7 @@ require("lazy").setup({
 
                     { section = "startup" },
                     -- ------------------------------------------------------------------
-                    -- STILL ART (PNG), kept, replaced by the animated GIF below.
-                    -- To go back to it: uncomment this block and comment out the next one.
+                    -- STILL ART (PNG), the one shown.
                     --
                     -- Static coloured text, no more "terminal" section.
                     --
@@ -2887,7 +2052,8 @@ require("lazy").setup({
                     },
                     -- ------------------------------------------------------------------
 
-                    -- ANIMATED ART (GIF), same constraints as the PNG above: the
+                    -- ANIMATED ART (GIF), off: uncomment the block below and comment out
+                    -- the one above to have it instead. Same constraints as the PNG above: the
                     -- first frame is static text in the dashboard buffer
                     -- (it sets the layout, never rerun nor reflowed),
                     -- the next ones are painted over it as extmarks. Still no
@@ -2933,7 +2099,6 @@ require("lazy").setup({
         },
 
 
-
         keys = {
 
             -- Picker (other)
@@ -2964,26 +2129,6 @@ require("lazy").setup({
 
             -- { "<leader>sw", function() Snacks.picker.grep_word() end, desc = "Visual selection or word", mode = { "n", "x" } },
 
-            -- Terminal
-            -- { "<c-ù>",      function() Snacks.terminal() end, desc = "Toggle Terminal" },
-            -- {
-            --     "<leader>N",
-            --     desc = "Neovim News",
-            --     function()
-            --         Snacks.win({
-            --             file = vim.api.nvim_get_runtime_file("doc/news.txt", false)[1],
-            --             width = 0.6,
-            --             height = 0.6,
-            --             wo = {
-            --                 spell = false,
-            --                 wrap = false,
-            --                 -- signcolumn = "yes",
-            --                 statuscolumn = " ",
-            --                 conceallevel = 3,
-            --             },
-            --         })
-            --     end,
-            -- }
         },
         init = function()
             Snacks = require("snacks")
@@ -2997,38 +2142,6 @@ require("lazy").setup({
                         Snacks.dashboard.update()
                     end
 
-                    -- -- Image preview through chafa, instead of snacks' graphics protocol.
-                    -- -- The module is overridden from the config rather than patched in the plugin:
-                    -- -- a snacks update can no longer wipe it out.
-                    -- -- NOTE: { pty = true } is passed WITHOUT ft. The upstream logic is
-                    -- --       `pty = opts.pty ~= false and not opts.ft`: adding ft
-                    -- --       would disable the terminal and chafa would show as raw escapes.
-                    -- local preview = require("snacks.picker.preview")
-                    -- preview.image = function(ctx)
-                    --     local path = Snacks.picker.util.path(ctx.item)
-                    --     if not path then
-                    --         ctx.preview:notify("no image path", "error")
-                    --         return
-                    --     end
-                    --
-                    --     local ext = path:match("^.+%.([^.]+)$")
-                    --     local allowed = { png = true, jpg = true, jpeg = true, gif = true,
-                    --                       bmp = true, webp = true, svg = true }
-                    --     if not (ext and allowed[ext:lower()]) then
-                    --         ctx.preview:notify("Unsupported image format", "warn")
-                    --         return
-                    --     end
-                    --
-                    --     ctx.preview:set_title(ctx.item.title or vim.fn.fnamemodify(path, ":t"))
-                    --     local dim = ctx.preview.win:dim()
-                    --     preview.cmd({
-                    --         "chafa",
-                    --         "--animate=off",
-                    --         "--clear",
-                    --         "--size", dim.width .. "x" .. dim.height,
-                    --         path,
-                    --     }, ctx, { pty = true })
-                    -- end
                     -- Setup some globals for debugging (lazy-loaded)
                     _G.dd = function(...)
                         Snacks.debug.inspect(...)
@@ -3077,172 +2190,6 @@ require("lazy").setup({
 
 
     { "tpope/vim-fugitive", cmd = { "G", "Git" } },
-
-    -- {
-    --     'kristijanhusak/vim-dadbod-ui',
-    --     dependencies = {
-    --         { 'tpope/vim-dadbod', lazy = false },
-    --         -- { 'kristijanhusak/vim-dadbod-completion', ft = { 'sql', 'mysql', 'plsql' }, lazy = true },
-    --     },
-    --     cmd = {
-    --         'DBUI',
-    --         'DBUIToggle',
-    --         'DBUIAddConnection',
-    --         'DBUIFindBuffer',
-    --     },
-    --     init = function()
-    --         -- Your DBUI configuration
-    --         vim.g.db_ui_use_nerd_fonts = 1
-    --
-    --         vim.g.db = 'postgresql://noah@localhost/db_test'
-    --
-    --             -- Custom mapping to run in the current buffer
-    --         vim.api.nvim_create_autocmd('FileType', {
-    --             pattern = { 'sql', 'mysql', 'plsql' },
-    --             callback = function()
-    --                 vim.keymap.set('n', '<Leader>S', '<Plug>(DBUI_ExecuteQuery)', { buffer = true })
-    --                 vim.keymap.set('v', '<Leader>S', '<Plug>(DBUI_ExecuteQuery)', { buffer = true })
-    --             end,
-    --         })
-    --
-    --         -- vim.g.dbs = {
-    --         --     dev = 'postgresql://username:password@localhost:5432/dbname',
-    --         --     -- Add more connections if needed
-    --         -- }
-    --
-    --         -- -- Load the connections from a separate file
-    --         -- local db_config = vim.fn.stdpath('config') .. '/db_connections.lua'
-    --         -- if vim.fn.filereadable(db_config) == 1 then
-    --         --     dofile(db_config)
-    --         -- end
-    --         -- vim.g.db_ui_save_location = vim.fn.stdpath('config') .. '/db_ui'
-    --
-    --         --[[
-    --         Create ~/.config/nvim/db_connections.lua:
-    --         -- This file must NOT be versioned (add it to .gitignore)
-    --         vim.g.db = 'postgresql://noah@localhost/db_test'
-    --
-    --         vim.g.dbs = {
-    --             dev = 'postgresql://noah:password@localhost/db_test',
-    --             prod = 'postgresql://noah:password@prod.example.com/production',
-    --         }
-    --
-    --         ]]
-    --
-    --     end,
-    -- },
-    -- {
-    --     'kristijanhusak/vim-dadbod-ui',
-    --     dependencies = {
-    --         { 'tpope/vim-dadbod', lazy = false },
-    --     },
-    --     cmd = {
-    --         'DBUI',
-    --         'DBUIToggle',
-    --         'DBUIAddConnection',
-    --         'DBUIFindBuffer',
-    --     },
-    --     init = function()
-    --         vim.g.db_ui_use_nerd_fonts = 1
-    --         -- vim.g.db = 'postgresql://noah@localhost/db_test'
-    --         vim.g.db_ui_win_position = 'left'
-    --         vim.g.db_ui_winwidth = 30
-    --         vim.g.dbs = {
-    --             { name = 'projet_local', url = 'postgresql://noah@localhost/db_test' },
-    --             { name = 'tp_select_local', url = 'postgresql://noah@localhost/db_tp_select' },
-    --         }
-    --         -- vim.g.db_ui_show_notifications = 0
-    --     end,
-    --     config = function()
-    --         local function close_dbout_window()
-    --             local wins = vim.api.nvim_list_wins()
-    --             for _, win in ipairs(wins) do
-    --                 local buf = vim.api.nvim_win_get_buf(win)
-    --                 local filetype = vim.bo[buf].filetype
-    --                 if filetype == 'dbout' then
-    --                     vim.api.nvim_win_close(win, false)
-    --                     return true
-    --                 end
-    --             end
-    --             return false
-    --         end
-    --
-    --
-    --         local function save_dbout_to_buffer()
-    --             -- Look for the dbout window
-    --             local dbout_win = nil
-    --             local wins = vim.api.nvim_list_wins()
-    --
-    --             for _, win in ipairs(wins) do
-    --                 local buf = vim.api.nvim_win_get_buf(win)
-    --                 local filetype = vim.bo[buf].filetype
-    --                 if filetype == 'dbout' then
-    --                     dbout_win = win
-    --                     break
-    --                 end
-    --             end
-    --
-    --             if not dbout_win then
-    --                 vim.notify('No dbout window found', vim.log.levels.INFO)
-    --                 return
-    --             end
-    --
-    --             -- Save the current window
-    --             local original_win = vim.api.nvim_get_current_win()
-    --
-    --             -- Go to the dbout window
-    --             vim.api.nvim_set_current_win(dbout_win)
-    --
-    --             -- Create the temporary file
-    --             local filename = "/tmp/dbout_" .. os.date('%H%M%S') .. ".txt"
-    --             vim.cmd("w " .. filename)
-    --
-    --             -- Close the dbout window
-    --             vim.api.nvim_win_close(dbout_win, false)
-    --
-    --             -- Go back to the original window and open the file
-    --             vim.api.nvim_set_current_win(original_win)
-    --             vim.cmd("edit " .. filename)
-    --             vim.bo.buflisted = true
-    --
-    --             -- vim.notify('DBout saved to: ' .. filename, vim.log.levels.INFO)
-    --             vim.cmd("only")
-    --         end
-    --
-    --         -- Replace the original <leader>S mapping
-    --         vim.keymap.set('n', '<leader>L', function()
-    --             -- Run the SQL query (dbui's original command)
-    --             vim.cmd('DB')
-    --
-    --             -- Wait a little for the result to show, then save
-    --             vim.defer_fn(function()
-    --                 save_dbout_to_buffer()
-    --             end, 2000)
-    --         end, { desc = 'Execute query and save to buffer' })
-    --
-    --
-    --
-    --         vim.keymap.set('n', '<leader>R', function()
-    --             if not close_dbout_window() then
-    --                 vim.notify('No dbout window found', vim.log.levels.INFO)
-    --             end
-    --         end, { desc = 'Close dbout result window' })
-    --
-    --         vim.keymap.set('n', '<leader>dc', function()
-    --             if not close_dbout_window() then
-    --                 vim.notify('No dbout window found', vim.log.levels.INFO)
-    --             end
-    --         end, { desc = 'Close dbout result window' })
-    --
-    --         vim.keymap.set('n', '<leader>b', save_dbout_to_buffer, { desc = 'Save dbout to buffer' })
-    --
-    --     end,
-    --     keys = {
-    --         { '<leader>db', '<cmd>DBUIToggle<cr>', desc = 'Toggle DBUI' },
-    --         { '<leader>df', '<cmd>DBUIFindBuffer<cr>', desc = 'DBUI Find Buffer' },
-    --     },
-    -- },
-
 
 
     -- Lua
@@ -3499,12 +2446,6 @@ require("lazy").setup({
                             score_offset = 20,
                         },
 
-                        -- dadbod = {
-                        --     name = "Dadbod",
-                        --     module = "vim_dadbod_completion.blink",
-                        --     score_offset = 50, -- the higher the number, the higher the priority
-                        --     max_items = 10,
-                        -- },
 
                         snippets = {
                             name = "snippets",
@@ -3685,16 +2626,6 @@ require("lazy").setup({
                         draw = {
                             treesitter = { "lsp" },
                             columns = { { "kind_icon" }, { "label", gap = 1 } },
-                            -- components = {
-                            --     label = {
-                            --         text = function(ctx)
-                            --             return require("colorful-menu").blink_components_text(ctx)
-                            --         end,
-                            --         highlight = function(ctx)
-                            --             return require("colorful-menu").blink_components_highlight(ctx)
-                            --         end,
-                            --     },
-                            -- },
 
                             components = {
                                 label = {
@@ -3719,7 +2650,6 @@ require("lazy").setup({
                                     end,
                                 },
                             },
-
 
 
                         },
@@ -4084,4 +3014,3 @@ require("lazy").setup({
         },
     },
 })
-
