@@ -111,4 +111,4 @@ if [ -f ~/.config/tmux/tmux.conf ] && [ ! -L ~/.config/tmux/tmux.conf ]; then
     mv ~/.config/tmux/tmux.conf ~/.config/tmux/tmux.conf.omarchy
 fi
 echo "Done. omarchy-install-preinstalls brings back DHH's apps and the web apps,"
-echo "omarchy-pkg-add the other packages (see the README)."
+echo "omarchy-pkg-add the other packages (see docs/install-omarchy.md)."

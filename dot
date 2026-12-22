@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dot - dotfiles management (Arch, Arch Linux ARM with Omarchy, Ubuntu, macOS)
-# See README.md for the full procedure.
+# See README.md and docs/ for the full procedure.
 set -uo pipefail
 # comm and sort must agree on the order, whatever the locale. LC_ALL would
 # override LC_COLLATE, so it is demoted to LANG first.
@@ -1385,7 +1385,7 @@ cmd_bootstrap() {
         return 1
     fi
     ok "bootstrap finished"
-    info "  ${D}Remaining manual steps: see the \"After the bootstrap\" section of the README.${N}"
+    info "  ${D}Remaining manual steps: see the guide of this system in docs/.${N}"
 }
 
 # === help ====================================================================
@@ -1502,7 +1502,7 @@ EOF
 # === dispatch ================================================================
 cmd="${1:-help}"; shift 2>/dev/null || true
 # On macOS dot links configs and nothing else: Homebrew, launchd and /etc are
-# set up by hand, as the README says.
+# set up by hand, as docs/install-macos.md says.
 MACOS_COMMANDS=" link unlink list status st help -h --help "
 if [ "$(distro)" = macos ]; then
     case "$MACOS_COMMANDS" in *" $cmd "*) ;; *) die "dot $cmd is Linux only, macOS gets:$MACOS_COMMANDS" ;; esac

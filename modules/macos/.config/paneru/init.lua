@@ -15,7 +15,7 @@ paneru.setup({
     },
     padding = { top = 0, bottom = 0, left = 0, right = 0 },
     -- Four fingers: sideways scrolls the strip, up and down switches workspace.
-    -- Turn macOS's own four finger gestures off (README).
+    -- Turn macOS's own four finger gestures off (docs/install-macos.md).
     swipe = { gesture = { fingers_count = 4 } },
     restore = { enabled = true },
     windows = {

@@ -5,7 +5,8 @@ the official archive. `dot install` does not handle them.
 
 ## 0. Remove snap first
 
-The four scripts and their order are in the [README](../../README.md#install-on-ubuntu).
+The four scripts and their order are in
+[docs/install-ubuntu.md](../../docs/install-ubuntu.md).
 The Firefox one follows Mozilla's official instructions, including the fingerprint
 check and the deb822 `.sources` format that 26.04 expects.
 
