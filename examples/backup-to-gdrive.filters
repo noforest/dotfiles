@@ -16,5 +16,7 @@
 # Git repositories already hosted elsewhere.
 # - programming/<github-account>/**
 
-# Large datasets or workspaces that can be regenerated.
+# Large datasets, workspaces or course videos that can be fetched again. The
+# script already leaves out environments, caches, build output, arrays, model
+# weights and .env files.
 # - path/to/project/data/**

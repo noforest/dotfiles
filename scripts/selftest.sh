@@ -19,6 +19,7 @@
 # an error, or a bootstrap would call itself finished.
 # Then what must not be lost: newer files, uncommitted edits, aur.txt, and
 # secrets must stay out of the index.
+# Then the Google Drive backup between two local folders, when rclone is there.
 # Then bash -n on every shell script, and the checks that need a tool only when
 # the tool is there: the Omarchy bindings checker (Omarchy's source, from
 # $OMARCHY_PATH or /usr/share/omarchy) and the nvim hover self-test.
@@ -196,6 +197,28 @@ dot_lost sync && fail "sync returned 0 with a secret staged" || pass "sync repor
 h="$tmp/home-through"; mkdir -p "$h"; ln -s "$lost/modules/shell/.config" "$h/.config"
 if dot_lost link minimal || [ -e "$lost/modules/shell/.config/nvim" ]; then fail "dot link wrote into the repository"
 else pass "dot link refuses a ~/.config linked into the repository"; fi
+
+printf '%s\n' "== Google Drive backup"
+# Between two local folders: a path is a valid rclone remote.
+if command -v rclone >/dev/null; then
+    b="$tmp/backup"; mkdir -p "$b/conf" "$b/src/.venv" "$b/drive"; : > "$b/conf/filters"
+    printf 'SRC1="%s/src"\nBASE_REMOTE="%s/drive"\n' "$b" "$b" > "$b/conf/config"
+    backup() { BACKUP_GDRIVE_CONF_DIR="$b/conf" RCLONE_CONFIG=/dev/null DBUS_SESSION_BUS_ADDRESS=/dev/null \
+        MAX_DELETE=2 bash system/backup/root/usr/local/bin/backup-to-gdrive.sh >/dev/null 2>&1; }
+    dest="$b/drive/$(hostname)"
+    touch "$b/src/.env" "$b/src/.venv/lib" "$b/src/model.pt"
+    for f in 1 2 3 4 5 6; do echo "$f" > "$b/src/$f.md"; done
+    backup && [ "$(cd "$dest/Documents" && find . -type f | wc -l)" = 6 ] && pass "sends the files, not .env, .venv nor weights" \
+        || fail "backup: wrong files sent"
+    mv "$b/src/1.md" "$b/1.md"
+    backup && [ -n "$(find "${dest}_old" -name 1.md)" ] && pass "keeps what it deletes" || fail "backup: a deleted file is lost"
+    mkdir "$b/away"; mv "$b"/src/[2-6].md "$b/away"
+    backup && fail "backup: no limit on deletions" || pass "stops at MAX_DELETE"
+    mv "$b/src" "$b/gone"; mkdir "$b/src"
+    left=$(find "$dest" -type f | wc -l)
+    if backup || [ "$(find "$dest" -type f | wc -l)" != "$left" ]; then fail "backup: an empty source is sent"
+    else pass "refuses an empty source"; fi
+else note "rclone missing, the backup is not checked"; fi
 
 printf '%s\n' "== shell scripts"
 n=0
