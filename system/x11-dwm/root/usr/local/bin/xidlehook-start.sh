@@ -25,16 +25,3 @@ if acpi -a | grep -q "off-line"; then
 else
     xidlehook --not-when-audio --timer 1800 'xset dpms force off' 'xset -dpms'&
 fi
-
-# # NOTE: temporaire
-#
-# pkill -f 'xidlehook.*timer (30|60|1200|1800)' 2>/dev/null
-# sleep 0.3
-#
-# if acpi -a | grep -q "off-line"; then
-#     xidlehook --detect-sleep --not-when-audio --timer 30 'xset dpms force off' 'xset -dpms' --timer 40 'systemctl suspend' '' &
-# else
-#     xidlehook --not-when-audio --timer 30 'xset dpms force off' 'xset -dpms'&
-# fi
-
-

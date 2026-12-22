@@ -6,14 +6,6 @@ static const unsigned int gappx     = 4;        /* gaps between windows */
 static const unsigned int snap      = 10;       /* snap pixel */
 static const int showbar            = 1;        /* 0 means no bar */
 static const int topbar             = 1;        /* 0 means bottom bar */
-// static const char *fonts[]          = { "monospace:size=10" };
-// static const char dmenufont[]       = "monospace:size=10";
-// static const char *fonts[]          = { "LiterationMonoNerdFont-Regular:size=9" };
-// static const char dmenufont[]       = {"LiterationMonoNerdFont-Regular:size=9"};
-
-// static const char *fonts[]          = { "LiterationMono Nerd Font:size=9" };
-// static const char dmenufont[]       = {"LiterationMono Nerd Font:size=9"};
-
 /* Text comes from plain Liberation Mono, icons fall through to the Nerd Font.
  * Both share the same metrics, so only the icons move with fallbackyoffset. */
 static const char *fonts[] = {
@@ -31,40 +23,11 @@ const long textyoffsetexempt = 0x2502;
 
 static const char dmenufont[] = "LiterationMono Nerd Font Propo:size=9:antialias=true:autohint=true";
 
-
-// static const char *fonts[] = {
-//     "Hack Nerd Font:size=10:antialias=true:autohint=true",
-//     "Noto Color Emoji:size=10:antialias=true:autohint=true"
-// };
-//
-// static const char dmenufont[] = "Hack Nerd Font:size=10:antialias=true:autohint=true";
-
-
-// static const char *fonts[] = {
-//     "JetBrainsMono Nerd Font:size=10:antialias=true:autohint=true",
-//     "Noto Color Emoji:size=10:antialias=true:autohint=true"
-// };
-//
-// static const char dmenufont[] = "JetBrainsMono Nerd Font:size=10:antialias=true:autohint=true";
-
-
-// static const char *fonts[] = {
-//     "RobotoMono Nerd Font:size=10:antialias=true:autohint=true",
-//     "Noto Color Emoji:size=10:antialias=true:autohint=true"
-// };
-//
-// static const char dmenufont[] = "RobotoMono Nerd Font:size=10:antialias=true:autohint=true";
-
-
-
 static const char col_gray1[]       = "#222222";
 static const char col_gray2[]       = "#444444";
 static const char col_gray3[]       = "#bbbbbb";
 static const char col_gray4[]       = "#eeeeee";
 static const char col_cyan[]        = "#005577";
-// static const char col_cyan[]        = "#7222ab";
-// static const unsigned int baralpha = 0xd0;
-// static const unsigned int borderalpha = 0xff;
 static const char *colors[][3]      = {
 	/*               fg         bg         border   */
 	[SchemeNorm] = { col_gray3, col_gray1, col_gray2 },
@@ -75,11 +38,6 @@ static const char *colors[][3]      = {
 	[SchemeInfoSel]  = { col_gray4, col_gray1,  "#000000"  }, // infobar middle  selected {text,background,not used but cannot be empty}
 	[SchemeInfoNorm]  = { col_gray3, col_gray1,  "#000000"  }, // infobar middle  unselected {text,background,not used but cannot be empty}
 };
-// static const unsigned int alphas[][3]      = {
-//     /*               fg      bg        border*/
-//     [SchemeNorm] = { OPAQUE, baralpha, borderalpha },
-// 	[SchemeSel]  = { OPAQUE, baralpha, borderalpha },
-// };
 
 /* tagging */
 static const char *tags[] = { "1", "2", "3", "4", "5", "6", "7", "8", "9" };
@@ -90,15 +48,6 @@ static const Rule rules[] = {
 	 *	WM_NAME(STRING) = title
 	 */
 	/* class      		    instance    title       tags mask     	isfloating   	monitor    float x,y,w,h         floatborderpx*/
-	// { "Gimp",     		    NULL,       NULL,       0,            	1,             	-1,        50,50,500,500,        5 },
-	// { "Firefox",  		    NULL,       NULL,       1 << 8,       	0,             	-1,        50,50,500,500,        5 },
-	// { "pavucontrol",  	    NULL,       NULL,       0,       	    1,             	-1,        1262,26,650,308,      0 },
-	// { "st",  		        NULL,       "nmtui",    0,       	    1,             	-1,        1400,26,600,700,      0 },
-	// { "Blueman-manager",  	NULL,       NULL,       0,       	    1,             	-1,        1400,26,600,700,      0 },
-	// { "Xfce4-notifyd",  	NULL,       NULL,       0,       	    1,             	-1,        -1,26,-1,-1,      	 0 },
- //    { "Clipster",  	        NULL,       NULL,       0,       	    1,             	-1,        1450,26,-1,-1,      	 0 },
- //  // { "alacritty",         NULL,       NULL,       1 << 1,         0,              -1,        50,50,500,500,       0},
-
     { "Gimp",     		    NULL,       NULL,       0,            	0,             	-1,        50,50,500,500,        5 },
     // WM_CLASS is "firefox" in lowercase, and the match is case-sensitive
     { "firefox",  		    NULL,       NULL,       1 << 0,       	0,             	-1,        50,50,500,500,        5 },   // workspace 1
@@ -119,8 +68,6 @@ static const Rule rules[] = {
     // matched on the instance, the class casing of these two isn't reliable
     { NULL,                 "protonvpn-app", NULL, 1 << 7,      0,              -1,         -1,-1,-1,-1,         0 },   // workspace 8
     { NULL,                 "teams-for-linux", NULL, 1 << 8,    0,              -1,         -1,-1,-1,-1,         0 },   // workspace 9
-
-    // { "alacritty",         NULL,       NULL,       1 << 1,         0,              -1,        50,50,500,500,       0},
 };
 
 /* layout(s) */
@@ -129,8 +76,6 @@ static const int nmaster     = 1;    /* number of clients in master area */
 static const int resizehints = 0;    /* 1 means respect size hints in tiled resizals */
 static const int attachbelow = 1;    /* 1 means attach after the currently active window */
 static const int lockfullscreen = 1; /* 1 will force focus on the fullscreen window */
-
-// static const int ratiofullscreenborders = 0;
 
 static const Layout layouts[] = {
 	/* symbol     arrange function */
@@ -163,38 +108,14 @@ static const char *prtscrcmd[] = { "flameshot", "gui", NULL};
 #include "movestack.c"
 #include "patches/shiftview.c"
 
-
-// void spawn_chrome_monocle(const Arg *arg) {
-//   const char *chrome[] = { "google-chrome-stable", NULL };
-//
-//   // If no other window is there, switch to monocle mode
-//   if (!selmon->clients || !selmon->clients->next) {
-//     setlayout(&((Arg) { .v = &layouts[2] }));  // Monocle mode
-//   }
-//
-//   // Start Google Chrome
-//   spawn(&(const Arg) { .v = chrome });
-// }
-
-// static const char *termcmd2[] = { "alacritty", NULL };
-
 /* The tmux server runs in a scope of the user manager, not in the login
  * session: it still outlives dwm, but no longer keeps a dead session closing. */
 static const char *tmuxterm[] = { "alacritty", "-e", "systemd-run", "--user", "--scope", "--quiet", "tmux", "new-session", "-A", "-s", "main", NULL };
 
-// static const char *chrome_with_options[] = {
-//   "google-chrome-stable",
-//   // "--ozone-platform-hint=auto",
-//   "--enable-features=TouchpadOverscrollHistoryNavigation",
-//   NULL
-// };
-// static const char *nvimcmd[] = {"nvim", NULL};
 static const char *firefox_launch[] = {"firefox", NULL};
 static const char *monitor_hotplug[] = {"/usr/local/bin/monitor-hotplug", NULL};
 
 Autostarttag autostarttaglist[] = {
-  // {.cmd = nvimcmd, .tags = 1 << 7 },
-  // {.cmd = chrome_with_options, .tags = 1 << 0 },
   {.cmd = monitor_hotplug, .tags = 0 },  // tags = 0: runs in the background without a specific tag
   {.cmd = firefox_launch, .tags = 1 << 0 },
   {.cmd = tmuxterm, .tags = 1 << 1 },
@@ -203,7 +124,6 @@ Autostarttag autostarttaglist[] = {
 
 static const Key keys[] = {
     /* modifier                     key        function        argument */
-    // { MODKEY|ControlMask,           XK_f,      toggleratiofullscr,  {0} },
     {MODKEY, XK_p, spawn, {.v = dmenucmd}},
     {MODKEY | ShiftMask, XK_Return, spawn, {.v = termcmd}},
     {MODKEY, XK_b, togglebar, {0}},
@@ -221,7 +141,6 @@ static const Key keys[] = {
     {MODKEY | ShiftMask, XK_k, movestack, {.i = -1}},
     {MODKEY, XK_Return, zoom, {0}},
     {MODKEY, XK_Tab, view, {0}},
-    // { MODKEY|ShiftMask,            	XK_c,      killclient,     {0} },
     {MODKEY | ShiftMask, XK_c, smart_kill_with_ctrlq_firefox, {0}},
     {MODKEY, XK_t, setlayout, {.v = &layouts[0]}},
     {MODKEY, XK_f, setlayout, {.v = &layouts[1]}},
@@ -238,24 +157,9 @@ static const Key keys[] = {
         TAGKEYS(XK_apostrophe, 3) TAGKEYS(XK_parenleft, 4) TAGKEYS(XK_minus, 5)
             TAGKEYS(XK_egrave, 6) TAGKEYS(XK_underscore, 7)
                 TAGKEYS(XK_ccedilla, 8)
-    // { MODKEY|ShiftMask,             XK_q,      quit_properly,           {0}
-    // },
     {MODKEY, XK_z, shiftview, {.i = +1}},
     {MODKEY, XK_a, shiftview, {.i = -1}},
     {MODKEY | ShiftMask, XK_s, spawn, {.v = prtscrcmd}},
-    // { 0, XF86XK_AudioMute,                         spawn, SHCMD("wpctl
-    // set-mute @DEFAULT_AUDIO_SINK@ toggle; kill -44 $(pidof dwmblocks)") }, {
-    // 0, XF86XK_AudioRaiseVolume,                  spawn, SHCMD("wpctl
-    // set-volume @DEFAULT_AUDIO_SINK@ 0%- && wpctl set-volume
-    // @DEFAULT_AUDIO_SINK@ 5%+; kill -44 $(pidof dwmblocks)") }, { 0,
-    // XF86XK_AudioLowerVolume,                  spawn, SHCMD("wpctl set-volume
-    // @DEFAULT_AUDIO_SINK@ 0%+ && wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-;
-    // kill -44 $(pidof dwmblocks)") },
-    // { 0, XF86XK_MonBrightnessUp,                   spawn, {.v = (const
-    // char*[]){ "xbacklight", "-inc", "15", NULL } } }, { 0,
-    // XF86XK_MonBrightnessDown,                 spawn,                  {.v =
-    // (const char*[]){ "xbacklight", "-dec", "15", NULL } } },
-
     // volume
     {0, XF86XK_AudioMute, spawn,
      SHCMD("/usr/local/bin/dunst_vol.sh muted; kill -44 $(pidof dwmblocks)")},
