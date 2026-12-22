@@ -14,6 +14,7 @@
 # Then zsh and bash start with nothing but the base tools, twice since some of it
 # only runs once ~/.last_dir exists: no error, ls and cat work, and the modern
 # replacements take over as soon as they are installed.
+# Then the whole bootstrap of the nosudo profile there, with sudo watched.
 # Then the commands of dot with every external tool failing: each has to return
 # an error, or a bootstrap would call itself finished.
 # Then what must not be lost: newer files, uncommitted edits, aur.txt, and
@@ -80,8 +81,9 @@ for conf in profiles/*.conf; do cat "$tmp/out-$(basename "$conf" .conf)"; done
 
 printf '%s\n' "== shell on a bare machine"
 bare="$tmp/bare"; h="$tmp/home-shell"; mkdir -p "$bare" "$h"
-for c in awk basename bash cat cut date diff dirname env git grep head hostname id \
-         less ln locale ls mkdir mktemp mv readlink rm sed sort stat tail tr uname wc zsh; do
+for c in awk basename bash cat comm cut date diff dirname env find fold getent git grep head \
+         hostname id less ln locale ls mkdir mktemp mv readlink rm sed seq sort stat tail tr \
+         uname wc zsh; do
     p=$(type -P "$c") && ln -s "$p" "$bare/$c"
 done
 echo content > "$h/file"
@@ -109,6 +111,19 @@ if [ -x "$bare/zsh" ]; then
     [ "$out" = "$(printf "ls=l\ncat=bat\ndu='dust -r'")" ] && pass "zsh uses eza, bat and dust when installed" \
         || fail "zsh aliases with the tools installed: $out"
 fi
+
+printf '%s\n' "== without sudo"
+# The bare machine again, with a sudo that tells on whoever calls it.
+trap_="$tmp/trap"; h="$tmp/home-nosudo"; mkdir -p "$trap_" "$h"
+printf '#!/bin/sh\necho "$*" >> "%s/sudo-calls"\nexit 1\n' "$tmp" > "$trap_/sudo"
+printf '#!/bin/sh\nexit 0\n' > "$trap_/chsh"
+chmod +x "$trap_"/*
+nosudo() { env -i HOME="$h" USER="${USER:-me}" DOT_DISTRO=ubuntu PATH="$trap_:$bare" ./dot "$@" 2>&1 </dev/null; }
+if out=$(nosudo bootstrap nosudo && nosudo status nosudo); then pass "bootstrap and status"
+else fail "nosudo:
+$out"; fi
+[ -e "$tmp/sudo-calls" ] && fail "nosudo called sudo: $(cat "$tmp/sudo-calls")" || pass "sudo never called"
+[ -L "$h/.zshrc" ] || fail "nosudo did not link .zshrc"
 
 printf '%s\n' "== a failing step fails"
 # Stand-ins for everything that would touch the machine: they all fail, except

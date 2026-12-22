@@ -685,6 +685,10 @@ cmd_status() {
 sys_scopes() {
     local p="${1:-$DEFAULT_PROFILE}" d
     [ "$(distro)" = macos ] && return 0   # system/ is Linux only
+    # A profile whose steps: leave system-apply out (nosudo) deploys no scope,
+    # not even common: status must not call its files missing.
+    d=$(profile_setting "$p" steps)
+    case " ${d:-system-apply} " in *" system-apply "*) ;; *) return 0 ;; esac
     printf 'common\n'
     d=$(distro); [ -n "$d" ] && printf '%s\n' "$d"
     profile_setting "$p" system | tr ' ' '\n' | grep -v '^$'
@@ -1078,11 +1082,11 @@ cmd_nvim_setup() {
     # Debian ships venv apart from python3, and mason installs pyrefly in one
     python3 -c 'import venv, ensurepip' 2>/dev/null || missing="$missing python3-venv(pyrefly)"
     if [ -n "$missing" ]; then
-        err "missing:$missing"
+        warn "missing, what needs them will not work:$missing"
         info "  ${D}They are listed in packages/$(distro)/nvim.txt: dot install${N}"
-        return 1
-    fi
-    ok "tools present"
+        # Only git blocks everything: without root, the rest is still worth having.
+        command -v git >/dev/null || { err "git fetches the plugins, nothing to do without it"; return 1; }
+    else ok "tools present"; fi
 
     # Restoring to a lock that nvim rewrote on this machine pins nothing.
     local lock="modules/nvim/.config/nvim/lazy-lock.json"
