@@ -1,5 +1,0 @@
-:DB postgresql://noah@localhost/db_test
-
-
-it is the equivalent of my:
-psql -U noah -d db_test 
