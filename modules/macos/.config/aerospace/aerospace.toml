@@ -1,7 +1,7 @@
 # AeroSpace with dwm's habits. The keys are in ../skhd/aerospacerc: AeroSpace
 # cannot tell left Option from right Option, skhd can, so right Option still
 # types { [ | ~. AeroSpace workspaces replace macOS Spaces: keep a single
-# Space (README).
+# Space (docs/install-macos.md).
 
 config-version = 2
 start-at-login = true

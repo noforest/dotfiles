@@ -35,7 +35,7 @@ right = 0
 horizontal = 0
 vertical = 0
 
-# Four finger swipe between tags. Turn macOS's own swipe off (README).
+# Four finger swipe between tags. Turn macOS's own swipe off (docs/install-macos.md).
 [settings.gestures]
 enabled = true
 fingers = 4

@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # yabai with dwm's habits. The keys live in ~/.config/skhd/skhdrc.
 # Written for SIP left on: no scripting addition, so no opacity, no shadows,
-# no instant Space switch. See the README, "Install on macOS".
+# no instant Space switch. See docs/install-macos.md.
 
 # dwm has no bsp, the closest is: the first window keeps the left half, each
 # new one splits the focused window on its right or below.
@@ -23,7 +23,7 @@ yabai -m rule --add app="^(App Store|System Settings|Réglages Système|System I
 yabai -m rule --add title="^(Settings|Preferences|Réglages|Préférences)" manage=off
 yabai -m rule --apply
 
-# Only with SIP partly off (README): load the scripting addition at start and
+# Only with SIP partly off (docs/install-macos.md): load the scripting addition at start and
 # after every Dock restart.
 # yabai -m signal --add event=dock_did_restart action="sudo yabai --load-sa"
 # sudo yabai --load-sa
