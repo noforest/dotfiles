@@ -16,6 +16,8 @@
 # replacements take over as soon as they are installed.
 # Then the commands of dot with every external tool failing: each has to return
 # an error, or a bootstrap would call itself finished.
+# Then what must not be lost: newer files, uncommitted edits, aur.txt, and
+# secrets must stay out of the index.
 # Then bash -n on every shell script, and the checks that need a tool only when
 # the tool is there: the Omarchy bindings checker (Omarchy's source, from
 # $OMARCHY_PATH or /usr/share/omarchy) and the nvim hover self-test.
@@ -67,7 +69,8 @@ check_profile() {
     done
 }
 # Side by side, each into its own file, printed in order.
-git config filter.flameshot.clean cat; HOME="$tmp/home-git" ./dot link macos >/dev/null 2>&1   # sets the filter once, before the race
+# This link writes .git/config once, before they race for it.
+HOME="$tmp/home-git" ./dot link macos >/dev/null 2>&1
 for conf in profiles/*.conf; do
     p=$(basename "$conf" .conf)
     check_profile "$p" > "$tmp/out-$p" 2>&1 &
@@ -150,6 +153,34 @@ chmod u+w "$h/.config"
 printf 'nosuchmodule\n' > profiles/broken.conf
 HOME="$tmp/home-ro" ./dot link broken >/dev/null 2>&1 && fail "dot link accepts an unknown module" || pass "dot link, unknown module"
 rm profiles/broken.conf
+
+printf '%s\n' "== nothing is lost"
+# A clone of its own, since these commit. The file used has its target inside
+# $tmp: nothing is written outside of it.
+lost="$tmp/lost"; git clone -q "$PWD" "$lost"; h="$tmp/home-lost"; mkdir -p "$h"
+in_lost() { git -C "$lost" -c user.name=t -c user.email=t@t "$@"; }
+dot_lost() { HOME="$h" DOT_DISTRO=arch PATH="$stub:$PATH" "$lost/dot" "$@" >/dev/null 2>&1 </dev/null; }
+target="$tmp/etc/f"; src="$lost/system/common/root$target"; mkdir -p "$tmp/etc" "$(dirname "$src")"
+echo old > "$src"; in_lost add -A; in_lost commit -qm old
+echo new > "$src"; in_lost commit -qam new
+echo old > "$target"; dot_lost system-pull minimal
+[ "$(cat "$src")" = new ] && pass "system-pull keeps a newer file" || fail "system-pull undid a commit"
+echo edited > "$target"; dot_lost system-pull minimal
+[ "$(cat "$src")" = edited ] && pass "system-pull takes an edit of the system" || fail "system-pull missed an edit"
+echo mine > "$src"
+if dot_lost system-pull minimal || [ "$(cat "$src")" != mine ]; then fail "system-pull lost an uncommitted edit"
+else pass "system-pull keeps an uncommitted edit"; fi
+mkdir -p "$lost/modules/shell/.ssh"; echo x > "$lost/modules/shell/.ssh/config"; echo x > "$lost/modules/shell/clé.pem"
+in_lost add -f modules/shell/.ssh/config; in_lost commit -qm secret
+in_lost update-index --force-remove modules/shell/.ssh/config
+in_lost add -f modules/shell/clé.pem
+dot_lost sync && fail "sync returned 0 with a secret staged" || pass "sync reports a secret"
+[ -z "$(in_lost ls-files modules/shell/.ssh 'modules/shell/*.pem')" ] && pass "sync leaves secrets out of the index" \
+    || fail "sync put a secret back in the index"
+[ -s "$lost/packages/arch/aur.txt" ] && pass "sync keeps aur.txt when pacman fails" || fail "sync emptied aur.txt"
+h="$tmp/home-through"; mkdir -p "$h"; ln -s "$lost/modules/shell/.config" "$h/.config"
+if dot_lost link minimal || [ -e "$lost/modules/shell/.config/nvim" ]; then fail "dot link wrote into the repository"
+else pass "dot link refuses a ~/.config linked into the repository"; fi
 
 printf '%s\n' "== shell scripts"
 n=0

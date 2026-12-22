@@ -54,6 +54,32 @@ suckless/dwmblocks/dwmblocks
 *.key
 id_rsa*
 id_ed25519*
+id_ecdsa*
+id_dsa*
+*.p12
+*.kdbx
+*.ovpn
+*.nmconnection
+.env
+.env.*
+**/.git-credentials
+**/git/credentials
+**/.pgpass
+**/.pypirc
+**/.aws/
+**/.kube/
+**/.password-store/
+**/.docker/config.json
+**/share/atuin/
+**/.claude/.credentials.json
+**/wireguard/
+**/wpa_supplicant*.conf
+# Shell histories and the files a machine keeps for itself
+**/.zhistory
+**/.bash_history
+**/.zshrc.local
+**/.zshenv.local
+**/.gitconfig
 
 # =============================================================
 # IDENTITY AND INFRASTRUCTURE, on disk but never published

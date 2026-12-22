@@ -224,8 +224,12 @@ git_filters() {
 # True when the directory of $1 resolves into the repository: a whole
 # directory of $HOME linked into a module (an old stow setup, a manual ln -s).
 # A link made there would land in the repository and point at itself.
+# The nearest directory that exists decides: readlink -f says nothing of a path
+# whose last two parts are missing.
 through_repo() {
-    case "$(readlink -f "$(dirname "$1")" 2>/dev/null)/" in "$REPO"/*) return 0 ;; esac
+    local d; d=$(dirname "$1")
+    while [ ! -d "$d" ]; do d=$(dirname "$d"); done
+    case "$(cd "$d" && pwd -P)/" in "$REPO"/*) return 0 ;; esac
     return 1
 }
 
@@ -416,6 +420,7 @@ cmd_adopt() {
 # === status ==================================================================
 # The secrets and identity blocks of .gitignore, as paths of the index.
 SECRET_PATTERNS='(^|/)(\.ssh|\.gnupg|\.certs)/|rclone\.conf$|(^|/)\.npmrc$|(^|/)\.netrc$|atuin/config\.toml$|gh/hosts\.yml$|(^|/)\.config/(gh|Bitwarden|cat_installer|eduroam-script|FortiClient)/|(^|/)\.mosint\.yaml$|openfortivpn[^/]*\.conf$|solaar/config\.yaml$|vlcrc$|\.pem$|\.key$|id_rsa|id_ed25519|^modules/git/\.gitconfig|/usr/local/bin/connect_[^/]*$|^machine\.d/[^/]*\.conf$|(^|/)td/todo\.json$'
+SECRET_PATTERNS="$SECRET_PATTERNS"'|(^|/)\.env(\.[^/]*)?$|(^|/)\.(git-credentials|pgpass|pypirc|zhistory|bash_history|zshrc\.local|zshenv\.local|gitconfig)$|(^|/)git/credentials$|(^|/)\.(aws|kube|password-store)/|(^|/)\.docker/config\.json$|/share/atuin/|(^|/)\.claude/\.credentials\.json$|id_ecdsa|id_dsa|\.(p12|kdbx|ovpn|nmconnection)$|(^|/)wireguard/|wpa_supplicant[^/]*\.conf$'
 
 # git_bucket <colour> <label> <blurb> <hint>, reading `<letter><TAB><path>` lines
 # on stdin. Prints nothing at all when the bucket is empty, so a clean tree stays
@@ -619,7 +624,8 @@ cmd_status() {
     head_ "secrets"
     info "  ${D}refuses any sensitive file tracked by git inside dotfiles/${N}"
     local leaked
-    leaked=$(git -C "$REPO" ls-files 2>/dev/null | grep -E "$SECRET_PATTERNS")
+    # quotePath: git escapes a non-ASCII name otherwise, and no pattern matches it
+    leaked=$(git -C "$REPO" -c core.quotePath=false ls-files 2>/dev/null | grep -E "$SECRET_PATTERNS")
     if [ -n "$leaked" ]; then
         err "SENSITIVE FILES TRACKED BY GIT:"
         printf '%s\n' "$leaked" | sed 's/^/      /'
@@ -772,19 +778,30 @@ cmd_system_apply() {
     [ "$failed" -eq 0 ]
 }
 
+# A file that differs is not always an edit made on the system. When the
+# installed copy is a version the repository already had, the repository moved on
+# and system-apply is late: pulling it back would undo commits. When it is not
+# and the repository copy has uncommitted edits, both sides changed.
 cmd_system_pull() {
     local profile="${1:-$DEFAULT_PROFILE}"
     profile_check "$profile"
     head_ "system-pull ($profile)"
-    local f target n=0
+    local f target n=0 rc=0 late=0
     while read -r f; do
         target="$(sys_target "$f")"
         if [ -r "$target" ] && ! cmp -s "$f" "$target"; then
-            cp "$target" "$f"; chmod u+w "$f"; ok "$target"; n=$((n+1))
+            if [ -n "$(git -C "$REPO" log -1 --format=%h --find-object="$(git -C "$REPO" hash-object "$target")" 2>/dev/null)" ]; then
+                warn "older than the repository, not pulled: $target"; late=1
+            elif ! git -C "$REPO" diff --quiet HEAD -- "$f"; then
+                err "edited on both sides, not pulled: $target"
+                info "      ${D}commit or drop ${f#"$REPO"/} first${N}"; rc=1
+            elif cp "$target" "$f" && chmod u+w "$f"; then ok "$target"; n=$((n+1))
+            else err "could not pull $target"; rc=1; fi
         fi
     done < <(sys_files "$profile")
-    [ "$n" -eq 0 ] && ok "nothing to pull back"
-    return 0
+    [ "$late" -eq 0 ] || info "  ${D}-> dot system-apply installs the repository's version${N}"
+    [ "$n" -gt 0 ] || [ "$rc" -ne 0 ] || ok "nothing to pull back"
+    return $rc
 }
 
 # === packages ================================================================
@@ -917,7 +934,8 @@ cmd_build_suckless() {
 # === sync ====================================================================
 cmd_sync() {
     head_ "sync"
-    "$0" system-pull
+    local rc=0
+    "$0" system-pull || rc=1
     # Only pacman has a list that regenerates itself: aur.txt is exactly the set
     # of foreign packages, on Arch and Arch Linux ARM alike. apt has no such
     # notion, so nothing to sync there.
@@ -925,18 +943,24 @@ cmd_sync() {
         if command -v pacman >/dev/null; then
             local aurlist="$(PKGDIR)/aur.txt"
             pacman -Qqem | grep -v -- '-debug$' | sort > "$aurlist.new"
-            if ! cmp -s "$aurlist.new" "$aurlist"; then
+            # Nothing listed: pacman failed, or no AUR package is left. Emptying
+            # the list on a guess would lose it.
+            if [ ! -s "$aurlist.new" ] && [ -s "$aurlist" ]; then
+                err "pacman lists no AUR package, ${aurlist#"$REPO"/} left alone"; rc=1
+            fi
+            if [ -s "$aurlist.new" ] && ! cmp -s "$aurlist.new" "$aurlist"; then
                 mv "$aurlist.new" "$aurlist"; ok "${aurlist#"$REPO"/} updated"
             else rm -f "$aurlist.new"; fi
         fi ;;
     esac
-    "$0" state
+    "$0" state || rc=1
     head_ "git"
-    git -C "$REPO" add -A
+    git -C "$REPO" add -A || die "git add failed, nothing staged"
     # Staged is one commit away from a public repository: a secret that
     # .gitignore does not cover yet is unstaged here, not found by status later.
     local leaked
-    leaked=$(git -C "$REPO" diff --cached --name-only | grep -E "$SECRET_PATTERNS")
+    # Not the deletions: taking a secret out of the index is the point.
+    leaked=$(git -C "$REPO" -c core.quotePath=false diff --cached --name-only --diff-filter=d | grep -E "$SECRET_PATTERNS")
     if [ -n "$leaked" ]; then
         printf '%s\n' "$leaked" | while read -r f; do git -C "$REPO" reset -q -- "$f"; done
         err "sensitive files, left out of the index:"
@@ -945,6 +969,7 @@ cmd_sync() {
     fi
     git -C "$REPO" status --short | head -30
     info ""
+    [ "$rc" -eq 0 ] || { err "something could not be regenerated, see above"; return 1; }
     info "  ${D}Ready to commit: git commit -m \"...\"${N}"
 }
 
