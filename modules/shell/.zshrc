@@ -29,7 +29,6 @@ else
     export LC_ALL=C.UTF-8 LC_TIME=C.UTF-8
 fi
 export VIMPAGER_VIM=vim
-# export VIMPAGER_OPTIONS="--cmd 'set mouse=a'"
 # vimpager only exists in the AUR. git runs $PAGER without checking it, so on a
 # machine without vimpager `git log` died with "unable to execute pager".
 # Both run vim, and a vim that does not start (none on a stock Ubuntu, a build
@@ -43,7 +42,6 @@ else
   unset MANPAGER
   export PAGER="less"
 fi
-# export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
 export RAINFROG_CONFIG=~/.config/rainfrog
 
 
@@ -59,7 +57,6 @@ elif (( $+commands[vivid] )); then
 fi
 
 
-
 # The clone of packages/arch/manual.md, else the Arch package (the Mac), else
 # the Debian one.
 for f in ~/.zsh/zsh-autosuggestions /usr/share/zsh/plugins/zsh-autosuggestions \
@@ -69,7 +66,6 @@ done
 unset f
 
 
-# export PATH="/sbin:$PATH"
 # Each nested shell (every tmux pane) prepends the same entries again: keep the
 # first of each.
 typeset -U path
@@ -107,7 +103,6 @@ alias yay='PATH=/usr/bin:$PATH yay'
 
 # Installed by dot system-apply, so absent without root
 (( $+commands[vlc-resume] )) && alias vlc="vlc-resume"
-# alias pdftoimage="pdftoppm"
 alias pdf2image="pdftoppm"
 alias pdf2ocr="ocrmypdf -l fra+eng"
 (( $+commands[pdf] )) && alias okular="pdf"  # NOTE: script located at /usr/local/bin/pdf
@@ -138,13 +133,11 @@ alias todo="td"
 if (( $+commands[bat] )); then
     alias cat=bat
 fi
-# alias less="bat --paging always"
 if (( $+commands[dust] )); then
     alias du="dust -r"
 fi
 alias yzai="y"
 alias yz="y"
-# alias ya="y"
 alias grep="grep --color"
 
 if (( $+commands[eza] )); then
@@ -172,10 +165,6 @@ alias ......="cd ../../../../.."
 
 alias lg="lazygit"
 
-# # OLD bare repository, kept intact as an archive.
-# # Still browsable: `dotfiles log`, `dotfiles show HEAD:.zshrc`…
-# alias dotfiles='git --git-dir=$HOME/.dotfiles_old/ --work-tree=$HOME'
-
 # New repository and its CLI (see $DOTFILES_DIR/README.md)
 # Found from this file, a link into the repository, wherever it was cloned.
 export DOTFILES_DIR=${${(%):-%x}:A:h:h:h}
@@ -183,7 +172,6 @@ export DOTFILES_DIR=${${(%):-%x}:A:h:h:h}
 alias dotfiles="cd $DOTFILES_DIR"
 alias dot="$DOTFILES_DIR/dot"
 alias dotgit="git -C $DOTFILES_DIR"
-
 
 
 # emacs keymap, to avoid entering vi normal mode. Must come before the bindkey
@@ -196,34 +184,11 @@ bindkey "^[[1;5D" backward-word    # Ctrl + left arrow
 bindkey "^[[1;5C" forward-word     # Ctrl + right arrow
 
 
-# fuzzy search in every folder, hidden ones included
-
-# fuzzy_cd() {
-#     local dir
-#     dir=$(find "$HOME" -type d ! -path '*/.*' -print 2>/dev/null \
-#         | fzf \
-#               --height=40% \
-#               --bind 'ctrl-h:reload(find . -type d -print 2>/dev/null)' \
-#               --bind 'esc:abort' \
-#               --header 'Ctrl-H: to include hidden folders') || return
-#     cd "$dir" || return
-# }
-
-
-# # for zsh
-# bindkey -s '^f' 'fuzzy_cd\n'
-
 git() {
   # Without git-graph (cargo only, not packaged on Ubuntu) glog falls through to
   # the last branch, where git finds the plain `glog` alias of git's config.
   if [[ "$1" == "glog" ]] && (( $+commands[git-graph] )); then
     shift
-    # command git-graph --format "$(echo "%h \033[90m%ad\033[0m \033[34m%an\033[0m →  %s")" 
-    
-    # with a line break 
-    # command git-graph --format "$(echo "%h \033[90m%ad\033[0m \033[34m%an\033[0m \033[31m→ \033[0m %s%n ")"    
-
-    # without a line break 
     command git-graph --format "$(echo "%h \033[90m%ad\033[0m \033[34m%an\033[0m \033[31m→ \033[0m %s%n")"    
   elif [[ "$1" == "modif" ]]; then
     command git diff --stat HEAD~1 HEAD
@@ -262,35 +227,6 @@ if [ -f "$HOME/.last_dir" ]; then
 fi
 
 
-# setopt IGNORE_EOF
-
-# function confirm-exit() {
-#     if [[ -z $BUFFER ]]; then
-#         echo -n "Are you sure you want to quit? (y/N)"
-#         if read -q; then
-#             echo
-#             exit
-#         else
-#             echo
-#             zle redisplay
-#         fi
-#     else
-#         zle delete-char-or-list
-#     fi
-# }
-#
-# zle -N confirm-exit
-# bindkey '^D' confirm-exit
-
-
-# if [[ "$XDG_SESSION_TYPE" == "x11" ]]; then
-#     alias firefox='firefox -P default-release'
-# elif [[ "$XDG_SESSION_TYPE" == "wayland" ]]; then
-#     alias firefox='firefox -P hyprland'
-# fi
-
-
-
 (( $+commands[zoxide] )) && eval "$(zoxide init zsh)"
 (( $+commands[atuin] )) && eval "$(atuin init zsh --disable-up-arrow)"
 if (( $+commands[starship] )); then
@@ -298,40 +234,14 @@ if (( $+commands[starship] )); then
 else
     PROMPT='[%n@%m] %1~ :: $(git branch --show-current 2>/dev/null)> '
 fi
-# export STARSHIP_CONFIG=~/.config/starship/customstarship_purple.toml
 export STARSHIP_CONFIG=~/.config/starship/customstarship.toml
 # Under Omarchy, its own prompt plus the venv, a detached commit and the
 # duration of slow commands. ANSI colours, so it follows the theme.
 [[ -d /usr/share/omarchy ]] && export STARSHIP_CONFIG=~/.config/starship/omarchy.toml
-# Flat prompt on Ubuntu, no powerline segments. starship_ubuntu_2_lines.toml
-# puts the cursor on its own line.
+# Flat prompt on Ubuntu, no powerline segments.
 grep -qx 'ID=ubuntu' /etc/os-release 2>/dev/null && export STARSHIP_CONFIG=~/.config/starship/starship_ubuntu_1_line.toml
-# export STARSHIP_CONFIG=~/.config/starship/starship.toml
-# export STARSHIP_CONFIG=~/.config/starship/templateFromInternet.toml
 
 ZSH_AUTOSUGGEST_MANUAL_REBIND=0
-
-# precmd() {
-#   echo -ne "\033]0;Alacritty: ${PWD/#$HOME/~}\007"
-# }
-
-# if ps -p $(ps -o ppid= -p $$) | grep -q alacritty; then
-#     precmd() {
-#         echo -ne "\033]0;Alacritty: ${PWD/#$HOME/~}\007"
-#     }
-# fi
-
-# if [[ -n "$ALACRITTY_WINDOW_ID" ]]; then
-#     nvim() {
-#         echo -ne "\033]0;nvim: ${PWD/#$HOME/~}\007"
-#         command nvim "$@"
-#         echo -ne "\033]0;Alacritty: ${PWD/#$HOME/~}\007"
-#     }
-#
-# precmd() {
-#     echo -ne "\033]0;Alacritty: ${PWD/#$HOME/~}\007"
-# }
-# fi
 
 # Window title: the terminal's name and the current path.
 # Inside tmux the shell only gives the path, and tmux puts the name in front
@@ -479,13 +389,8 @@ fi
 #################################################################
 # config for tmux
 
-# export TERM="tmux-256color"
 export TERM="xterm-256color"
 export COLORTERM=truecolor
-
-# if [[ -z $TMUX ]] && [[ -z $DISPLAY ]]; then
-#    exec tmux
-# fi
 
 # A pane keeps the display of whoever created it: in a server started from an
 # SSH login, okular, libreoffice and what yazi opens failed with "Failed to open
