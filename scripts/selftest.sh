@@ -404,6 +404,14 @@ mac_terminal() {
     check "a second run installs the missing one, without asking again" '[ $rc = 0 ]' '! grep -q "terminal tools?" "$m/out"' \
         '[ "$(grep "^brew install" "$m/log")" = "brew install bat" ]' '[ "$(ls -d "$m"/home/.zshrc.bak-* | wc -l)" = 1 ]'
 }
+mac_names() {
+    new_mac names; bootstrap_mac 1 "$most"
+    check "macOS 26: Accessibility" 'grep -q "Security > Accessibility: allow yabai and skhd" "$m/out"' '! grep -qE "Bypass|SIP on" "$m/out"' 'grep -q "may never list" "$m/out"'
+    echo 27.1.2 > "$m/version"; bootstrap_mac 1 "$most"
+    check "macOS 27: its new name" 'grep -q "Device Control and Data Access: allow yabai and skhd" "$m/out"' '! grep -qE "Bypass|SIP on|may never list" "$m/out"'
+    echo 27.3 > "$m/version"; bootstrap_mac 1 "$most"
+    check "macOS 27.3: its next one, and what yabai lost" 'grep -q "Protection Override: allow yabai and skhd" "$m/out"' 'grep -q "Bypass System" "$m/out" && grep -q "with SIP on" "$m/out"'
+}
 mac_interrupted() {
     new_mac interrupted; : > "$m/interrupt-bat"; bootstrap_mac '' .
     check "Ctrl+C in an installation stops everything" '[ $rc = 130 ]' 'grep -q "interrupted. Run dot" "$m/out"' 'logged "^brew install bat$"' \
@@ -432,7 +440,7 @@ mac_pipe() {   # no terminal, whatever stdin holds
     new_mac pipe; on_mac timeout 60 < <(printf 'y\n1\n%.0s' 1 2 3 4 5 6 7 8 9)
     check "no terminal: no question" '[ $rc = 0 ]' 'dir_is run ""' "$keys" '! logged "^brew install.*firefox|$stops"' '[ ! -s "$m/home/.gitconfig" ]'
 }
-macs="rift apps others terminal interrupted broken offline"
+macs="rift apps others terminal names interrupted broken offline"
 command -v python3 >/dev/null || { note "python3 missing, the questions of the macOS bootstrap are not checked"; macs=""; }
 macs="$macs pipe"
 for mac in $macs; do "mac_$mac" > "$tmp/out-mac-$mac" 2>&1 & done

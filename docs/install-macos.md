@@ -168,10 +168,23 @@ remove each one for good. Before an install by hand, run the
 it would be back at the next login. Its `--start-service` or `start` puts the
 agent back.
 
-Every one of them needs Privacy & Security > Accessibility. If the program is not
-listed there, add it with +. On macOS 27 the page has another name: Paneru calls
-it "Device Control and Data Access", Rift and AeroSpace "System & App Protection
-Override" from 27.3.
+Every one of them needs Privacy & Security > Accessibility, as it is called below.
+macOS 27.0 renamed that page "Device Control and Data Access", and 27.3 "System &
+App Protection Override". This opens it whatever its name:
+
+```sh
+open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+```
+
+- **Not listed**: click +, press Cmd+Shift+G and type the path,
+  `/opt/homebrew/bin/yabai` (or `skhd`, `rift`, `paneru`), or `/Applications` for
+  an app. If that adds nothing, run `open /opt/homebrew/bin` and drag the file
+  into the window that + opened.
+- **macOS 26.0 to 26.2** may never list those four, even once allowed. They work
+  all the same, restart them to see. 26.3 fixed the list.
+- **From macOS 27.3**, turning the switch on asks more: click Bypass System
+  Protections, confirm each line, then Allow. Choose Apps would limit it to the
+  apps you pick, and it has to move every window.
 
 Three things hold for every removal:
 
@@ -188,7 +201,10 @@ Three things hold for every removal:
 yabai tiles the real macOS Spaces, so they are dwm's tags and the four finger
 swipe moves between them as usual. Left Option is Super. Right Option still
 types `{ [ | ~`. Sending a window to a tag takes you there too: with SIP on,
-yabai moves a window to another Space only by following it.
+yabai moves a window to another Space only by following it. **From macOS 27.3 it
+cannot at all**: macOS refuses without an error, so Left Option+Shift+1 to 9 do
+nothing ([yabai #2853](https://github.com/asmvik/yabai/issues/2853)). The others
+have workspaces of their own and do not depend on that.
 
 #### Install
 
@@ -207,7 +223,7 @@ Then, by hand:
 - Keyboard > Keyboard Shortcuts > Mission Control: turn on "Switch to Desktop
   1" to 9 on Ctrl+1 to 9, and keep Ctrl+Left and Ctrl+Right. With SIP on,
   yabai cannot switch Spaces itself, so skhd presses these.
-- Secure Keyboard Entry (Terminal menu) must stay off, or skhd hears nothing.
+- Secure Keyboard Entry (Ghostty and Terminal menus) must stay off, or skhd hears nothing.
 
 #### Remove
 
@@ -321,7 +337,7 @@ And, unless yabai stays:
 brew uninstall skhd && brew untap asmvik/formulae
 ```
 
-Then remove AeroSpace and SwipeAeroSpace from General > Login Items (when only
+Then remove AeroSpace and SwipeAeroSpace from General > Login Items & Extensions (when only
 stopping it too, or AeroSpace comes back at the next login), and from Privacy &
 Security > Accessibility, with skhd if yabai does not stay.
 
@@ -407,7 +423,7 @@ osascript -e 'quit app "OmniWM"'
 brew uninstall --cask omniwm
 ```
 
-Then remove OmniWM from General > Login Items if it is there, and from Privacy &
+Then remove OmniWM from General > Login Items & Extensions if it is there, and from Privacy &
 Security > Accessibility and Input Monitoring. It changed nothing in the Dock
 and used no tap.
 

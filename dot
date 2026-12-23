@@ -1553,6 +1553,13 @@ dock_set() {  # dock_set <key> <true|false>
     try dock defaults write com.apple.dock "$1" -bool "$2" && killall Dock
 }
 
+# 27.3.1 as 2703, to compare
+macos_version() {
+    local v; v=$(sw_vers -productVersion 2>/dev/null).0
+    v=${v#.}; set -- "${v%%.*}" "${v#*.}"
+    printf '%d' "$(( ${1:-0} * 100 + ${2%%.*} ))"
+}
+
 # One choice and not five y/n: two tilers at once fight over every window. The
 # new one is installed before the old one is stopped, and only started once the
 # old one is gone.
@@ -1560,6 +1567,8 @@ macos_tiler() {
     local a v p choice procs keep stop="" alive
     [ -t 0 ] || { info "  ${D}no terminal to ask on, none${N}"; return 0; }
     info "  1) yabai   2) AeroSpace   3) Rift   4) OmniWM (macOS 26)   5) Paneru"
+    [ "$(macos_version)" -lt 2703 ] ||
+        warn "since macOS 27.3 yabai cannot send a window to another Space (Option+Shift+1..9) with SIP on"
     while :; do
         printf '  Which one? [1-5, Enter for none] '
         read -r a || { info ""; return 0; }
@@ -1650,26 +1659,37 @@ aerospace_restart() {
 # What macOS lets no script change. Nothing is opened, the path is printed.
 # A service started before its permission has to start again to use it.
 macos_manual() {
-    local settings="System Settings >" swipe=off p
-    local access="$settings Privacy & Security > Accessibility" v
-    v=$(sw_vers -productVersion 2>/dev/null)
-    [ "${v%%.*}" -ge 27 ] 2>/dev/null &&
-        access="$access (or its macOS 27 names, \"Device Control and Data Access\" and \"System & App Protection Override\")"
-    access="$access, with + if it is not listed: allow"
+    local settings="System Settings >" swipe=off p v pane=Accessibility access
+    v=$(macos_version)
+    # The same permission, renamed twice
+    [ "$v" -lt 2700 ] || pane="Device Control and Data Access"
+    [ "$v" -lt 2703 ] || pane="System & App Protection Override"
+    access="$settings Privacy & Security > $pane: allow"
     # The configs are links into the clone, and macOS guards ~/Documents
     case "$REPO/" in "$HOME/Documents/"*)
-        manual "Allow Ghostty and the window manager whenever macOS asks about your Documents folder, their configs are there (if refused: $settings Privacy & Security > Files and Folders)" ;;
+        manual "Allow Ghostty and the window manager whenever macOS asks about your Documents folder, their configs are there (if refused: $settings Privacy & Security > Files & Folders)" ;;
     esac
     manual "$settings Accessibility > Motion (Display on older versions): turn on Reduce motion"
     [ "$tiler" = yabai ] && swipe="four fingers"
     [ -z "$tiler" ] || manual "$settings Trackpad > More Gestures > Swipe between spaces (full-screen apps on older versions): $swipe"
+    if [ -n "$tiler" ]; then
+        info ""
+        info "  The next permissions are in Privacy & Security > $pane. To go straight there:"
+        info "      open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'"
+        info "  Not listed: click +, press Cmd+Shift+G and type its path, /Applications for an app,"
+        info "  ${HOMEBREW_PREFIX:-/opt/homebrew}/bin/yabai (or skhd, rift, paneru) for the others."
+        [ "$v" -lt 2600 ] || [ "$v" -ge 2603 ] ||
+            info "  macOS 26.0 to 26.2 may never list those four, even once allowed: they work all the same."
+        [ "$v" -lt 2703 ] ||
+            info "  When macOS asks, click Bypass System Protections and not Choose Apps: it moves every window."
+    fi
     case "$tiler" in
         yabai)
             manual "$access yabai and skhd" &&
                 { try yabai yabai --restart-service; try skhd skhd --restart-service; }
             manual "Mission Control (F3): add Spaces up to 9"
-            manual "$settings Keyboard > Keyboard Shortcuts > Mission Control: Switch to Desktop 1 to 9 on Ctrl+1 to 9, keep Ctrl+Left and Ctrl+Right"
-            manual "Terminal menu: Secure Keyboard Entry off, or skhd hears nothing" ;;
+            manual "$settings Keyboard > Keyboard Shortcuts > Mission Control (unfold its Mission Control line): Switch to Desktop 1 to 9 on Ctrl+1 to 9, keep Ctrl+Left and Ctrl+Right"
+            manual "Ghostty menu, and Terminal's: Secure Keyboard Entry off, or skhd hears nothing" ;;
         AeroSpace)
             # Without its permission SwipeAeroSpace quits
             manual "$access AeroSpace and SwipeAeroSpace" && tiler_start SwipeAeroSpace
@@ -1691,7 +1711,7 @@ macos_manual() {
     esac
     for p in $login_item; do
         [ "$p" = AeroSpace ] && p="AeroSpace and SwipeAeroSpace"
-        manual "$settings General > Login Items: remove $p"
+        manual "$settings General > Login Items & Extensions: remove $p"
     done
     manual "Log out and back in, for the key repeat"
 }
