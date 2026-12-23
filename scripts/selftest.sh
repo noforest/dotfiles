@@ -187,6 +187,9 @@ cat > "$tmp/mac-stub" <<'EOF'
 #!/bin/sh
 c=${0##*/}; for last; do :; done
 echo "$c $*" >> "$MAC/log"
+# Homebrew 6 asks before adding dependencies, and about third-party taps
+case "$c $*" in "brew install "*/*) [ -z "${HOMEBREW_NO_ASK:-}" ] ;; "brew install "*) [ -n "${HOMEBREW_NO_ASK:-}" ] ;; esac ||
+    echo "WRONG_ASK $*" >> "$MAC/log"
 up() {
     case $1 in skhd|SwipeAeroSpace) ;; *)
         for t in yabai AeroSpace rift OmniWM paneru; do
@@ -421,7 +424,7 @@ macs="$macs pipe"
 for mac in $macs; do "mac_$mac" > "$tmp/out-mac-$mac" 2>&1 & done
 wait
 for mac in $macs; do cat "$tmp/out-mac-$mac"; done
-out=$(cat "$tmp"/mac-*/all | grep -E '^brew .*(--force|--adopt|upgrade|reinstall|uninstall)|^CLASH|^open [^-]|^sudo')
+out=$(cat "$tmp"/mac-*/all | grep -E '^brew .*(--force|--adopt|upgrade|reinstall|uninstall)|^CLASH|^WRONG_ASK|^open [^-]|^sudo')
 [ -z "$out" ] && pass "nothing overwritten, never two window managers" || fail "forbidden calls: $out"
 
 printf '%s\n' "== nothing is lost"

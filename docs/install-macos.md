@@ -10,7 +10,8 @@ on a tiling window manager. Five are configured, to compare them:
 [Paneru](https://github.com/karinushka/paneru). **Run one at a time, never two.**
 
 `./dot bootstrap` sets it all up, and can be run again at any time. The other
-commands on macOS are `dot link`, `unlink`, `list`, `status` and `help`. `dot`
+commands on macOS are `dot link`, `unlink`, `list`, `status`, `nvim-setup`,
+`nvim-patch`, `yazi-plugins` and `help`. `dot`
 picks the `macos` profile on its own, which links the `macos`, `git` and
 `terminal` modules, or `macos-terminal` once you have said yes to the terminal
 tools, which adds `shell`, `nvim` and `vim`.
@@ -34,14 +35,20 @@ name):
 
 ```sh
 ssh -T git@github.com
-git clone git@github.com:noforest/dotfiles.git \
+git clone --recursive git@github.com:noforest/dotfiles.git \
     ~/Documents/programming/github-noforest/dotfiles
 cd ~/Documents/programming/github-noforest/dotfiles
 ./dot bootstrap
 ```
 
 A clone already made over HTTPS switches to SSH with
-`git remote set-url origin git@github.com:noforest/dotfiles.git`.
+`git remote set-url origin git@github.com:noforest/dotfiles.git`. One made
+without `--recursive` lacks an nvim plugin: `git submodule update --init`.
+
+The configs are links into the clone, and macOS guards `~/Documents`: allow
+Ghostty and the window manager when it asks about that folder, else they start
+without their config. A clone anywhere else in `~` works too, and avoids the
+question.
 
 The commands of this guide carry no trailing comment on purpose: macOS's zsh
 would pass it to the program.
@@ -65,7 +72,9 @@ In this order:
    System Settings and waits for `done? [y/N]`. It opens nothing.
 
 It never overwrites: an app already in `/Applications` or known to Homebrew is
-skipped, and nothing is upgraded, reinstalled or forced. A step that fails does
+skipped, and `dot` upgrades, reinstalls and forces nothing. Homebrew itself may
+upgrade a dependency that a new package needs. For yabai, skhd, AeroSpace and
+Rift, which are not in its official lists, it asks whether you trust them. A step that fails does
 not stop the next ones. The failures, and the manual steps you answered no to,
 are listed at the end.
 

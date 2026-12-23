@@ -10,6 +10,10 @@ font-family = RobotoMono Nerd Font
 # window) and Alt+V (split), use left Option, which no window manager takes with
 # those two. Right Option still types { [ | ~.
 macos-option-as-alt = left
+# Ghostty sends Alt+B and Alt+F for these two on macOS, which tmux binds. Without
+# that they are plain Alt+arrows, which zsh moves by word with.
+keybind = alt+arrow_left=unbind
+keybind = alt+arrow_right=unbind
 keybind = super+b=esc:b
 keybind = super+s=esc:s
 keybind = super+z=esc:z

@@ -85,7 +85,8 @@ opt.clipboard:append("unnamedplus") -- use system clipboard as default register
 -- empty, and it is unnamedplus here. Reading the clipboard back through OSC 52
 -- waits on the terminal, and Alacritty only allows copying, so p puts back the
 -- last yank of this nvim. Ctrl+Shift+V pastes the local clipboard.
-if (vim.env.SSH_TTY or vim.env.TMUX) and not (vim.env.DISPLAY or vim.env.WAYLAND_DISPLAY) then
+-- macOS never has a display: only SSH counts there, pbcopy and pbpaste do the rest.
+if (vim.env.SSH_TTY or (vim.env.TMUX and vim.fn.has("mac") == 0)) and not (vim.env.DISPLAY or vim.env.WAYLAND_DISPLAY) then
     local ok, osc52 = pcall(require, "vim.ui.clipboard.osc52") -- nvim 0.10+
     if ok then
         local last = { {}, "v" }

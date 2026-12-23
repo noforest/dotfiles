@@ -1090,7 +1090,7 @@ cmd_nvim_setup() {
     python3 -c 'import venv, ensurepip' 2>/dev/null || missing="$missing python3-venv(pyrefly)"
     if [ -n "$missing" ]; then
         warn "missing, what needs them will not work:$missing"
-        info "  ${D}They are listed in packages/$(distro)/nvim.txt: dot install, or dot bootstrap on macOS${N}"
+        info "  ${D}packages/$(distro)/nvim.txt lists them, or says why not: dot install, or dot bootstrap on macOS${N}"
         # Only git blocks everything: without root, the rest is still worth having.
         command -v git >/dev/null || { err "git fetches the plugins, nothing to do without it"; return 1; }
     else ok "tools present"; fi
@@ -1442,11 +1442,16 @@ brew_has() {  # brew_has <formula|cask> <name> [file in Applications or Fonts]
 }
 
 # Never --force, --adopt nor upgrade: what is already there is skipped.
+# Homebrew also asks before it adds dependencies, once per formula: the answer
+# was given here already. Its question about a third-party tap stays, trusting
+# one is for the user to say.
+NO_ASK="env HOMEBREW_NO_ASK=1"
 brew_get() {  # brew_get, same arguments
-    local short="${2##*/}"
+    local short="${2##*/}" quiet="$NO_ASK"
+    case "$2" in */*) quiet="" ;; esac
     if brew_has "$@"; then ok "$short already installed"
-    elif [ "$1" = cask ]; then try "$short" brew install --cask "$2"
-    else try "$short" brew install "$2"; fi
+    elif [ "$1" = cask ]; then try "$short" $quiet brew install --cask "$2"
+    else try "$short" $quiet brew install "$2"; fi
 }
 
 brew_find() {
@@ -1471,7 +1476,7 @@ macos_terminal() {  # macos_terminal <profile>
     local p step have
     have=" $(brew list --formula -1 2>/dev/null | tr '\n' ' ') "
     for p in $(pkg_wanted "$1"); do
-        case "$have" in *" $p "*) ok "$p already installed" ;; *) try "$p" brew install "$p" ;; esac
+        case "$have" in *" $p "*) ok "$p already installed" ;; *) try "$p" $NO_ASK brew install "$p" ;; esac
     done
     for step in nvim-setup nvim-patch yazi-plugins; do "$0" "$step" || failed="$failed $step"; done
 }
@@ -1650,6 +1655,10 @@ macos_manual() {
     [ "${v%%.*}" -ge 27 ] 2>/dev/null &&
         access="$access (or its macOS 27 names, \"Device Control and Data Access\" and \"System & App Protection Override\")"
     access="$access, with + if it is not listed: allow"
+    # The configs are links into the clone, and macOS guards ~/Documents
+    case "$REPO/" in "$HOME/Documents/"*)
+        manual "Allow Ghostty and the window manager whenever macOS asks about your Documents folder, their configs are there (if refused: $settings Privacy & Security > Files and Folders)" ;;
+    esac
     manual "$settings Accessibility > Display: turn on Reduce motion"
     [ "$tiler" = yabai ] && swipe="four fingers"
     [ -z "$tiler" ] || manual "$settings Trackpad > More Gestures > Swipe between full-screen apps: $swipe"
