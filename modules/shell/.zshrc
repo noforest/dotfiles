@@ -5,8 +5,11 @@ autoload -Uz compinit
 # The full check (compaudit, a rebuilt dump) once a day, the saved dump
 # otherwise: about 70 ms per shell.
 fresh=(~/.zcompdump(N.mh-24))
-if (( $#fresh )); then compinit -C; else compinit; fi
-unset fresh
+# On macOS the admin group can write to Homebrew's completions, and compinit
+# would stop every new shell to ask about it: -u uses them all the same.
+[[ $OSTYPE == darwin* ]] && insecure=-u
+if (( $#fresh )); then compinit -C; else compinit $insecure; fi
+unset fresh insecure
 
 # history setup
 HISTFILE=$HOME/.zhistory
@@ -59,9 +62,9 @@ fi
 
 
 # The clone of packages/arch/manual.md, else the Arch package (the Mac), else
-# the Debian one.
+# the Debian one, else Homebrew's on macOS.
 for f in ~/.zsh/zsh-autosuggestions /usr/share/zsh/plugins/zsh-autosuggestions \
-         /usr/share/zsh-autosuggestions; do
+         /usr/share/zsh-autosuggestions $HOMEBREW_PREFIX/share/zsh-autosuggestions; do
     [[ -r $f/zsh-autosuggestions.zsh ]] && { source $f/zsh-autosuggestions.zsh; break }
 done
 unset f
@@ -122,6 +125,8 @@ diffu() {
 alias clang14=/usr/lib/llvm14/bin/clang
 if (( $+commands[omarchy-system-lock] )); then
     alias lock=omarchy-system-lock
+elif [[ $OSTYPE == darwin* ]]; then
+    alias lock='pmset displaysleepnow'
 else
     alias lock='xset s activate'
 fi
@@ -165,6 +170,8 @@ alias .....="cd ../../../.."
 alias ......="cd ../../../../.."
 
 alias lg="lazygit"
+# lazygit looks in ~/Library/Application Support on macOS
+[[ $OSTYPE == darwin* ]] && export LG_CONFIG_FILE=~/.config/lazygit/config.yml
 
 # New repository and its CLI (see $DOTFILES_DIR/README.md)
 # Found from this file, a link into the repository, wherever it was cloned.
@@ -280,7 +287,7 @@ function y() {
 }
 
 image() {
-    qimgv "$@" > /dev/null 2>&1 &
+    if [[ $OSTYPE == darwin* ]]; then open "$@"; else qimgv "$@" > /dev/null 2>&1 & fi
 }
 
 # images (any format ImageMagick can read) -> a single PDF
@@ -361,9 +368,10 @@ compressvideo() {
             -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' \
             -c:v libx265 -crf "$crf" -preset "$preset" -x265-params log-level=error \
             -c:a aac -b:a 128k "$out" || { echo "compressvideo: $f failed" >&2; continue; }
-        before=$(stat -c %s "$f") after=$(stat -c %s "$out")
-        printf '%s: %s -> %s (%d%%)\n' "$out" "$(numfmt --to=iec "$before")" \
-            "$(numfmt --to=iec "$after")" $(( after * 100 / before ))
+        # wc and du: stat -c and numfmt are not on macOS
+        before=$(wc -c < "$f") after=$(wc -c < "$out")
+        printf '%s: %s -> %s (%d%%)\n' "$out" "$(command du -h "$f" | cut -f1)" \
+            "$(command du -h "$out" | cut -f1)" $(( after * 100 / before ))
     done
 }
 
@@ -455,4 +463,5 @@ fi
 # See examples/zshrc.local in the repository for a template.
 #################################################################
 [[ -r "$HOME/.zshrc.local" ]] && source "$HOME/.zshrc.local"
-export TMPDIR="/var/tmp"
+# macOS gives each user a private one
+[[ $OSTYPE == darwin* ]] || export TMPDIR="/var/tmp"
