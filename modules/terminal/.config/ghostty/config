@@ -47,6 +47,8 @@ font-size=12.5
 # What only one distribution wants, the line height on Arch for instance. The
 # `?` makes the file optional: system/arch/ ships it, so Ubuntu has none.
 config-file = ?/etc/ghostty/arch
+# Only linked on macOS (modules/macos)
+config-file = ?~/.config/ghostty/macos
 # shell-integration-features = no-cursor,sudo,no-title
 cursor-style = block
 cursor-invert-fg-bg=true

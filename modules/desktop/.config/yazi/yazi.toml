@@ -13,7 +13,8 @@ edit = [
 	{ run = 'nvim %s', desc = "nvim", block = true, for = "unix" },
 ]
 play = [
-	{ run = 'vlc %s', desc = "VLC", orphan = true, for = "unix" },
+	{ run = 'vlc %s', desc = "VLC", orphan = true, for = "linux" },
+	{ run = 'open %s', desc = "Default app", for = "macos" },
 	{ run = "mediainfo %s1; echo 'Press enter to exit'; read _", desc = "Show media info", block = true, for = "unix" },
 ]
 # Audio in the terminal. Over SSH, ~/.zshenv points PULSE_SERVER at the
@@ -29,18 +30,22 @@ pdf = [
 	{ run = 'pdfz %s1',    desc = "Zathura",          orphan = true, for = "linux" },
 	{ run = 'firefox %s1', desc = "Firefox",          orphan = true, for = "linux" },
 	{ run = 'jopdf %s1',   desc = "Jopdf",            orphan = true, for = "linux" },
+	{ run = 'open %s', desc = "Default app", for = "macos" },
 ]
 image = [
 	# omaview is Omarchy's own viewer, so it only takes over on the Omarchy Mac.
 	{ run = 'if command -v omaview >/dev/null; then omaview open %s1; else qimgv %s1; fi', desc = "omaview on Omarchy, else qimgv (default)", orphan = true, for = "linux" },
 	{ run = 'ristretto.sh %s1',  desc = "Ristretto",       orphan = true, for = "linux" },
 	{ run = 'firefox %s1',       desc = "Firefox",         orphan = true, for = "linux" },
+	{ run = 'open %s', desc = "Default app", for = "macos" },
 ]
 html = [
 	{ run = 'firefox %s', desc = "Firefox (default)", orphan = true, for = "linux" },
+	{ run = 'open %s', desc = "Default app", for = "macos" },
 ]
 notebook = [
 	{ run = 'code %s', desc = "VS Code (default)", orphan = true, for = "linux" },
+	{ run = 'open %s', desc = "Default app", for = "macos" },
 ]
 
 [open]

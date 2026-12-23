@@ -1,0 +1,10 @@
+# What the nvim config needs, see packages/arch/nvim.txt. The compiler, curl,
+# unzip and python3 come with macOS and Apple's command line tools. Left out for
+# their size: rust (rust_analyzer), go (sqls), a JDK (jdtls), TeX (vimtex).
+neovim
+tree-sitter-cli
+node
+ripgrep
+fd
+lazygit
+zoxide

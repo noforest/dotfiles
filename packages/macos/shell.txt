@@ -1,0 +1,35 @@
+# The terminal tools `dot bootstrap` offers on macOS, as Homebrew formulae.
+# git, zsh and python3 come with macOS and Apple's command line tools.
+zsh-autosuggestions
+starship
+tmux
+# macOS's own vim has no clipboard
+vim
+# Modern replacements (see the aliases in .zshrc)
+bat
+eza
+fd
+ripgrep
+fzf
+zoxide
+vivid
+dust
+duf
+btop
+lazygit
+diff-so-fancy
+wget
+# timeout and GNU tar, for tmux/resurrect-save.sh
+coreutils
+gnu-tar
+# yazi, what it previews with, and what its openers run (yazi.toml)
+yazi
+ffmpeg
+poppler
+sevenzip
+resvg
+imagemagick
+jq
+duckdb
+media-info
+mpv

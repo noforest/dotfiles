@@ -941,7 +941,7 @@ require("lazy").setup({
         end,
         opts = {
             toc = false,
-            preview_cmd = function() return 'zathura' end,
+            preview_cmd = function() return vim.fn.has('mac') == 1 and 'open' or 'zathura' end,
             margins = "1.3cm",
         },
     },
@@ -1019,7 +1019,8 @@ require("lazy").setup({
         -- tag = "v2.15", -- uncomment to pin the version
         init = function()
             -- Basic configuration
-            vim.g.vimtex_view_method = "zathura"
+            -- general is the default PDF app on macOS
+            vim.g.vimtex_view_method = vim.fn.has("mac") == 1 and "general" or "zathura"
             vim.g.maplocalleader = "ù"
             vim.g.vimtex_quickfix_mode = 0 -- removes the warning window on every compilation
 

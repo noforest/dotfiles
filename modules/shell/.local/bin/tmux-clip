@@ -13,6 +13,9 @@
 # it later over SSH still copies to the desktop's X clipboard. Under Wayland
 # (Hyprland on the Omarchy Mac) DISPLAY is XWayland's and xclip is not
 # installed: wl-copy goes first there.
+if command -v pbcopy >/dev/null; then # macOS
+	exec pbcopy
+fi
 if [ -n "${WAYLAND_DISPLAY-}" ] && command -v wl-copy >/dev/null; then
 	exec wl-copy
 fi

@@ -17,7 +17,7 @@ record)
 	new=$(printf '%s\n' $list | head -n "$pos")
 	[ "$(printf '%s\n' "$new" | tail -n 1)" = "$2" ] || new="$new $2"
 	new=$(printf '%s\n' $new | tail -n 100)
-	tmux set -g @jump_list "$(echo $new)" \; set -g @jump_pos "$(printf '%s\n' $new | wc -l)"
+	tmux set -g @jump_list "$(echo $new)" \; set -g @jump_pos "$(($(printf '%s\n' $new | wc -l)))"
 	;;
 back | forward)
 	[ "$1" = back ] && step=-1 || step=1

@@ -1,0 +1,46 @@
+# What only Ghostty on macOS needs, read at the end of ../ghostty/config.
+
+# The font's name in full: macOS does not guess it as fontconfig does.
+font-family = ""
+font-family = RobotoMono Nerd Font
+
+# tmux is driven with Alt, and left Option already belongs to the window
+# manager. So Command is Alt for tmux's keys, as on the Omarchy side of this
+# Mac. Command+C, V, Q, T and N keep their macOS meaning: for tmux's Alt+C (new
+# window) and Alt+V (split), use left Option, which no window manager takes with
+# those two. Right Option still types { [ | ~.
+macos-option-as-alt = left
+keybind = super+b=esc:b
+keybind = super+s=esc:s
+keybind = super+z=esc:z
+keybind = super+a=esc:a
+keybind = super+w=esc:w
+keybind = super+j=esc:j
+keybind = super+k=esc:k
+keybind = super+e=esc:e
+keybind = super+f=esc:f
+keybind = super+r=esc:r
+keybind = super+o=esc:o
+keybind = super+i=esc:i
+# With Shift: swap the windows, rotate the panes
+keybind = super+shift+a=esc:A
+keybind = super+shift+z=esc:Z
+keybind = super+shift+j=esc:J
+# Go to window 1 to 9, by position on the top row: a French Mac prints § and !
+# where a PC has - and _, which is what .tmux.conf binds.
+keybind = super+digit_1=esc:&
+keybind = super+digit_2=esc:é
+keybind = super+digit_3=esc:"
+keybind = super+digit_4=esc:'
+keybind = super+digit_5=esc:(
+keybind = super+digit_6=esc:-
+keybind = super+digit_7=esc:è
+keybind = super+digit_8=esc:_
+keybind = super+digit_9=esc:ç
+# With Shift, move the pane to window N. macOS keeps 3, 4 and 5, its screenshots.
+keybind = super+shift+digit_1=esc:1
+keybind = super+shift+digit_2=esc:2
+keybind = super+shift+digit_6=esc:6
+keybind = super+shift+digit_7=esc:7
+keybind = super+shift+digit_8=esc:8
+keybind = super+shift+digit_9=esc:9

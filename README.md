@@ -80,6 +80,7 @@ else `dot` guesses it from the machine.
 | `full` | Everything: development, XFCE, Hyprland, virtualisation. | laptop, x11-dwm, peripherals, backup, sync |
 | `omarchy-mac` | Omarchy on an Apple Silicon MacBook, with dwm's keys. Omarchy owns the desktop. | omarchy-mac |
 | `macos` | macOS itself, with dwm's keys on yabai, AeroSpace, Rift, OmniWM or Paneru. `./dot bootstrap` installs it through Homebrew. | none |
+| `macos-terminal` | The same with zsh, tmux, nvim, vim and yazi. `./dot bootstrap` offers it, `dot` then picks it on its own. | none |
 
 `common` and the detected distribution are added to every profile but `nosudo`.
 

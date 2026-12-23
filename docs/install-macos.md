@@ -12,7 +12,8 @@ on a tiling window manager. Five are configured, to compare them:
 `./dot bootstrap` sets it all up, and can be run again at any time. The other
 commands on macOS are `dot link`, `unlink`, `list`, `status` and `help`. `dot`
 picks the `macos` profile on its own, which links the `macos`, `git` and
-`terminal` modules. The shell stays macOS's own zsh.
+`terminal` modules, or `macos-terminal` once you have said yes to the terminal
+tools, which adds `shell`, `nvim` and `vim`.
 
 ## 1. SSH key and clone
 
@@ -51,9 +52,10 @@ In this order:
 
 1. Homebrew. If it is missing, asks before running the official installer. Adds
    `brew shellenv` to `~/.zprofile` unless it is already there.
-2. The links, as `dot link` does.
+2. The links, as `dot link` does. It asks first whether you want the terminal
+   tools, see below: their configs are links too.
 3. Ghostty and the font its config asks for, RobotoMono Nerd Font.
-4. Firefox, if you say yes.
+4. Firefox, if you say yes, then the terminal tools if you wanted them.
 5. The key repeat, see below.
 6. The window manager: one choice out of the five, or none. It installs the
    chosen one, stops the one that was running, sets the Dock and starts it.
@@ -84,7 +86,46 @@ git config --global user.name "Your Name"
 git config --global user.email you@example.com
 ```
 
-## 3. Key repeat
+## 3. The terminal
+
+Saying yes to "Install the terminal tools?" installs the lists of
+[packages/macos/](../packages/macos/) (starship, tmux, nvim, vim, yazi, eza, bat,
+fzf, lazygit and so on), links their configs, then sets up nvim and yazi's
+plugins as `dot nvim-setup`, `nvim-patch` and `yazi-plugins` do. A `~/.zshrc` you
+already had is kept as `~/.zshrc.bak-<date>`: move what you want to keep from it
+into `~/.zshrc.local`, which is read last. tmux fetches its own plugins the first
+time it starts. The question is not asked again once the answer is yes.
+
+Rust, Go, Java and TeX are left out for their size. `dot nvim-setup` says which
+language servers go without them. In yazi, `u` cannot bring back a deleted file:
+the undo plugin only knows the trash of Linux.
+
+### Ghostty and tmux
+
+tmux is driven with Alt, and left Option belongs to the window manager. So in
+Ghostty, Command is Alt for tmux's keys (`~/.config/ghostty/macos`, only linked
+here):
+
+| Keys | tmux |
+|---|---|
+| Cmd+1..9 (top row), Cmd+A/Z | Go to window N, previous and next window |
+| Cmd+Shift+A/Z | Move the window |
+| Cmd+J/K, Cmd+Shift+J | Next and previous pane, rotate |
+| Cmd+S, Option+V | Split below, split right |
+| Option+C | New window |
+| Cmd+W | Close the pane |
+| Cmd+E, Cmd+F | yazi, floating session |
+| Cmd+O/I | Back and forward in the panes visited |
+| Cmd+B, Cmd+R | Hide the status bar, renumber the windows |
+| Cmd+Shift+1, 2, 6..9 | Send the pane to window N |
+
+Cmd+C, V, Q, T and N keep their macOS meaning, which is why the new window and
+the split to the right are on left Option. Cmd+Shift+3, 4 and 5 stay macOS's
+screenshots. Outside tmux the other Cmd keys above do nothing useful, Ghostty's
+own search (Cmd+F) and select all (Cmd+A) included. To close a Ghostty window
+without tmux, use Option+Shift+C or Ctrl+D.
+
+## 4. Key repeat
 
 The equivalent of `xset r rate 250 50`. bootstrap runs this:
 
@@ -108,7 +149,7 @@ defaults delete -g KeyRepeat
 defaults delete -g ApplePressAndHoldEnabled
 ```
 
-## 4. The window managers
+## 5. The window managers
 
 To switch, run `./dot bootstrap` again and choose another one. The previous one
 is stopped but stays installed. The sections below do the same by hand, and
@@ -132,7 +173,7 @@ Three things hold for every removal:
 - skhd is shared by yabai and AeroSpace. Uninstall it, and untap
   `asmvik/formulae`, only when neither is left.
 
-### 4a. yabai
+### 5a. yabai
 
 yabai tiles the real macOS Spaces, so they are dwm's tags and the four finger
 swipe moves between them as usual. Left Option is Super. Right Option still
@@ -214,7 +255,7 @@ To undo it, run `sudo yabai --uninstall-sa` and
 `sudo rm /private/etc/sudoers.d/yabai` before removing yabai, then
 `csrutil enable` from recovery.
 
-### 4b. AeroSpace
+### 5b. AeroSpace
 
 AeroSpace ignores macOS Spaces and hides the windows of other workspaces in a
 corner of the screen. Keep a single Space, and give the four finger swipe to
@@ -274,7 +315,7 @@ Then remove AeroSpace and SwipeAeroSpace from General > Login Items (when only
 stopping it too, or AeroSpace comes back at the next login), and from Privacy &
 Security > Accessibility, with skhd if yabai does not stay.
 
-### 4c. Rift
+### 5c. Rift
 
 Rift has dwm's master and stack built in, tells left Option from right Option
 and swipes between its own workspaces with four fingers, so it needs neither
@@ -319,7 +360,7 @@ brew untap acsandmann/tap
 Then remove rift from Privacy & Security > Accessibility. It changed nothing in
 the Dock.
 
-### 4d. OmniWM
+### 5d. OmniWM
 
 OmniWM is the most polished of the five, signed and notarized by Apple, but it
 needs macOS 26 or later. Its dwindle layout gives the first window the left
@@ -360,7 +401,7 @@ Then remove OmniWM from General > Login Items if it is there, and from Privacy &
 Security > Accessibility and Input Monitoring. It changed nothing in the Dock
 and used no tap.
 
-### 4e. Paneru
+### 5e. Paneru
 
 Paneru is a scrolling strip of columns, as on niri: windows sit side by side
 and the strip scrolls, there is no stack. It tells left Option from right

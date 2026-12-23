@@ -55,10 +55,10 @@ check_profile() {
         [ -d "system/$s/root" ] || fail "no scope system/$s"
     done
     for d in arch archarm ubuntu macos; do
-        # omarchy-mac is only for Arch Linux ARM and macos only for macOS,
+        # omarchy-mac is only for Arch Linux ARM and macos* only for macOS,
         # the other profiles for neither.
-        case "$p:$d" in omarchy-mac:archarm|macos:macos) ;;
-            omarchy-mac:*|macos:*|*:archarm|*:macos) continue ;; esac
+        case "$p:$d" in omarchy-mac:archarm|macos*:macos) ;;
+            omarchy-mac:*|macos*:*|*:archarm|*:macos) continue ;; esac
         missing=""
         for g in $(setting "$p" packages); do
             [ -f "packages/$d/$g.txt" ] || missing="$missing $g"
@@ -202,6 +202,7 @@ app() { case $1 in ghostty) echo Ghostty ;; firefox) echo Firefox ;; aerospace) 
     swipeaerospace) echo SwipeAeroSpace ;; omniwm) echo OmniWM ;; esac; }
 case "$c $*" in
     "brew shellenv"*) echo "export PATH=\"$MAC/opt/homebrew/bin:\$PATH\"" ;;
+    "brew list --formula -1") ls "$MAC/brew" | sed -n 's/^formula\.//p' ;;
     "brew list --cask "*|"brew list --formula "*) [ -e "$MAC/brew/${2#--}.$last" ] ;;
     "brew install "*)
         shift; kind=formula
@@ -213,10 +214,12 @@ case "$c $*" in
                 "formula asmvik/formulae/yabai"|"formula asmvik/formulae/skhd"|"formula acsandmann/tap/rift"|"formula paneru") ;;
                 "cask ghostty"|"cask font-roboto-mono-nerd-font"|"cask firefox"|"cask omniwm") ;;
                 "cask nikitabobko/tap/aerospace"|"cask mediosz/tap/swipeaerospace") ;;
+                "formula "[!/]*) grep -qxF "$a" packages/macos/*.txt || { echo "no such formula: $a" >&2; exit 1; } ;;
                 *) echo "no such $kind: $a" >&2; exit 1 ;;
             esac
             [ ! -e "$MAC/broken-$n" ] || { echo "$a: download failed" >&2; exit 1; }
             [ "$kind" = cask ] || ln -sf "$MACSTUB" "$MAC/opt/homebrew/bin/$n"
+            [ "$n" != yazi ] || ln -sf "$MACSTUB" "$MAC/opt/homebrew/bin/ya"
             app=$(app "$n")
             if [ -n "$app" ]; then
                 [ ! -e "$DOT_APPS_DIR/$app.app" ] || { echo "It seems there is already an App" >&2; exit 1; }
@@ -224,6 +227,7 @@ case "$c $*" in
             fi
             : > "$MAC/brew/$kind.$n"
         done ;;
+    "ya pkg install") ;;
     "curl "*) [ ! -e "$MAC/offline" ] || exit 22
         echo 'ln -s "$MACSTUB" "$MAC/opt/homebrew/bin/brew"' ;;
     "sw_vers "*) cat "$MAC/version" ;;
@@ -324,6 +328,7 @@ dir_is() { [ "$(find "$m/$1" -mindepth 1 -printf '%f\n' | LC_ALL=C sort | xargs)
 val() { [ "$(cat "$m/defaults/$1")" = "$2" ]; }
 ident() { [ "$(git config -f "$m/home/.gitconfig" user.name)/$(git config -f "$m/home/.gitconfig" user.email)" = "$1" ]; }
 stops='stop|uninstall|quit app|^pkill|^killall [^D]'
+most='done|git|fire|homebrew'   # every question but the terminal tools
 keys='val InitialKeyRepeat 17 && val KeyRepeat 1 && val ApplePressAndHoldEnabled 0'
 one_line='[ "$(grep -c "brew shellenv" "$m/home/.zprofile")" = 1 ]'
 mac_rift() {
@@ -337,11 +342,11 @@ mac_rift() {
     bootstrap_mac 3 'brew|git'
     check "a second run changes nothing" '[ $rc = 0 ]' 'dir_is run rift' "$one_line" \
         '! logged "^brew install|^curl|$stops"'
-    bootstrap_mac '' .
+    bootstrap_mac '' "$most"
     check "no window manager chosen: Rift goes on" '[ $rc = 0 ]' 'dir_is run rift' '! logged "$stops"'
-    echo 15.6 > "$m/version"; bootstrap_mac 4 .
+    echo 15.6 > "$m/version"; bootstrap_mac 4 "$most"
     check "OmniWM refused on macOS 15, Rift goes on" '[ $rc = 1 ]' 'dir_is run rift' '! logged "omniwm|$stops"'
-    echo 26.1 > "$m/version"; : > "$m/stubborn-rift"; bootstrap_mac 1 .
+    echo 26.1 > "$m/version"; : > "$m/stubborn-rift"; bootstrap_mac 1 "$most"
     check "Rift does not stop: yabai is not started" '[ $rc = 1 ]' 'dir_is run rift' 'logged "^rift service stop"'
     rm "$m/stubborn-rift"; bootstrap_mac 1 'done'
     check "from Rift to yabai" '[ $rc = 0 ]' 'agents "com.asmvik.skhd.plist com.asmvik.yabai.plist"' 'dir_is run "skhd yabai"' 'val com.apple.dock.mru-spaces 0' \
@@ -359,16 +364,16 @@ mac_apps() {
     git config -f "$m/home/.gitconfig" user.name Mine
     # Both give up on their first start, for want of a permission
     : > "$m/denied-SwipeAeroSpace"; : > "$m/denied-skhd"
-    bootstrap_mac 2 .
+    bootstrap_mac 2 "$most"
     check "apps installed without Homebrew are left alone" '[ $rc = 0 ]' 'dir_is run "AeroSpace SwipeAeroSpace skhd"' \
         'dir_is brew "cask.swipeaerospace formula.skhd"' '! logged "^brew install.*(ghostty|firefox|font|/aerospace)"' \
         '! grep -q "irefox.*y/N" "$m/out"'
     check "a git name already set is kept" 'ident Mine/new@example.org'
-    bootstrap_mac 2 .
+    bootstrap_mac 2 "$most"
     check "AeroSpace again: its skhd is not stopped" '[ $rc = 0 ]' 'dir_is run "AeroSpace SwipeAeroSpace skhd"' '! logged "$stops"'
-    bootstrap_mac 1 .
+    bootstrap_mac 1 "$most"
     check "from AeroSpace to yabai, with its own skhd" 'grep -q "Login Items.*AeroSpace" "$m/out"' '[ $rc = 0 ]' 'dir_is run "skhd yabai"' 'grep -q service "$m/run/skhd"'
-    bootstrap_mac 2 .
+    bootstrap_mac 2 "$most"
     check "from yabai to AeroSpace, without yabai's skhd agent" '[ $rc = 0 ]' 'dir_is run "AeroSpace SwipeAeroSpace skhd"' 'agents ""'
     rm "$m"/run/*; bootstrap_mac 3 none
     check "AeroSpace quit by hand: its login item is still mentioned" '[ $rc = 0 ]' 'grep -q "Login Items.*AeroSpace" "$m/out"'
@@ -382,15 +387,27 @@ mac_others() {
     check "from OmniWM to Rift, its login item left to remove" '[ $rc = 0 ]' 'dir_is run rift' \
         'grep -q "Login Items.*OmniWM" "$m/out"'
 }
+mac_terminal() {
+    new_mac terminal; echo mine > "$m/home/.zshrc"; : > "$m/broken-bat"; bootstrap_mac '' .
+    check "the terminal tools: one that fails does not stop the others" '[ $rc = 1 ]' \
+        'logged "^brew install starship$" && logged "^brew install neovim$" && logged "^brew install yazi$"' \
+        'logged "^ya pkg install"' 'tail -n 5 "$m/out" | grep -q "failed: bat"'
+    check "their configs are linked, the old ~/.zshrc kept" '[ -L "$m/home/.zshrc" ]' '[ "$(cat "$m"/home/.zshrc.bak-*)" = mine ]' \
+        '[ -e "$m/home/.config/yazi/yazi.toml" ] && [ -e "$m/home/.config/nvim/init.lua" ] && [ -e "$m/home/.tmux.conf" ]' \
+        '[ -e "$m/home/.config/ghostty/macos" ]'
+    rm "$m/broken-bat"; bootstrap_mac '' none
+    check "a second run installs the missing one, without asking again" '[ $rc = 0 ]' '! grep -q "terminal tools?" "$m/out"' \
+        '[ "$(grep "^brew install" "$m/log")" = "brew install bat" ]' '[ "$(ls -d "$m"/home/.zshrc.bak-* | wc -l)" = 1 ]'
+}
 mac_broken() {
     new_mac broken; echo service > "$m/run/rift"; : > "$m/broken-ghostty"; : > "$m/broken-yabai"
-    bootstrap_mac 1 .
+    bootstrap_mac 1 "$most"
     check "failing installs: the other steps run, Rift goes on" '[ $rc = 1 ]' 'dir_is run rift' "$keys" '! logged "$stops"' \
         '[ -e "$m/brew/cask.font-roboto-mono-nerd-font" ]' 'ident "New Name/new@example.org"' \
         'tail -n 5 "$m/out" | grep -qi ghostty'
 }
 mac_offline() {
-    new_mac offline nobrew; : > "$m/offline"; bootstrap_mac 3 .
+    new_mac offline nobrew; : > "$m/offline"; bootstrap_mac 3 "$most"
     check "Homebrew cannot be downloaded" '[ $rc = 1 ]' 'dir_is run ""' '[ -L "$m/home/.config/git/config" ]' "$keys" \
         '! grep -q "brew shellenv" "$m/home/.zprofile"'
 }
@@ -398,7 +415,7 @@ mac_pipe() {   # no terminal, whatever stdin holds
     new_mac pipe; on_mac timeout 60 < <(printf 'y\n1\n%.0s' 1 2 3 4 5 6 7 8 9)
     check "no terminal: no question" '[ $rc = 0 ]' 'dir_is run ""' "$keys" '! logged "^brew install.*firefox|$stops"' '[ ! -s "$m/home/.gitconfig" ]'
 }
-macs="rift apps others broken offline"
+macs="rift apps others terminal broken offline"
 command -v python3 >/dev/null || { note "python3 missing, the questions of the macOS bootstrap are not checked"; macs=""; }
 macs="$macs pipe"
 for mac in $macs; do "mac_$mac" > "$tmp/out-mac-$mac" 2>&1 & done
