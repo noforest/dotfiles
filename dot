@@ -1660,7 +1660,7 @@ macos_manual() {
     case "$REPO/" in "$HOME/Documents/"*)
         manual "Allow Ghostty and the window manager whenever macOS asks about your Documents folder, their configs are there (if refused: $settings Privacy & Security > Files and Folders)" ;;
     esac
-    manual "$settings Accessibility > Display: turn on Reduce motion"
+    manual "$settings Accessibility > Motion (Display on older versions): turn on Reduce motion"
     [ "$tiler" = yabai ] && swipe="four fingers"
     [ -z "$tiler" ] || manual "$settings Trackpad > More Gestures > Swipe between full-screen apps: $swipe"
     case "$tiler" in
@@ -1699,7 +1699,7 @@ macos_manual() {
 cmd_bootstrap_macos() {  # cmd_bootstrap_macos <profile>
     # brew and nvim catch Ctrl+C, bash would go on to the next step
     trap 'err "interrupted. Run dot bootstrap again, what is done is skipped"; exit 130' INT
-    local profile="$1" failed="" todo="" tiler="" login_item="" brew=1
+    local profile="$1" failed="" todo="" tiler="" login_item="" brew=1 app cask
     head_ "homebrew"
     macos_homebrew || brew=
     # Asked before the links, which depend on it. Yes once is yes for good:
@@ -1714,9 +1714,12 @@ cmd_bootstrap_macos() {  # cmd_bootstrap_macos <profile>
         head_ "apps"
         brew_get cask ghostty Ghostty.app
         brew_get cask font-roboto-mono-nerd-font "RobotoMonoNerdFont-*.ttf"
-        if brew_has cask firefox Firefox.app || ask "Install Firefox?"; then
-            brew_get cask firefox Firefox.app
-        fi
+        for app in Firefox Claude Spotify; do
+            cask=$(printf '%s' "$app" | tr '[:upper:]' '[:lower:]')
+            if brew_has cask "$cask" "$app.app" || ask "Install $app?"; then
+                brew_get cask "$cask" "$app.app"
+            fi
+        done
         if [ "$profile" = macos-terminal ]; then head_ "terminal tools"; macos_terminal "$profile"; fi
     fi
     # `xset r rate 250 50`, in steps of 15 ms: 17 is 255 ms. A repeat every

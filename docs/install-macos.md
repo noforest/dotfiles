@@ -62,7 +62,7 @@ In this order:
 2. The links, as `dot link` does. It asks first whether you want the terminal
    tools, see below: their configs are links too.
 3. Ghostty and the font its config asks for, RobotoMono Nerd Font.
-4. Firefox, if you say yes, then the terminal tools if you wanted them.
+4. Firefox, Claude and Spotify, each if you say yes, then the terminal tools if you wanted them.
 5. The key repeat, see below.
 6. The window manager: one choice out of the five, or none. It installs the
    chosen one, stops the one that was running, sets the Dock and starts it.
@@ -81,7 +81,7 @@ are listed at the end.
 What stays manual is the SSH key above, the permissions, a few settings, and
 logging out once for the key repeat. Whatever the window manager:
 
-- Accessibility > Display > **Reduce motion**: Spaces fade instead of
+- Accessibility > Motion > **Reduce motion** (Display on older versions): Spaces fade instead of
   sliding, the closest macOS gets to dwm's lack of animation.
 - Trackpad > More Gestures > Swipe between full-screen apps: **four fingers**
   for yabai, **off** for the others, which swipe between their own workspaces.

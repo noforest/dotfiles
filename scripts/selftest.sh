@@ -201,7 +201,7 @@ up() {
 agent() { case $1 in yabai|skhd) a=com.asmvik.$1 ;; rift) a=git.acsandmann.rift ;; *) a=com.github.karinushka.$1 ;; esac
     echo "$HOME/Library/LaunchAgents/$a.plist"; }
 down() { [ -e "$MAC/stubborn-$1" ] || rm -f "$MAC/run/$1"; }
-app() { case $1 in ghostty) echo Ghostty ;; firefox) echo Firefox ;; aerospace) echo AeroSpace ;;
+app() { case $1 in ghostty) echo Ghostty ;; firefox) echo Firefox ;; claude) echo Claude ;; spotify) echo Spotify ;; aerospace) echo AeroSpace ;;
     swipeaerospace) echo SwipeAeroSpace ;; omniwm) echo OmniWM ;; esac; }
 case "$c $*" in
     "brew shellenv"*) echo "export PATH=\"$MAC/opt/homebrew/bin:\$PATH\"" ;;
@@ -215,7 +215,7 @@ case "$c $*" in
                 *" --cask") kind=cask; continue ;;
                 *" -"*) continue ;;
                 "formula asmvik/formulae/yabai"|"formula asmvik/formulae/skhd"|"formula acsandmann/tap/rift"|"formula paneru") ;;
-                "cask ghostty"|"cask font-roboto-mono-nerd-font"|"cask firefox"|"cask omniwm") ;;
+                "cask ghostty"|"cask font-roboto-mono-nerd-font"|"cask firefox"|"cask claude"|"cask spotify"|"cask omniwm") ;;
                 "cask nikitabobko/tap/aerospace"|"cask mediosz/tap/swipeaerospace") ;;
                 "formula "[!/]*) grep -qxF "$a" packages/macos/*.txt || { echo "no such formula: $a" >&2; exit 1; } ;;
                 *) echo "no such $kind: $a" >&2; exit 1 ;;
@@ -396,7 +396,7 @@ mac_terminal() {
     new_mac terminal; echo mine > "$m/home/.zshrc"; : > "$m/broken-bat"; bootstrap_mac '' .
     check "the terminal tools: one that fails does not stop the others" '[ $rc = 1 ]' \
         'logged "^brew install starship$" && logged "^brew install neovim$" && logged "^brew install yazi$"' \
-        'logged "^ya pkg install"' 'tail -n 5 "$m/out" | grep -q "failed: bat"'
+        '[ -e "$m/apps/Claude.app" ] && [ -e "$m/apps/Spotify.app" ]' 'logged "^ya pkg install"' 'tail -n 5 "$m/out" | grep -q "failed: bat"'
     check "their configs are linked, the old ~/.zshrc kept" '[ -L "$m/home/.zshrc" ]' '[ "$(cat "$m"/home/.zshrc.bak-*)" = mine ]' \
         '[ -e "$m/home/.config/yazi/yazi.toml" ] && [ -e "$m/home/.config/nvim/init.lua" ] && [ -e "$m/home/.tmux.conf" ]' \
         '[ -e "$m/home/.config/ghostty/macos" ]'
