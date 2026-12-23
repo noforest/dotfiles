@@ -1,5 +1,5 @@
 '\" t
-.TH DOT 1 "2026-12-22" "dotfiles" "User Commands"
+.TH DOT 1 "2026-12-23" "dotfiles" "User Commands"
 .SH NAME
 dot \- manage the dotfiles repository: links, system files, packages
 .SH SYNOPSIS
@@ -145,7 +145,7 @@ dot sync@T{
 Regenerate everything generated, then \fBgit add -A\fR, secrets left out. Does not commit.
 T}
 dot bootstrap [prof]@T{
-A bare machine to a full environment, in one chain. Asks first when no profile is named.
+A bare machine to a full environment, in one chain. Asks first when no profile is named. On macOS, Homebrew, the links, the apps and one window manager.
 T}
 dot help [section]@T{
 The short command list. \fBdot help commands\fR opens this section instead, \fBdot help status\fR opens \fBREADING DOT STATUS\fR, \fBdot help examples\fR opens \fBEXAMPLES\fR: this page section by section, in \fB$MANPAGER\fR.
@@ -324,6 +324,14 @@ others: the failures are listed at the end and bootstrap exits non zero.
 Called without an argument it prints what it takes the machine to be and asks for
 confirmation, because a tower mistaken for a laptop would receive touchpad,
 backlight and lid rules.
+.IP
+On macOS the chain is another one: Homebrew, the links, Ghostty and its font,
+Firefox, the key repeat, one window manager out of five, the git identity, then
+the System Settings to change by hand, one at a time. Each optional part is a
+question, and without a terminal every answer is no. What is already installed
+is skipped, never upgraded or overwritten, so it is safe to run again, which is
+also how to switch window manager. Failures are listed at the end here too. See
+.IR docs/install\-macos.md .
 .SH READING DOT STATUS
 Each section prints a grey legend giving its direction of travel. The sections are
 independent: one can be red while the others are green.
@@ -340,7 +348,7 @@ host@T{
 Hostname and chassis, as \fBhostnamectl chassis\fR reports it. The chassis is what picks the profile when no \fImachine.d/<hostname>.conf\fR exists.
 T}
 distro@T{
-The distribution, read from \fI/etc/os-release\fR, or forced by \fB$DOT_DISTRO\fR. It picks \fIpackages/<distro>/\fR and one scope, and is never declared in a profile. Arch on aarch64 reads as \fIarcharm\fR (Arch Linux ARM, Omarchy on a Mac), with its own package lists and no scope of its own. macOS has no \fI/etc/os\-release\fR and reads as \fImacos\fR from \fBuname\fR: there dot only runs \fBlink\fR, \fBunlink\fR, \fBlist\fR, \fBstatus\fR and \fBhelp\fR, and deploys no scope.
+The distribution, read from \fI/etc/os-release\fR, or forced by \fB$DOT_DISTRO\fR. It picks \fIpackages/<distro>/\fR and one scope, and is never declared in a profile. Arch on aarch64 reads as \fIarcharm\fR (Arch Linux ARM, Omarchy on a Mac), with its own package lists and no scope of its own. macOS has no \fI/etc/os\-release\fR and reads as \fImacos\fR from \fBuname\fR: there dot only runs \fBlink\fR, \fBunlink\fR, \fBlist\fR, \fBstatus\fR, \fBhelp\fR and \fBbootstrap\fR, and deploys no scope.
 T}
 profile@T{
 The profile in force, where it came from, and the file it is read from. Four origins: \fImachine.d/<hostname>.conf\fR, the distribution (Omarchy on Arch Linux ARM, macOS), the chassis, the fallback. A profile nobody chose is printed as a warning.

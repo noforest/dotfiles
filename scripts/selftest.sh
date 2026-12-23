@@ -17,6 +17,9 @@
 # Then the whole bootstrap of the nosudo profile there, with sudo watched.
 # Then the commands of dot with every external tool failing: each has to return
 # an error, or a bootstrap would call itself finished.
+# Then the bootstrap of macOS on make-believe Macs, answered through a pty: what
+# it installs, stops and leaves alone. Set DOT_BASH32 to a bash 3.2 to run it
+# with macOS's version.
 # Then what must not be lost: newer files, uncommitted edits, aur.txt, and
 # secrets must stay out of the index.
 # Then the Google Drive backup between two local folders, when rclone is there.
@@ -173,6 +176,236 @@ chmod u+w "$h/.config"
 printf 'nosuchmodule\n' > profiles/broken.conf
 HOME="$tmp/home-ro" ./dot link broken >/dev/null 2>&1 && fail "dot link accepts an unknown module" || pass "dot link, unknown module"
 rm profiles/broken.conf
+
+printf '%s\n' "== macOS bootstrap"
+# On make-believe Macs: one stand-in plays every program that would touch the
+# machine. $MAC/run holds what is running, $MAC/brew what Homebrew installed,
+# $MAC/log the calls. PATH has nothing else but the bare tools, so a program
+# without a stand-in is simply not found.
+macbin="$tmp/mac-bin"; mkdir -p "$macbin"
+cat > "$tmp/mac-stub" <<'EOF'
+#!/bin/sh
+c=${0##*/}; for last; do :; done
+echo "$c $*" >> "$MAC/log"
+up() {
+    case $1 in skhd|SwipeAeroSpace) ;; *)
+        for t in yabai AeroSpace rift OmniWM paneru; do
+            [ "$t" = "$1" ] || [ ! -e "$MAC/run/$t" ] || echo "CLASH $1 started with $t running" >> "$MAC/log"
+        done ;; esac
+    echo "${2:-service}" > "$MAC/run/$1"
+}
+# The login agents, by process name here: they outlive the process
+agent() { case $1 in yabai|skhd) a=com.asmvik.$1 ;; rift) a=git.acsandmann.rift ;; *) a=com.github.karinushka.$1 ;; esac
+    echo "$HOME/Library/LaunchAgents/$a.plist"; }
+down() { [ -e "$MAC/stubborn-$1" ] || rm -f "$MAC/run/$1"; }
+app() { case $1 in ghostty) echo Ghostty ;; firefox) echo Firefox ;; aerospace) echo AeroSpace ;;
+    swipeaerospace) echo SwipeAeroSpace ;; omniwm) echo OmniWM ;; esac; }
+case "$c $*" in
+    "brew shellenv"*) echo "export PATH=\"$MAC/opt/homebrew/bin:\$PATH\"" ;;
+    "brew list --cask "*|"brew list --formula "*) [ -e "$MAC/brew/${2#--}.$last" ] ;;
+    "brew install "*)
+        shift; kind=formula
+        for a; do
+            n=${a##*/}
+            case "$kind $a" in
+                *" --cask") kind=cask; continue ;;
+                *" -"*) continue ;;
+                "formula asmvik/formulae/yabai"|"formula asmvik/formulae/skhd"|"formula acsandmann/tap/rift"|"formula paneru") ;;
+                "cask ghostty"|"cask font-roboto-mono-nerd-font"|"cask firefox"|"cask omniwm") ;;
+                "cask nikitabobko/tap/aerospace"|"cask mediosz/tap/swipeaerospace") ;;
+                *) echo "no such $kind: $a" >&2; exit 1 ;;
+            esac
+            [ ! -e "$MAC/broken-$n" ] || { echo "$a: download failed" >&2; exit 1; }
+            [ "$kind" = cask ] || ln -sf "$MACSTUB" "$MAC/opt/homebrew/bin/$n"
+            app=$(app "$n")
+            if [ -n "$app" ]; then
+                [ ! -e "$DOT_APPS_DIR/$app.app" ] || { echo "It seems there is already an App" >&2; exit 1; }
+                mkdir "$DOT_APPS_DIR/$app.app"
+            fi
+            : > "$MAC/brew/$kind.$n"
+        done ;;
+    "curl "*) [ ! -e "$MAC/offline" ] || exit 22
+        echo 'ln -s "$MACSTUB" "$MAC/opt/homebrew/bin/brew"' ;;
+    "sw_vers "*) cat "$MAC/version" ;;
+    "pgrep "*) ls "$MAC/run" | grep -xE "$last" ;;
+    "pkill "*|"killall "*) down "$last" ;;
+    "osascript "*) down "$(echo "$*" | sed 's/.*app "\(.*\)".*/\1/')" ;;
+    "open -a "*) [ -d "$DOT_APPS_DIR/$last.app" ] || exit 1
+        [ ! -e "$MAC/denied-$last" ] || { rm "$MAC/denied-$last"; exit 0; }
+        up "$last" app; [ "$last" != AeroSpace ] || { [ -e "$MAC/denied-skhd" ] && rm "$MAC/denied-skhd" || up skhd app; } ;;
+    "yabai --stop-service"|"rift service stop"|"paneru stop") down "$c" ;;
+    "paneru uninstall") down paneru; rm -f "$(agent paneru)" ;;
+    "yabai --uninstall-service"|"skhd --uninstall-service"|"rift service uninstall") rm "$(agent "$c")" ;;
+    # AeroSpace's skhd is no service: this does not reach it
+    "skhd --stop-service") [ "$(cat "$MAC/run/skhd")" != service ] || down skhd ;;
+    "yabai --start-service"|"yabai --restart-service"|"skhd --start-service"|"skhd --restart-service"|\
+    "rift service start"|"rift service restart"|"paneru start"|"paneru restart")
+        mkdir -p "$HOME/Library/LaunchAgents"; : > "$(agent "$c")"; up "$c" ;;
+    "defaults "*) verb=$1 key=$3 type=${4:-} value=${5:-}
+        case $2 in -g|-globalDomain|NSGlobalDomain) f=$MAC/defaults/$key ;; *) f=$MAC/defaults/$2.$key ;; esac
+        case $verb in read) cat "$f" ;; write)
+            [ "$type" != -bool ] || case $value in [tTyY]*|1) value=1 ;; *) value=0 ;; esac
+            echo "$value" > "$f" ;; *) exit 1 ;; esac ;;
+    *) exit 1 ;;
+esac
+EOF
+chmod +x "$tmp/mac-stub"
+for c in open osascript defaults killall pgrep pkill sw_vers curl launchctl sudo; do ln -s "$tmp/mac-stub" "$macbin/$c"; done
+for c in sleep touch cp chmod rmdir tee sh; do p=$(type -P "$c") && ln -s "$p" "$macbin/$c"; done
+# macOS's own bash is 3.2, the one a bare Mac runs dot with
+if [ -n "${DOT_BASH32:-}" ] && "$DOT_BASH32" --version | grep -q 'version 3\.2'; then
+    ln -s "$(readlink -f "$DOT_BASH32")" "$macbin/bash"; pass "run by bash 3.2"
+else note "\$DOT_BASH32 is not set to a bash 3.2, only checked with bash $BASH_VERSION"; fi
+# The person at the keyboard, on a pty: answer.py <window managers> <yes> <command>.
+# y to the questions matching <yes>, n to the others. Gives up after a minute.
+cat > "$tmp/answer.py" <<'EOF'
+import os, pty, re, select, signal, sys, time
+picks, yes = sys.argv[1].split(","), sys.argv[2]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[3], sys.argv[3:])
+seen, end = "", time.time() + 60
+while True:
+    if not select.select([fd], [], [], max(0, end - time.time()))[0]:
+        os.killpg(pid, signal.SIGKILL)
+        print("\nHANGS HERE")
+        sys.exit(124)
+    try:
+        data = os.read(fd, 4096)
+    except OSError:
+        break
+    if not data:
+        break
+    sys.stdout.buffer.write(data)
+    sys.stdout.flush()
+    seen += re.sub(r"\x1b\[[0-9;]*m", "", data.decode(errors="ignore"))
+    line = seen.rsplit("\n", 1)[-1]
+    if re.search(r"\[y/N\]\W*$", line):
+        answer = "y" if re.search(yes, line, re.I) else "n"
+    elif not re.search(r"[:?>\])] *$", line):
+        continue
+    elif re.search(r"mail", line, re.I):
+        answer = "new@example.org"
+    elif re.search(r"\bname\b", line, re.I):
+        answer = "New Name"
+    else:
+        answer = picks.pop(0) if picks else ""
+    os.write(fd, answer.encode() + b"\n")
+    seen = ""
+sys.exit(os.WEXITSTATUS(os.waitpid(pid, 0)[1]))
+EOF
+# new_mac <name> [nobrew]: a Mac on macOS 26, with Homebrew but nothing from it
+new_mac() {
+    m="$tmp/mac-$1"; mkdir -p "$m"/{home,apps,run,brew,defaults,opt/homebrew/bin}
+    echo 26.1 > "$m/version"
+    [ "${2:-}" = nobrew ] || ln -s "$tmp/mac-stub" "$m/opt/homebrew/bin/brew"
+}
+# on_mac <wrapper>...: dot bootstrap on $m through that command, its calls in $m/log
+on_mac() {
+    : > "$m/log"
+    "$@" env -i HOME="$m/home" USER=me TERM=xterm-256color PATH="$macbin:$bare" DOT_DISTRO=macos \
+        DOT_BREW_ROOT="$m" DOT_APPS_DIR="$m/apps" MAC="$m" MACSTUB="$tmp/mac-stub" ./dot bootstrap > "$m/out" 2>&1
+    rc=$?; cat "$m/log" >> "$m/all"
+}
+# bootstrap_mac <window managers typed> <yes>
+bootstrap_mac() { on_mac python3 "$tmp/answer.py" "$1" "$2"; }
+# check <what> <test>...: each test is a command, all must hold
+check() {
+    local what=$1 t bad=""; shift
+    for t; do eval "$t" >/dev/null 2>&1 || bad="$bad
+      not true: $t"; done
+    if [ -z "$bad" ]; then pass "$what"
+    else fail "$what (exit $rc, output below)$bad
+$(tail -n 25 "$m/out")"; fi
+}
+agents() { [ "$(ls "$m/home/Library/LaunchAgents" | xargs)" = "$1" ]; }
+logged() { grep -qE -- "$1" "$m/log"; }
+dir_is() { [ "$(find "$m/$1" -mindepth 1 -printf '%f\n' | LC_ALL=C sort | xargs)" = "$2" ]; }
+val() { [ "$(cat "$m/defaults/$1")" = "$2" ]; }
+ident() { [ "$(git config -f "$m/home/.gitconfig" user.name)/$(git config -f "$m/home/.gitconfig" user.email)" = "$1" ]; }
+stops='stop|uninstall|quit app|^pkill|^killall [^D]'
+keys='val InitialKeyRepeat 17 && val KeyRepeat 1 && val ApplePressAndHoldEnabled 0'
+one_line='[ "$(grep -c "brew shellenv" "$m/home/.zprofile")" = 1 ]'
+mac_rift() {
+    new_mac rift nobrew; printf 'export MINE=1' > "$m/home/.zprofile"
+    bootstrap_mac 9,3 'brew|git'
+    check "a bare Mac, choosing Rift after a typo" '[ $rc = 0 ]' 'dir_is run rift' "$keys" "$one_line" \
+        'dir_is brew "cask.font-roboto-mono-nerd-font cask.ghostty formula.rift"' \
+        '[ "$(head -n 1 "$m/home/.zprofile")" = "export MINE=1" ]' '[ -L "$m/home/.config/git/config" ]'
+    check "the git identity stays out of the repository" 'ident "New Name/new@example.org"' \
+        '[ -z "$(git status --porcelain modules)" ]'
+    bootstrap_mac 3 'brew|git'
+    check "a second run changes nothing" '[ $rc = 0 ]' 'dir_is run rift' "$one_line" \
+        '! logged "^brew install|^curl|$stops"'
+    bootstrap_mac '' .
+    check "no window manager chosen: Rift goes on" '[ $rc = 0 ]' 'dir_is run rift' '! logged "$stops"'
+    echo 15.6 > "$m/version"; bootstrap_mac 4 .
+    check "OmniWM refused on macOS 15, Rift goes on" '[ $rc = 1 ]' 'dir_is run rift' '! logged "omniwm|$stops"'
+    echo 26.1 > "$m/version"; : > "$m/stubborn-rift"; bootstrap_mac 1 .
+    check "Rift does not stop: yabai is not started" '[ $rc = 1 ]' 'dir_is run rift' 'logged "^rift service stop"'
+    rm "$m/stubborn-rift"; bootstrap_mac 1 'done'
+    check "from Rift to yabai" '[ $rc = 0 ]' 'agents "com.asmvik.skhd.plist com.asmvik.yabai.plist"' 'dir_is run "skhd yabai"' 'val com.apple.dock.mru-spaces 0' \
+        'logged "^killall Dock"' 'logged "^yabai --restart-service"' 'logged "^skhd --restart-service"'
+    bootstrap_mac 1 none
+    check "yabai again: nothing stopped" '[ $rc = 0 ]' 'dir_is run "skhd yabai"' '! logged "^brew install|^killall|$stops"'
+    rm "$m"/run/*; bootstrap_mac 3 none
+    check "yabai installed but not running: it does not come back at login" '[ $rc = 0 ]' 'dir_is run rift' \
+        'agents git.acsandmann.rift.plist'
+}
+mac_apps() {
+    new_mac apps
+    mkdir -p "$m/home/Library/Fonts" "$m/home/Applications/Firefox.app" "$m/apps/Ghostty.app" "$m/apps/AeroSpace.app"
+    : > "$m/home/Library/Fonts/RobotoMonoNerdFont-Regular.ttf"
+    git config -f "$m/home/.gitconfig" user.name Mine
+    # Both give up on their first start, for want of a permission
+    : > "$m/denied-SwipeAeroSpace"; : > "$m/denied-skhd"
+    bootstrap_mac 2 .
+    check "apps installed without Homebrew are left alone" '[ $rc = 0 ]' 'dir_is run "AeroSpace SwipeAeroSpace skhd"' \
+        'dir_is brew "cask.swipeaerospace formula.skhd"' '! logged "^brew install.*(ghostty|firefox|font|/aerospace)"' \
+        '! grep -q "irefox.*y/N" "$m/out"'
+    check "a git name already set is kept" 'ident Mine/new@example.org'
+    bootstrap_mac 2 .
+    check "AeroSpace again: its skhd is not stopped" '[ $rc = 0 ]' 'dir_is run "AeroSpace SwipeAeroSpace skhd"' '! logged "$stops"'
+    bootstrap_mac 1 .
+    check "from AeroSpace to yabai, with its own skhd" 'grep -q "Login Items.*AeroSpace" "$m/out"' '[ $rc = 0 ]' 'dir_is run "skhd yabai"' 'grep -q service "$m/run/skhd"'
+    bootstrap_mac 2 .
+    check "from yabai to AeroSpace, without yabai's skhd agent" '[ $rc = 0 ]' 'dir_is run "AeroSpace SwipeAeroSpace skhd"' 'agents ""'
+    rm "$m"/run/*; bootstrap_mac 3 none
+    check "AeroSpace quit by hand: its login item is still mentioned" '[ $rc = 0 ]' 'grep -q "Login Items.*AeroSpace" "$m/out"'
+}
+mac_others() {
+    new_mac others; bootstrap_mac 5 'done'
+    check "Paneru" '[ $rc = 0 ]' 'dir_is run paneru' 'logged "^paneru restart"'
+    bootstrap_mac 4 none
+    check "from Paneru to OmniWM" '[ $rc = 0 ]' 'dir_is run OmniWM' 'logged "^paneru uninstall"'
+    bootstrap_mac 3 none
+    check "from OmniWM to Rift, its login item left to remove" '[ $rc = 0 ]' 'dir_is run rift' \
+        'grep -q "Login Items.*OmniWM" "$m/out"'
+}
+mac_broken() {
+    new_mac broken; echo service > "$m/run/rift"; : > "$m/broken-ghostty"; : > "$m/broken-yabai"
+    bootstrap_mac 1 .
+    check "failing installs: the other steps run, Rift goes on" '[ $rc = 1 ]' 'dir_is run rift' "$keys" '! logged "$stops"' \
+        '[ -e "$m/brew/cask.font-roboto-mono-nerd-font" ]' 'ident "New Name/new@example.org"' \
+        'tail -n 5 "$m/out" | grep -qi ghostty'
+}
+mac_offline() {
+    new_mac offline nobrew; : > "$m/offline"; bootstrap_mac 3 .
+    check "Homebrew cannot be downloaded" '[ $rc = 1 ]' 'dir_is run ""' '[ -L "$m/home/.config/git/config" ]' "$keys" \
+        '! grep -q "brew shellenv" "$m/home/.zprofile"'
+}
+mac_pipe() {   # no terminal, whatever stdin holds
+    new_mac pipe; on_mac timeout 60 < <(printf 'y\n1\n%.0s' 1 2 3 4 5 6 7 8 9)
+    check "no terminal: no question" '[ $rc = 0 ]' 'dir_is run ""' "$keys" '! logged "^brew install.*firefox|$stops"' '[ ! -s "$m/home/.gitconfig" ]'
+}
+macs="rift apps others broken offline"
+command -v python3 >/dev/null || { note "python3 missing, the questions of the macOS bootstrap are not checked"; macs=""; }
+macs="$macs pipe"
+for mac in $macs; do "mac_$mac" > "$tmp/out-mac-$mac" 2>&1 & done
+wait
+for mac in $macs; do cat "$tmp/out-mac-$mac"; done
+out=$(cat "$tmp"/mac-*/all | grep -E '^brew .*(--force|--adopt|upgrade|reinstall|uninstall)|^CLASH|^open [^-]|^sudo')
+[ -z "$out" ] && pass "nothing overwritten, never two window managers" || fail "forbidden calls: $out"
 
 printf '%s\n' "== nothing is lost"
 # A clone of its own, since these commit. The file used has its target inside

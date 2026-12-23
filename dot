@@ -31,17 +31,19 @@ FALLBACK_PROFILE=laptop
 # An Arch derivative (ID_LIKE=arch, or Omarchy should it ever name itself
 # `omarchy` there) counts as Arch.
 #
-# macOS has no /etc/os-release and reads as `macos`. There dot only links
-# configs: no packages, no system/, no services (see MACOS_COMMANDS).
+# macOS has no /etc/os-release and reads as `macos`. There dot links
+# configs and bootstraps with Homebrew: no package lists, no system/, no systemd
+# services (see MACOS_COMMANDS and cmd_bootstrap_macos).
 distro() {
     [ -n "${DOT_DISTRO:-}" ] && { printf '%s\n' "$DOT_DISTRO"; return 0; }
     [ "$(uname -s)" = Darwin ] && { echo macos; return 0; }
     [ -r /etc/os-release ] || { echo unknown; return 0; }
     local id
+    # "(pattern)": bash 3.2, the one of macOS, ends $( ) at a lone parenthesis.
     id=$(. /etc/os-release && case " ${ID:-} ${ID_LIKE:-} " in
-            *" archarm "*) echo archarm ;;
-            *" arch "*|*" omarchy "*) echo arch ;;
-            *) printf '%s\n' "${ID:-unknown}" ;;
+            (*" archarm "*) echo archarm ;;
+            (*" arch "*|*" omarchy "*) echo arch ;;
+            (*) printf '%s\n' "${ID:-unknown}" ;;
         esac)
     case "$id:$(uname -m)" in
         arch:aarch64) id=archarm ;;
@@ -1061,7 +1063,7 @@ cmd_nvim_setup() {
     fi
     nvim --headless -c 'lua if vim.fn.has("nvim-0.12") == 0 then vim.cmd("cquit 1") end' +qall >/dev/null 2>&1 \
         || die "nvim $(nvim --version | head -1 | cut -d' ' -f2) is too old, the config needs 0.12 or newer$(
-            case "$(distro)" in arch|archarm) ;; *) printf ' (scripts/ubuntu-install-neovim.sh)' ;; esac)"
+            case "$(distro)" in (arch|archarm) ;; (*) printf ' (scripts/ubuntu-install-neovim.sh)' ;; esac)"
 
     # command:what it is for. fd is `fdfind` on Debian, either name will do.
     local need missing="" cmd
@@ -1333,6 +1335,7 @@ BOOTSTRAP_STEPS="install login-shell link system-apply services fonts build-suck
 cmd_bootstrap() {
     local profile="${1:-$DEFAULT_PROFILE}"
     profile_check "$profile"
+    [ "$(distro)" != macos ] || { cmd_bootstrap_macos "$profile"; return; }
     head_ "bootstrap ($profile)"
 
     # Of all the commands, this is the heaviest: it installs packages,
@@ -1386,6 +1389,323 @@ cmd_bootstrap() {
     fi
     ok "bootstrap finished"
     info "  ${D}Remaining manual steps: see the guide of this system in docs/.${N}"
+}
+
+# --- on macOS ----------------------------------------------------------------
+# The same command, another chain: Homebrew, the links, one tiler out of five,
+# then the settings only a hand can change. It runs under Apple's bash 3.2, and
+# can be run again: what is installed is never touched, what runs is left alone.
+# The helpers below share the variables of cmd_bootstrap_macos: failed, todo,
+# tiler and login_item.
+
+# ask <question>: y, Y or yes is yes, the rest no. No terminal, no question.
+ask() {
+    local a
+    [ -t 0 ] || return 1
+    printf '  %s [y/N] ' "$1"
+    read -r a || { info ""; return 1; }
+    case "$a" in y|Y|yes) return 0 ;; esac
+    return 1
+}
+
+try() {  # try <label> <command...>: a failure is kept for the summary
+    local label="$1"; shift
+    "$@" && return 0
+    err "$label failed: $*"
+    failed="$failed $label"
+    return 1
+}
+
+# manual <step>: a step done by hand, repeated in the summary until confirmed.
+manual() {
+    info ""
+    info "  $1"
+    ask "done?" && return 0
+    todo="$todo      - $1"$'\n'
+    return 1
+}
+
+# Whoever installed it: Homebrew, or a hand that dropped the app or the font.
+brew_has() {  # brew_has <formula|cask> <name> [file in Applications or Fonts]
+    local d
+    brew list "--$1" "${2##*/}" >/dev/null 2>&1 && return 0
+    [ -n "${3:-}" ] || return 1
+    for d in "${DOT_APPS_DIR:-/Applications}" "$HOME/Applications" "$HOME/Library/Fonts" /Library/Fonts; do
+        compgen -G "$d/$3" >/dev/null && return 0
+    done
+    return 1
+}
+
+# Never --force, --adopt nor upgrade: what is already there is skipped.
+brew_get() {  # brew_get, same arguments
+    local short="${2##*/}"
+    if brew_has "$@"; then ok "$short already installed"
+    elif [ "$1" = cask ]; then try "$short" brew install --cask "$2"
+    else try "$short" brew install "$2"; fi
+}
+
+brew_find() {
+    command -v brew && return 0
+    local b
+    for b in "${DOT_BREW_ROOT:-}/opt/homebrew/bin/brew" "${DOT_BREW_ROOT:-}/usr/local/bin/brew"; do
+        [ -x "$b" ] && { printf '%s\n' "$b"; return 0; }
+    done
+    return 1
+}
+
+# The official installer. Fetched first: a failed curl inside `bash -c` would
+# run an empty script and call it a success.
+brew_install() {
+    local script
+    script=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh) && [ -n "$script" ] &&
+    /bin/bash -c "$script"
+}
+
+macos_homebrew() {
+    local brew rc="$HOME/.zprofile"
+    if ! brew=$(brew_find); then
+        ask "Homebrew is missing, install it?" && brew_install
+        brew=$(brew_find) || { err "no Homebrew, nothing will be installed"; failed="$failed homebrew"; return 1; }
+    fi
+    ok "$brew"
+    eval "$("$brew" shellenv)"
+    grep -q 'brew shellenv' "$rc" 2>/dev/null && return 0
+    [ -s "$rc" ] && [ -n "$(tail -c 1 "$rc")" ] && echo >> "$rc"
+    printf 'eval "$(%s shellenv)"\n' "$brew" >> "$rc" || { failed="$failed zprofile"; return 0; }
+    ok "brew shellenv added to ~/.zprofile"
+}
+
+running() { pgrep -x "$1" >/dev/null 2>&1; }
+
+# Its login agent is installed: it would start at the next login, running or not.
+agent() {  # agent <process>
+    local id
+    case "$1" in
+        yabai|skhd) id="com.asmvik.$1" ;;
+        rift)       id=git.acsandmann.rift ;;
+        paneru)     id=com.github.karinushka.paneru ;;
+        *) return 1 ;;
+    esac
+    [ -e "$HOME/Library/LaunchAgents/$id.plist" ]
+}
+
+# The login agent goes too: stopping skhd leaves it loaded at the next login.
+# tiler_start installs it again. Whether it worked is for gone to say.
+tiler_stop() {  # tiler_stop <process>
+    case "$1" in
+        yabai)  yabai --stop-service; yabai --uninstall-service ;;
+        # The skhd AeroSpace starts is no service
+        skhd)   skhd --stop-service; skhd --uninstall-service; pkill -x skhd ;;
+        rift)   rift service stop; rift service uninstall ;;
+        paneru) paneru uninstall ;;
+        *)      osascript -e "quit app \"$1\"" ;;
+    esac >/dev/null 2>&1
+}
+
+# gone <process>...: waits up to 5 s, then prints those still there
+gone() {
+    local i p alive
+    for i in 1 2 3 4 5 6; do
+        alive=""
+        for p; do running "$p" && alive="$alive $p"; done
+        [ -n "$alive" ] || return 0
+        [ "$i" = 6 ] || sleep 1
+    done
+    printf '%s\n' "$alive"
+    return 1
+}
+
+tiler_start() {  # tiler_start <process>
+    running "$1" && { ok "$1 already running"; return 0; }
+    case "$1" in
+        yabai|skhd) try "$1" "$1" --start-service ;;
+        rift)       try rift rift service start ;;
+        paneru)     try paneru paneru start ;;
+        *)          try "$1" open -a "$1" ;;
+    esac && ok "$1 started"
+}
+
+dock_set() {  # dock_set <key> <true|false>
+    local want=0
+    [ "$2" = true ] && want=1
+    [ "$(defaults read com.apple.dock "$1" 2>/dev/null)" = "$want" ] && return 0
+    try dock defaults write com.apple.dock "$1" -bool "$2" && killall Dock
+}
+
+# One choice and not five y/n: two tilers at once fight over every window. The
+# new one is installed before the old one is stopped, and only started once the
+# old one is gone.
+macos_tiler() {
+    local a v p choice procs keep stop="" alive
+    [ -t 0 ] || { info "  ${D}no terminal to ask on, none${N}"; return 0; }
+    info "  1) yabai   2) AeroSpace   3) Rift   4) OmniWM (macOS 26)   5) Paneru"
+    while :; do
+        printf '  Which one? [1-5, Enter for none] '
+        read -r a || { info ""; return 0; }
+        case "$a" in
+            ""|0) return 0 ;;
+            1) choice=yabai;     procs="yabai skhd" ;;
+            2) choice=AeroSpace; procs="AeroSpace SwipeAeroSpace skhd" ;;
+            3) choice=rift;      procs="rift" ;;
+            4) choice=OmniWM;    procs="OmniWM" ;;
+            5) choice=paneru;    procs="paneru" ;;
+            *) warn "not a choice: $a"; continue ;;
+        esac
+        break
+    done
+
+    case "$choice" in
+        yabai)     brew_get formula asmvik/formulae/yabai && brew_get formula asmvik/formulae/skhd ;;
+        AeroSpace) brew_get cask nikitabobko/tap/aerospace AeroSpace.app &&
+                   brew_get formula asmvik/formulae/skhd &&
+                   brew_get cask mediosz/tap/swipeaerospace SwipeAeroSpace.app ;;
+        rift)      brew_get formula acsandmann/tap/rift ;;
+        OmniWM)    v=$(sw_vers -productVersion)
+                   [ "${v%%.*}" -ge 26 ] 2>/dev/null ||
+                       { err "OmniWM needs macOS 26, this is ${v:-unknown}"; failed="$failed OmniWM"; return 1; }
+                   brew_get cask omniwm OmniWM.app ;;
+        paneru)    brew_get formula paneru ;;
+    esac || { warn "what was running is left alone"; return 1; }
+
+    # yabai and AeroSpace each start skhd with a config of their own, and the
+    # process does not say which: it only stays if its own tiler runs already.
+    # Should both run, everything stops and the chosen one starts afresh.
+    keep="$procs"
+    running "$choice" || keep="${keep% skhd}"
+    case "$choice" in yabai|AeroSpace) running yabai && running AeroSpace && keep="" ;; esac
+    # AeroSpace runs its own skhd, yabai's agent would compete at the next login
+    [ "$choice" != AeroSpace ] || ! agent skhd || skhd --uninstall-service
+    # These two register themselves as login items, running or not
+    [ "$choice" = AeroSpace ] || ! brew_has cask aerospace AeroSpace.app || login_item="AeroSpace"
+    [ "$choice" = OmniWM ] || ! brew_has cask omniwm OmniWM.app || login_item="$login_item OmniWM"
+    for p in yabai AeroSpace SwipeAeroSpace skhd rift OmniWM paneru; do
+        case " $keep " in *" $p "*) continue ;; esac
+        running "$p" || agent "$p" || continue
+        info "  ${D}stopping $p${N}"
+        tiler_stop "$p"
+        stop="$stop $p"
+    done
+    alive=$(gone $stop) || { err "still running, $choice not started:$alive"; failed="$failed $choice"; return 1; }
+
+    tiler="$choice"
+    case "$choice" in
+        yabai)     dock_set mru-spaces false ;;
+        # Else Mission Control shows AeroSpace's hidden windows as thumbnails
+        AeroSpace) dock_set expose-group-apps true ;;
+    esac
+    for p in $procs; do
+        # AeroSpace starts skhd itself, with its own config
+        [ "$choice:$p" = AeroSpace:skhd ] || tiler_start "$p"
+    done
+}
+
+# ~/.gitconfig has to exist first: without it `git config --global` writes to
+# ~/.config/git/config, a link into this public repository.
+macos_git() {
+    local key val
+    if [ -n "$(git config --global user.name)" ] && [ -n "$(git config --global user.email)" ]; then
+        ok "already set"; return 0
+    fi
+    ask "Set your git name and email?" || return 0
+    try git-identity touch "$HOME/.gitconfig" || return 0
+    for key in user.name user.email; do
+        [ -z "$(git config --global "$key")" ] || continue
+        printf '  %s: ' "$key"
+        read -r val || info ""
+        if [ -n "$val" ]; then try git-identity git config --global "$key" "$val"
+        else warn "$key left unset"; fi
+    done
+}
+
+# AeroSpace starts skhd once, when it starts itself: without its permission skhd
+# gave up, and only a new start of AeroSpace brings it back.
+aerospace_restart() {
+    running skhd && return 0
+    tiler_stop AeroSpace
+    gone AeroSpace >/dev/null || { err "AeroSpace does not quit"; failed="$failed AeroSpace"; return 1; }
+    tiler_start AeroSpace
+}
+
+# What macOS lets no script change. Nothing is opened, the path is printed.
+# A service started before its permission has to start again to use it.
+macos_manual() {
+    local settings="System Settings >" swipe=off p
+    local access="$settings Privacy & Security > Accessibility" v
+    v=$(sw_vers -productVersion 2>/dev/null)
+    [ "${v%%.*}" -ge 27 ] 2>/dev/null &&
+        access="$access (or its macOS 27 names, \"Device Control and Data Access\" and \"System & App Protection Override\")"
+    access="$access, with + if it is not listed: allow"
+    manual "$settings Accessibility > Display: turn on Reduce motion"
+    [ "$tiler" = yabai ] && swipe="four fingers"
+    [ -z "$tiler" ] || manual "$settings Trackpad > More Gestures > Swipe between full-screen apps: $swipe"
+    case "$tiler" in
+        yabai)
+            manual "$access yabai and skhd" &&
+                { try yabai yabai --restart-service; try skhd skhd --restart-service; }
+            manual "Mission Control (F3): add Spaces up to 9"
+            manual "$settings Keyboard > Keyboard Shortcuts > Mission Control: Switch to Desktop 1 to 9 on Ctrl+1 to 9, keep Ctrl+Left and Ctrl+Right"
+            manual "Terminal menu: Secure Keyboard Entry off, or skhd hears nothing" ;;
+        AeroSpace)
+            # Without its permission SwipeAeroSpace quits
+            manual "$access AeroSpace and SwipeAeroSpace" && tiler_start SwipeAeroSpace
+            manual "$access skhd" && aerospace_restart
+            manual "SwipeAeroSpace menu > Settings: Number of Fingers on Four, Launch at Login on"
+            manual "Mission Control (F3): keep a single Space" ;;
+        rift)
+            manual "$access rift" && try rift rift service restart
+            manual "$settings Desktop & Dock > Mission Control > Displays have separate Spaces: on"
+            manual "Mission Control (F3): keep a single Space" ;;
+        OmniWM)
+            manual "$access OmniWM"
+            manual "$settings Privacy & Security > Input Monitoring: allow OmniWM"
+            manual "OmniWM window: Start OmniWM, or Continue Without Screen Recording"
+            manual "OmniWM settings > General: turn on Start at Login"
+            manual "$settings Desktop & Dock > Mission Control > Displays have separate Spaces: on, OmniWM pauses otherwise" ;;
+        paneru)
+            manual "$access paneru" && try paneru paneru restart ;;
+    esac
+    for p in $login_item; do
+        [ "$p" = AeroSpace ] && p="AeroSpace and SwipeAeroSpace"
+        manual "$settings General > Login Items: remove $p"
+    done
+    manual "Log out and back in, for the key repeat"
+}
+
+cmd_bootstrap_macos() {  # cmd_bootstrap_macos <profile>
+    local failed="" todo="" tiler="" login_item="" brew=1
+    head_ "homebrew"
+    macos_homebrew || brew=
+    "$0" link "$1" || failed="$failed link"
+    if [ -n "$brew" ]; then
+        head_ "apps"
+        brew_get cask ghostty Ghostty.app
+        brew_get cask font-roboto-mono-nerd-font "RobotoMonoNerdFont-*.ttf"
+        if brew_has cask firefox Firefox.app || ask "Install Firefox?"; then
+            brew_get cask firefox Firefox.app
+        fi
+    fi
+    # `xset r rate 250 50`, in steps of 15 ms: 17 is 255 ms. A repeat every
+    # 20 ms falls between two steps, 1 (66 per second) is nearer than 2 (33).
+    head_ "key repeat"
+    try key-repeat defaults write -g InitialKeyRepeat -int 17 &&
+    try key-repeat defaults write -g KeyRepeat -int 1 &&
+    # Else a held letter opens the accent menu instead of repeating
+    try key-repeat defaults write -g ApplePressAndHoldEnabled -bool false &&
+    ok "255 ms delay, 66 per second, once logged out and back in"
+    if [ -n "$brew" ]; then head_ "window manager"; macos_tiler; fi
+    head_ "git identity"
+    macos_git
+    head_ "by hand"
+    macos_manual
+
+    info ""
+    [ -z "$todo" ] || { warn "still to do by hand:"; printf '%s' "$todo"; }
+    if [ -n "$failed" ]; then
+        err "bootstrap finished, these failed:$failed"
+        info "  ${D}Their errors are above. Run dot bootstrap again, what is done is skipped${N}"
+        return 1
+    fi
+    ok "bootstrap finished"
 }
 
 # === help ====================================================================
@@ -1482,6 +1802,8 @@ ${B}dot${N} - dotfiles management for Arch, Arch Linux ARM, Ubuntu and macOS
   ${G}dot audit${N} [what]         What this machine really uses: packages, scripts, or all
   ${G}dot state${N}                Regenerate system/state-<distro>.md
   ${G}dot bootstrap${N} [profile]  Chain everything: bare machine to full environment
+                           On macOS: Homebrew, links, key repeat, one window
+                           manager, then the manual steps one by one
 
   ${R}dot help commands${N}        ${R}The manual on every command: what it does, when
                            to use it, what it refuses to do${N}
@@ -1501,9 +1823,9 @@ EOF
 
 # === dispatch ================================================================
 cmd="${1:-help}"; shift 2>/dev/null || true
-# On macOS dot links configs and nothing else: Homebrew, launchd and /etc are
-# set up by hand, as docs/install-macos.md says.
-MACOS_COMMANDS=" link unlink list status st help -h --help "
+# On macOS dot links configs and bootstraps (cmd_bootstrap_macos). The other
+# commands are about pacman, apt, systemd and /etc.
+MACOS_COMMANDS=" link unlink list status st bootstrap help -h --help "
 if [ "$(distro)" = macos ]; then
     case "$MACOS_COMMANDS" in *" $cmd "*) ;; *) die "dot $cmd is Linux only, macOS gets:$MACOS_COMMANDS" ;; esac
 fi

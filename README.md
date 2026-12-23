@@ -13,9 +13,12 @@ MacBook under Omarchy and macOS.
 git clone --recursive https://github.com/noforest/dotfiles.git \
     ~/Documents/programming/github-noforest/dotfiles
 cd ~/Documents/programming/github-noforest/dotfiles
-./dot status      # check what it takes this machine to be
-./dot bootstrap   # it prints the profile and asks before touching anything
+./dot status
+./dot bootstrap
 ```
+
+`dot status` says what it takes this machine to be. On Linux, `dot bootstrap`
+prints the profile and asks before touching anything.
 
 Read the guide of the system first, each has steps to do before and after:
 
@@ -25,7 +28,7 @@ Read the guide of the system first, each has steps to do before and after:
 | Ubuntu | [docs/install-ubuntu.md](docs/install-ubuntu.md) |
 | Any Linux, without root | [docs/install-ubuntu.md](docs/install-ubuntu.md#without-root) |
 | Omarchy on a Mac | [docs/install-omarchy.md](docs/install-omarchy.md) |
-| macOS (`dot link` only, no bootstrap) | [docs/install-macos.md](docs/install-macos.md) |
+| macOS | [docs/install-macos.md](docs/install-macos.md) |
 
 ## Everyday use
 
@@ -76,7 +79,7 @@ else `dot` guesses it from the machine.
 | `laptop` | Laptop running dwm. | laptop, x11-dwm, peripherals, backup, sync |
 | `full` | Everything: development, XFCE, Hyprland, virtualisation. | laptop, x11-dwm, peripherals, backup, sync |
 | `omarchy-mac` | Omarchy on an Apple Silicon MacBook, with dwm's keys. Omarchy owns the desktop. | omarchy-mac |
-| `macos` | macOS itself, with dwm's keys on yabai, AeroSpace, Rift, OmniWM or Paneru. `dot` only links there. | none |
+| `macos` | macOS itself, with dwm's keys on yabai, AeroSpace, Rift, OmniWM or Paneru. `./dot bootstrap` installs it through Homebrew. | none |
 
 `common` and the detected distribution are added to every profile but `nosudo`.
 

@@ -9,72 +9,199 @@ on a tiling window manager. Five are configured, to compare them:
 [OmniWM](https://github.com/OmniNull/OmniWM) and
 [Paneru](https://github.com/karinushka/paneru). **Run one at a time, never two.**
 
-On macOS `dot` only links: `dot link`, `unlink`, `list`, `status` and `help`.
-Homebrew, the services and System Settings are done by hand, below. It picks
-the `macos` profile on its own, which links the `macos`, `git` and `terminal`
-modules.
+`./dot bootstrap` sets it all up, and can be run again at any time. The other
+commands on macOS are `dot link`, `unlink`, `list`, `status` and `help`. `dot`
+picks the `macos` profile on its own, which links the `macos`, `git` and
+`terminal` modules. The shell stays macOS's own zsh.
 
-macOS cannot read Omarchy's encrypted partition, so it needs its own clone.
-Nothing to copy over with scp: clone over HTTPS, and for pushing give this
-system its own SSH key rather than copying Omarchy's.
+## 1. SSH key and clone
 
-## 1. Clone and link
+macOS cannot read Omarchy's encrypted partition, so it needs its own clone, and
+its own SSH key rather than a copy of Omarchy's.
+
+git comes with Apple's command line tools: `xcode-select --install`, or
+Homebrew, whose installer adds them.
 
 ```sh
-xcode-select --install          # git
-# Homebrew: the install command from https://brew.sh
-git clone https://github.com/noforest/dotfiles.git \
-    ~/Documents/programming/github-noforest/dotfiles
-cd ~/Documents/programming/github-noforest/dotfiles
-./dot status                    # expect "distro macos" and "profile macos"
-./dot link
-brew install --cask ghostty font-roboto-mono-nerd-font
+[ -f ~/.ssh/id_ed25519 ] || ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519
+pbcopy < ~/.ssh/id_ed25519.pub
 ```
 
-The font is the one Ghostty's config asks for. The shell stays macOS's own zsh.
+The public key is now in the clipboard. On GitHub, paste it in Settings > SSH
+and GPG keys > New SSH key. Then (the first line answers "Hi" and your account
+name):
 
-## 2. System Settings, for all of them
+```sh
+ssh -T git@github.com
+git clone git@github.com:noforest/dotfiles.git \
+    ~/Documents/programming/github-noforest/dotfiles
+cd ~/Documents/programming/github-noforest/dotfiles
+./dot bootstrap
+```
+
+A clone already made over HTTPS switches to SSH with
+`git remote set-url origin git@github.com:noforest/dotfiles.git`.
+
+The commands of this guide carry no trailing comment on purpose: macOS's zsh
+would pass it to the program.
+
+## 2. What bootstrap does
+
+In this order:
+
+1. Homebrew. If it is missing, asks before running the official installer. Adds
+   `brew shellenv` to `~/.zprofile` unless it is already there.
+2. The links, as `dot link` does.
+3. Ghostty and the font its config asks for, RobotoMono Nerd Font.
+4. Firefox, if you say yes.
+5. The key repeat, see below.
+6. The window manager: one choice out of the five, or none. It installs the
+   chosen one, stops the one that was running, sets the Dock and starts it.
+   None changes nothing. OmniWM is refused below macOS 26.
+7. The git identity, only if the name or the email is missing and you say yes.
+8. The steps macOS only allows by hand, one at a time: it prints where to go in
+   System Settings and waits for `done? [y/N]`. It opens nothing.
+
+It never overwrites: an app already in `/Applications` or known to Homebrew is
+skipped, and nothing is upgraded, reinstalled or forced. A step that fails does
+not stop the next ones. The failures, and the manual steps you answered no to,
+are listed at the end.
+
+What stays manual is the SSH key above, the permissions, a few settings, and
+logging out once for the key repeat. Whatever the window manager:
 
 - Accessibility > Display > **Reduce motion**: Spaces fade instead of
   sliding, the closest macOS gets to dwm's lack of animation.
 - Trackpad > More Gestures > Swipe between full-screen apps: **four fingers**
   for yabai, **off** for the others, which swipe between their own workspaces.
 
-## 3a. yabai
+To set the git identity by hand, create `~/.gitconfig` first. Without that file
+git writes into `~/.config/git/config`, a link into this public repository.
+
+```sh
+touch ~/.gitconfig
+git config --global user.name "Your Name"
+git config --global user.email you@example.com
+```
+
+## 3. Key repeat
+
+The equivalent of `xset r rate 250 50`. bootstrap runs this:
+
+```sh
+defaults write -g InitialKeyRepeat -int 17
+defaults write -g KeyRepeat -int 1
+defaults write -g ApplePressAndHoldEnabled -bool false
+```
+
+macOS counts in steps of 15 ms. The delay is 17 steps, 255 ms. 50 repeats a
+second would be one every 20 ms, which falls between two steps: 1 gives 15 ms
+(about 66 a second), 2 gives 30 ms (33 a second), so 1 is the nearest. The last
+line makes a held letter repeat instead of opening the accent menu.
+
+It takes effect after logging out and back in. To go back to macOS's defaults,
+run this and log out again:
+
+```sh
+defaults delete -g InitialKeyRepeat
+defaults delete -g KeyRepeat
+defaults delete -g ApplePressAndHoldEnabled
+```
+
+## 4. The window managers
+
+To switch, run `./dot bootstrap` again and choose another one. The previous one
+is stopped but stays installed. The sections below do the same by hand, and
+remove each one for good. Before an install by hand, run the
+"Stop" lines of the one that was running. They also remove its login agent, else
+it would be back at the next login. Its `--start-service` or `start` puts the
+agent back.
+
+Every one of them needs Privacy & Security > Accessibility. If the program is not
+listed there, add it with +. On macOS 27 the page has another name: Paneru calls
+it "Device Control and Data Access", Rift and AeroSpace "System & App Protection
+Override" from 27.3.
+
+Three things hold for every removal:
+
+- The configs stay linked and in the repository. Without the program they do
+  nothing.
+- Do not add `--zap` to `brew uninstall`: OmniWM's cask then deletes
+  `~/.config/omniwm`, where the links are. If it happened, `dot link` puts them
+  back.
+- skhd is shared by yabai and AeroSpace. Uninstall it, and untap
+  `asmvik/formulae`, only when neither is left.
+
+### 4a. yabai
 
 yabai tiles the real macOS Spaces, so they are dwm's tags and the four finger
-swipe moves between them as usual.
+swipe moves between them as usual. Left Option is Super. Right Option still
+types `{ [ | ~`. Sending a window to a tag takes you there too: with SIP on,
+yabai moves a window to another Space only by following it.
+
+#### Install
 
 ```sh
 brew install asmvik/formulae/yabai asmvik/formulae/skhd
 defaults write com.apple.dock mru-spaces -bool false && killall Dock
 yabai --start-service
-skhd --start-service            # allow both in Privacy & Security > Accessibility
+skhd --start-service
 ```
 
 Then, by hand:
 
+- Privacy & Security > Accessibility: allow yabai and skhd, then
+  `yabai --restart-service` and `skhd --restart-service`.
 - Mission Control (F3): add Spaces up to 9.
 - Keyboard > Keyboard Shortcuts > Mission Control: turn on "Switch to Desktop
   1" to 9 on Ctrl+1 to 9, and keep Ctrl+Left and Ctrl+Right. With SIP on,
   yabai cannot switch Spaces itself, so skhd presses these.
 - Secure Keyboard Entry (Terminal menu) must stay off, or skhd hears nothing.
 
-Left Option is Super. Right Option still types `{ [ | ~`.
+#### Remove
 
-Sending a window to a tag takes you there too: with SIP on, yabai moves a
-window to another Space only by following it.
-
-**SIP**, only to try what it unlocks (instant Space switch, sending a window
-without following it, opacity). It disables filesystem and debugging
-protections for the whole system and lets yabai inject code into the Dock,
-which runs as you: any program with root rights can then do the same. Undo it
-with `csrutil enable` from recovery.
+Stop:
 
 ```sh
-# Recovery (hold the power button > Options), Utilities > Terminal:
+yabai --stop-service
+yabai --uninstall-service
+skhd --stop-service
+skhd --uninstall-service
+```
+
+Uninstall:
+
+```sh
+brew uninstall yabai
+defaults delete com.apple.dock mru-spaces && killall Dock
+```
+
+And, unless AeroSpace stays:
+
+```sh
+brew uninstall skhd && brew untap asmvik/formulae
+```
+
+Then remove yabai and skhd from Privacy & Security > Accessibility (skhd stays if
+AeroSpace does), and turn the "Switch to Desktop" shortcuts off if you do not
+want them.
+
+#### SIP
+
+Only to try what turning SIP off unlocks (instant Space switch, sending a window
+without following it, opacity). It disables filesystem and debugging
+protections for the whole system and lets yabai inject code into the Dock,
+which runs as you: any program with root rights can then do the same.
+
+In recovery (hold the power button > Options), Utilities > Terminal:
+
+```sh
 csrutil enable --without fs --without debug --without nvram
-# Back in macOS:
+```
+
+Back in macOS:
+
+```sh
 sudo nvram boot-args=-arm64e_preview_abi && sudo reboot
 echo "$(whoami) ALL=(root) NOPASSWD: sha256:$(shasum -a 256 $(which yabai) | cut -d ' ' -f 1) $(which yabai) --load-sa" \
     | sudo tee /private/etc/sudoers.d/yabai
@@ -83,34 +210,71 @@ echo "$(whoami) ALL=(root) NOPASSWD: sha256:$(shasum -a 256 $(which yabai) | cut
 Then uncomment the last two lines of `yabairc`. The hash changes with every
 yabai upgrade: run the `tee` line again after `brew upgrade yabai`.
 
-## 3b. AeroSpace
+To undo it, run `sudo yabai --uninstall-sa` and
+`sudo rm /private/etc/sudoers.d/yabai` before removing yabai, then
+`csrutil enable` from recovery.
+
+### 4b. AeroSpace
 
 AeroSpace ignores macOS Spaces and hides the windows of other workspaces in a
 corner of the screen. Keep a single Space, and give the four finger swipe to
 SwipeAeroSpace, since macOS's own swipe only knows Spaces.
 
+AeroSpace cannot tell left Option from right Option, so its keys are in
+`~/.config/skhd/aerospacerc` and AeroSpace starts skhd with that file. Every new
+window runs `~/.config/aerospace/master`, which lays the workspace out as dwm's
+master and stack: the first window on the left, the others stacked on the right.
+
+#### Install
+
 ```sh
-yabai --stop-service; skhd --stop-service      # if yabai ran before
 brew install --cask nikitabobko/tap/aerospace
-brew install asmvik/formulae/skhd               # holds the keys, AeroSpace starts it
-defaults write com.apple.dock expose-group-apps -bool true && killall Dock
-open -a AeroSpace               # allow it in Privacy & Security > Accessibility
+brew install asmvik/formulae/skhd
 brew install --cask mediosz/tap/swipeaerospace
-open -a SwipeAeroSpace          # Accessibility too, then Fingers: Four in its menu
+defaults write com.apple.dock expose-group-apps -bool true && killall Dock
+open -a AeroSpace
+open -a SwipeAeroSpace
 ```
 
 `expose-group-apps` keeps Mission Control from showing AeroSpace's hidden
-windows as tiny thumbnails. AeroSpace cannot tell left Option from right
-Option, so its keys are in `~/.config/skhd/aerospacerc` and AeroSpace starts
-skhd with that file. If the keys do nothing, allow skhd in Accessibility too.
-Every new window runs `~/.config/aerospace/master`, which lays the workspace
-out as dwm's master and stack: the first window on the left, the others
-stacked on the right.
+windows as tiny thumbnails. Then, by hand:
 
-To go back to yabai: quit AeroSpace and SwipeAeroSpace, remove them from
-General > Login Items, then `pkill -x skhd; yabai --start-service; skhd --start-service`.
+- Privacy & Security > Accessibility: allow AeroSpace and SwipeAeroSpace, then
+  `open -a SwipeAeroSpace`, which quits as long as it is not allowed.
+- Same page: allow skhd, then quit AeroSpace and `open -a AeroSpace`. It starts
+  skhd only once, and skhd gives up without its permission.
+- SwipeAeroSpace's menu > Settings: Number of Fingers on Four, Launch at Login
+  on.
 
-## 3c. Rift
+#### Remove
+
+Stop. Its skhd is no service, hence `pkill`:
+
+```sh
+osascript -e 'quit app "AeroSpace"'
+osascript -e 'quit app "SwipeAeroSpace"'
+pkill -x skhd
+```
+
+Uninstall:
+
+```sh
+brew uninstall --cask aerospace swipeaerospace
+brew untap nikitabobko/tap mediosz/tap
+defaults delete com.apple.dock expose-group-apps && killall Dock
+```
+
+And, unless yabai stays:
+
+```sh
+brew uninstall skhd && brew untap asmvik/formulae
+```
+
+Then remove AeroSpace and SwipeAeroSpace from General > Login Items (when only
+stopping it too, or AeroSpace comes back at the next login), and from Privacy &
+Security > Accessibility, with skhd if yabai does not stay.
+
+### 4c. Rift
 
 Rift has dwm's master and stack built in, tells left Option from right Option
 and swipes between its own workspaces with four fingers, so it needs neither
@@ -118,22 +282,44 @@ skhd nor a helper. It is young (0.9) and mostly one person's work, and its
 release is signed with its author's own certificate, not notarized by Apple:
 upgrade it on purpose, not with every `brew upgrade`.
 
-```sh
-yabai --stop-service; skhd --stop-service; pkill -x skhd   # whatever ran before
-osascript -e 'quit app "AeroSpace"'; osascript -e 'quit app "SwipeAeroSpace"'
-brew install acsandmann/tap/rift
-rift service install && rift service start   # allow rift in Accessibility, then:
-rift service restart
-```
-
-It needs System Settings > Desktop & Dock > **Displays have separate Spaces**
-(on by default). Keep a single Space: Rift's workspaces live inside it. Its
-config hot reloads. Option+P asks once to let Rift control System Events,
+Its config hot reloads. Option+P asks once to let Rift control System Events,
 which sends Cmd+Space to Spotlight.
 
-To leave Rift: `rift service stop`, then start the other one.
+#### Install
 
-## 3d. OmniWM
+```sh
+brew install acsandmann/tap/rift
+rift service start
+```
+
+The second line installs its login agent too.
+
+Then, by hand:
+
+- Privacy & Security > Accessibility: allow rift, then `rift service restart`.
+- Desktop & Dock > **Displays have separate Spaces**: on, the default.
+- Keep a single Space: Rift's workspaces live inside it.
+
+#### Remove
+
+Stop, in this order, Rift refuses to remove an agent that still runs:
+
+```sh
+rift service stop
+rift service uninstall
+```
+
+Uninstall:
+
+```sh
+brew uninstall rift
+brew untap acsandmann/tap
+```
+
+Then remove rift from Privacy & Security > Accessibility. It changed nothing in
+the Dock.
+
+### 4d. OmniWM
 
 OmniWM is the most polished of the five, signed and notarized by Apple, but it
 needs macOS 26 or later. Its dwindle layout gives the first window the left
@@ -141,19 +327,40 @@ half and stacks the next two on the right, a fourth window splits again. Its
 own default shortcuts take Option on both sides, so `settings.luau` clears
 them and `init.luau` binds left Option alone: no skhd.
 
-```sh
-brew install --cask omniwm
-open -a OmniWM     # allow it in Accessibility and Input Monitoring
-```
-
 It checks for updates once a day (`updateChecksEnabled = false` in
 `settings.luau` turns that off). Its Settings window writes into
 `settings.luau`, through the link, so its changes show in `git status`. It
 refuses to start while another tiler runs.
 
-To leave OmniWM: `osascript -e 'quit app "OmniWM"'`.
+#### Install
 
-## 3e. Paneru
+```sh
+brew install --cask omniwm
+open -a OmniWM
+```
+
+Then, by hand:
+
+- Privacy & Security > Accessibility, and Input Monitoring: allow OmniWM in
+  both, then click **Start OmniWM** in its permissions window.
+- Desktop & Dock > **Displays have separate Spaces**: on, the default. OmniWM
+  manages nothing while it is off.
+- OmniWM's settings > General: turn on Start at Login.
+
+#### Remove
+
+Stop, then uninstall:
+
+```sh
+osascript -e 'quit app "OmniWM"'
+brew uninstall --cask omniwm
+```
+
+Then remove OmniWM from General > Login Items if it is there, and from Privacy &
+Security > Accessibility and Input Monitoring. It changed nothing in the Dock
+and used no tap.
+
+### 4e. Paneru
 
 Paneru is a scrolling strip of columns, as on niri: windows sit side by side
 and the strip scrolls, there is no stack. It tells left Option from right
@@ -161,12 +368,27 @@ Option and runs programs from its Lua config, so no skhd. It makes no network
 request at all. Close and Spotlight go through `osascript`, Paneru has neither:
 macOS asks once to let it control System Events.
 
+#### Install
+
 ```sh
 brew install paneru
-paneru install && paneru start   # allow paneru in Accessibility
+paneru start
 ```
 
-To leave Paneru: `paneru stop`.
+The second line installs its login agent too. Then allow paneru in Privacy & Security > Accessibility, and run
+`paneru restart`.
+
+#### Remove
+
+Stop, which removes its login agent as well, then uninstall:
+
+```sh
+paneru uninstall
+brew uninstall paneru
+```
+
+Then remove paneru from Privacy & Security > Accessibility. It changed nothing
+in the Dock and used no tap.
 
 ## Keys
 
