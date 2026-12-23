@@ -1061,6 +1061,7 @@ cmd_yazi_plugins() {
 # up front, so that the first nvim a new machine opens is ready and silent.
 # Every tool it checks for comes from packages/<distro>/nvim.txt.
 cmd_nvim_setup() {
+    trap 'exit 130' INT  # nvim catches Ctrl+C and exits 1, the next step would run
     head_ "nvim-setup"
     if ! command -v nvim >/dev/null; then
         warn "nvim not installed, skipping (dot install first)"
@@ -1699,6 +1700,7 @@ macos_manual() {
 }
 
 cmd_bootstrap_macos() {  # cmd_bootstrap_macos <profile>
+    trap 'exit 130' INT  # brew and nvim catch Ctrl+C, bash would go on
     local profile="$1" failed="" todo="" tiler="" login_item="" brew=1
     head_ "homebrew"
     macos_homebrew || brew=
@@ -1796,7 +1798,7 @@ man_section() {  # man_section <heading, as printed>
     man_render | awk -v h="$1" '
         { plain = $0; gsub(/\033\[[0-9;]*m/, "", plain); gsub(/.\b/, "", plain) }
         plain == h                           { on = 1 }
-        on && plain != h && plain ~ /^[A-Z]/ { exit }
+        on && plain != h && plain ~ /^[A-Z]/ { on = 0 }
         on                                   { print }
     '
 }

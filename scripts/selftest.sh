@@ -271,6 +271,7 @@ import os, pty, re, select, signal, sys, time
 picks, yes = sys.argv[1].split(","), sys.argv[2]
 pid, fd = pty.fork()
 if pid == 0:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)  # ignored when run in the background
     os.execvp(sys.argv[3], sys.argv[3:])
 seen, end = "", time.time() + 60
 while True:
@@ -409,6 +410,11 @@ mac_interrupted() {
         '[ "$(grep "^brew install" "$m/log" | tail -n 1)" = "brew install bat" ]' '! logged "^ya pkg"'
     rm "$m/interrupt-bat"; bootstrap_mac '' .
     check "the next run finishes the job" '[ $rc = 0 ]' '[ -e "$m/brew/formula.bat" ] && [ -e "$m/brew/formula.yazi" ]'
+    # nvim catches it too, and exits 1
+    printf '%s\n' '#!/bin/sh' 'trap "exit 1" INT' 'echo "nvim $*" >> "$MAC/log"' \
+        'case "$*" in *Lazy*) kill -INT 0; sleep 1 ;; esac' > "$m/opt/homebrew/bin/nvim"
+    chmod +x "$m/opt/homebrew/bin/nvim"; bootstrap_mac '' none
+    check "Ctrl+C in nvim-setup too" '[ $rc = 130 ]' '[ "$(grep -c "^nvim .*Lazy" "$m/log")" = 1 ]' '! logged "^ya pkg"'
 }
 mac_broken() {
     new_mac broken; echo service > "$m/run/rift"; : > "$m/broken-ghostty"; : > "$m/broken-yabai"
