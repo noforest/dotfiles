@@ -288,6 +288,8 @@ while True:
     sys.stdout.buffer.write(data)
     sys.stdout.flush()
     seen += re.sub(r"\x1b\[[0-9;]*m", "", data.decode(errors="ignore"))
+    if select.select([fd], [], [], 0.05)[0]:  # a question can come in two pieces
+        continue
     line = seen.rsplit("\n", 1)[-1]
     if re.search(r"\[y/N\]\W*$", line):
         answer = "y" if re.search(yes, line, re.I) else "n"
