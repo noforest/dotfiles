@@ -6,12 +6,12 @@ font-family = RobotoMono Nerd Font
 
 # tmux is driven with Alt, and left Option already belongs to the window
 # manager. So Command is Alt for tmux's keys, as on the Omarchy side of this
-# Mac. Command+C, V, Q, T and N keep their macOS meaning: for tmux's Alt+C (new
+# Mac. Command+C, V, Q, T, N and F keep their macOS meaning: for tmux's Alt+C (new
 # window) and Alt+V (split), use left Option, which no window manager takes with
 # those two. Right Option still types { [ | ~.
 macos-option-as-alt = left
-# Ghostty sends Alt+B and Alt+F for these two on macOS, which tmux binds. Without
-# that they are plain Alt+arrows, which zsh moves by word with.
+# Ghostty sends Alt+B and Alt+F for these two on macOS, and Alt+B is tmux's status
+# bar. Without that they are plain Alt+arrows, which zsh moves by word with.
 keybind = alt+arrow_left=unbind
 keybind = alt+arrow_right=unbind
 keybind = super+b=esc:b
@@ -22,7 +22,6 @@ keybind = super+w=esc:w
 keybind = super+j=esc:j
 keybind = super+k=esc:k
 keybind = super+e=esc:e
-keybind = super+f=esc:f
 keybind = super+r=esc:r
 keybind = super+o=esc:o
 keybind = super+i=esc:i

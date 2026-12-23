@@ -123,15 +123,15 @@ here):
 | Cmd+S, Option+V | Split below, split right |
 | Option+C | New window |
 | Cmd+W | Close the pane |
-| Cmd+E, Cmd+F | yazi, floating session |
+| Cmd+E | yazi |
 | Cmd+O/I | Back and forward in the panes visited |
 | Cmd+B, Cmd+R | Hide the status bar, renumber the windows |
 | Cmd+Shift+1, 2, 6..9 | Send the pane to window N |
 
-Cmd+C, V, Q, T and N keep their macOS meaning, which is why the new window and
+Cmd+C, V, Q, T, N and F (search) keep their macOS meaning, which is why the new window and
 the split to the right are on left Option. Cmd+Shift+3, 4 and 5 stay macOS's
 screenshots. Outside tmux the other Cmd keys above do nothing useful, Ghostty's
-own search (Cmd+F) and select all (Cmd+A) included. To close a Ghostty window
+own select all (Cmd+A) included. To close a Ghostty window
 without tmux, use Option+Shift+C or Ctrl+D.
 
 ## 4. Key repeat
