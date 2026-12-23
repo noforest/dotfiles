@@ -1415,11 +1415,8 @@ ask() {
 }
 
 try() {  # try <label> <command...>: a failure is kept for the summary
-    local label="$1" rc; shift
-    "$@"; rc=$?
-    [ "$rc" != 0 ] || return 0
-    # Ctrl+C: brew catches it and exits 130, bash would go on to the next one
-    [ "$rc" != 130 ] || { err "interrupted. Run dot bootstrap again, what is done is skipped"; exit 130; }
+    local label="$1"; shift
+    "$@" && return 0
     err "$label failed: $*"
     failed="$failed $label"
     return 1
@@ -1700,7 +1697,8 @@ macos_manual() {
 }
 
 cmd_bootstrap_macos() {  # cmd_bootstrap_macos <profile>
-    trap 'exit 130' INT  # brew and nvim catch Ctrl+C, bash would go on
+    # brew and nvim catch Ctrl+C, bash would go on to the next step
+    trap 'err "interrupted. Run dot bootstrap again, what is done is skipped"; exit 130' INT
     local profile="$1" failed="" todo="" tiler="" login_item="" brew=1
     head_ "homebrew"
     macos_homebrew || brew=

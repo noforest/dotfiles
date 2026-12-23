@@ -220,7 +220,7 @@ case "$c $*" in
                 "formula "[!/]*) grep -qxF "$a" packages/macos/*.txt || { echo "no such formula: $a" >&2; exit 1; } ;;
                 *) echo "no such $kind: $a" >&2; exit 1 ;;
             esac
-            [ ! -e "$MAC/interrupt-$n" ] || exit 130
+            [ ! -e "$MAC/interrupt-$n" ] || { trap "" INT; kill -INT 0; exit 130; }  # as brew does
             [ ! -e "$MAC/broken-$n" ] || { echo "$a: download failed" >&2; exit 1; }
             [ "$kind" = cask ] || ln -sf "$MACSTUB" "$MAC/opt/homebrew/bin/$n"
             [ "$n" != yazi ] || ln -sf "$MACSTUB" "$MAC/opt/homebrew/bin/ya"
@@ -406,7 +406,7 @@ mac_terminal() {
 }
 mac_interrupted() {
     new_mac interrupted; : > "$m/interrupt-bat"; bootstrap_mac '' .
-    check "Ctrl+C in an installation stops everything" '[ $rc = 130 ]' 'logged "^brew install bat$"' \
+    check "Ctrl+C in an installation stops everything" '[ $rc = 130 ]' 'grep -q "interrupted. Run dot" "$m/out"' 'logged "^brew install bat$"' \
         '[ "$(grep "^brew install" "$m/log" | tail -n 1)" = "brew install bat" ]' '! logged "^ya pkg"'
     rm "$m/interrupt-bat"; bootstrap_mac '' .
     check "the next run finishes the job" '[ $rc = 0 ]' '[ -e "$m/brew/formula.bat" ] && [ -e "$m/brew/formula.yazi" ]'
@@ -414,7 +414,7 @@ mac_interrupted() {
     printf '%s\n' '#!/bin/sh' 'trap "exit 1" INT' 'echo "nvim $*" >> "$MAC/log"' \
         'case "$*" in *Lazy*) kill -INT 0; sleep 1 ;; esac' > "$m/opt/homebrew/bin/nvim"
     chmod +x "$m/opt/homebrew/bin/nvim"; bootstrap_mac '' none
-    check "Ctrl+C in nvim-setup too" '[ $rc = 130 ]' '[ "$(grep -c "^nvim .*Lazy" "$m/log")" = 1 ]' '! logged "^ya pkg"'
+    check "Ctrl+C in nvim-setup too" '[ $rc = 130 ]' 'grep -q "interrupted. Run dot" "$m/out"' '[ "$(grep -c "^nvim .*Lazy" "$m/log")" = 1 ]' '! logged "^ya pkg"'
 }
 mac_broken() {
     new_mac broken; echo service > "$m/run/rift"; : > "$m/broken-ghostty"; : > "$m/broken-yabai"
