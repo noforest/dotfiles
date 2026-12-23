@@ -1662,7 +1662,7 @@ macos_manual() {
     esac
     manual "$settings Accessibility > Motion (Display on older versions): turn on Reduce motion"
     [ "$tiler" = yabai ] && swipe="four fingers"
-    [ -z "$tiler" ] || manual "$settings Trackpad > More Gestures > Swipe between full-screen apps: $swipe"
+    [ -z "$tiler" ] || manual "$settings Trackpad > More Gestures > Swipe between spaces (full-screen apps on older versions): $swipe"
     case "$tiler" in
         yabai)
             manual "$access yabai and skhd" &&

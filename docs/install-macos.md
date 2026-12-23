@@ -83,7 +83,8 @@ logging out once for the key repeat. Whatever the window manager:
 
 - Accessibility > Motion > **Reduce motion** (Display on older versions): Spaces fade instead of
   sliding, the closest macOS gets to dwm's lack of animation.
-- Trackpad > More Gestures > Swipe between full-screen apps: **four fingers**
+- Trackpad > More Gestures > Swipe between spaces ("full-screen apps" on
+  older versions): **four fingers**
   for yabai, **off** for the others, which swipe between their own workspaces.
 
 To set the git identity by hand, create `~/.gitconfig` first. Without that file
