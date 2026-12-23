@@ -1083,6 +1083,10 @@ cmd_nvim_setup() {
     local skipped=""
     for need in npm:ts_ls,bashls,jsonls,yamlls go:sqls java:jdtls; do
         cmd=${need%%:*}
+        # macOS ships a java that only offers to install Java
+        if [ "$cmd" = java ] && [ "$(distro)" = macos ] && [ "$(command -v java)" = /usr/bin/java ]; then
+            cmd=/usr/libexec/java_home; "$cmd" >/dev/null 2>&1 || cmd=no-java
+        fi
         command -v "$cmd" >/dev/null || skipped="$skipped ${need#*:}"
     done
     [ -z "$skipped" ] || warn "no toolchain, skipped:$skipped"

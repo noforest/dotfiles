@@ -2973,7 +2973,14 @@ require("lazy").setup({
                 -- mason has no arm64 build of it. mason itself is set up by its
                 -- own spec (config = true).
                 local needs = { ts_ls = "npm", bashls = "npm", jsonls = "npm", yamlls = "npm", jdtls = "java", sqls = "go" }
-                local function have(cmd) return vim.fn.executable(cmd) == 1 end
+                local function have(cmd)
+                    -- macOS ships a java that only offers to install Java
+                    if cmd == "java" and vim.fn.has("mac") == 1 and vim.fn.exepath(cmd) == "/usr/bin/java" then
+                        vim.fn.system({ "/usr/libexec/java_home" })
+                        return vim.v.shell_error == 0
+                    end
+                    return vim.fn.executable(cmd) == 1
+                end
                 local ensure = {}
                 for name in pairs(opts.servers) do
                     if (not needs[name] or have(needs[name])) and not (name == "clangd" and have("clangd")) then
