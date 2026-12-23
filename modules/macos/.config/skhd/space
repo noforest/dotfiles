@@ -1,18 +1,71 @@
 #!/bin/sh
 # space <1-9|recent|prev|next>: focus a macOS Space, for skhdrc.
-# yabai does it alone when its scripting addition is loaded (SIP partly off).
-# With SIP on it refuses, so the key macOS itself binds is pressed instead:
-# Ctrl + 1..9 for "Switch to Desktop N" and Ctrl + arrows, both turned on in
-# System Settings > Keyboard > Keyboard Shortcuts > Mission Control.
-yabai -m space --focus "$1" 2>/dev/null && exit 0
-case "$1" in
-    prev) exec skhd -k "ctrl - left" ;;
-    next) exec skhd -k "ctrl - right" ;;
-    recent) n=$(yabai -m query --spaces --space recent | sed -n 's/.*"index":\([0-9]*\).*/\1/p') ;;
-    *) n=$1 ;;
-esac
+# space send <1-9>: take the focused window there.
+#
+# yabai needs its scripting addition for both (SIP partly off). Without it, on
+# macOS 27.3, `space --focus` and `window --space` answer that all went well and
+# do not do it. So the keys macOS itself binds are pressed instead: Ctrl + 1..9
+# for "Switch to Desktop N" and Ctrl + arrows, all turned on in System Settings >
+# Keyboard > Keyboard Shortcuts > Mission Control.
+PATH=/opt/homebrew/bin:/usr/local/bin:$PATH
+addition=/Library/ScriptingAdditions/yabai.osax   # there once --load-sa has run
+
+# "Switch to Desktop N" does not count full screen apps, yabai's index does.
+index() { # <N>: yabai's index of Desktop N
+    yabai -m query --spaces | jq -r --argjson n "$1" \
+        '[.[] | select(."is-native-fullscreen" | not)][$n - 1].index // empty'
+}
 # Key codes of the top row 1 to 9, which on a French Mac read & é " ' ( § è ! ç.
-set -- 0x12 0x13 0x14 0x15 0x17 0x16 0x1A 0x1C 0x19
-case "$n" in [1-9]) ;; *) exit 1 ;; esac
-shift $((n - 1))
-exec skhd -k "ctrl - $1"
+desktop() { # <N>: press Ctrl + N
+    case $1 in [1-9]) ;; *) return 1 ;; esac
+    n=$1
+    set -- 0x12 0x13 0x14 0x15 0x17 0x16 0x1A 0x1C 0x19
+    shift $((n - 1))
+    skhd -k "ctrl - $1"
+}
+current() { yabai -m query --spaces --space | jq .index; }
+
+# Tell the Dock that a window is being dragged (1) or no longer is (2): the
+# window then follows the switch, as when one holds it with the mouse. A private
+# call, found in https://github.com/mikker/Dinky/issues/96 for macOS 27.3.
+drag() {
+    osascript -l JavaScript -e 'function run(a) {
+        ObjC.import("ApplicationServices")
+        ObjC.bindFunction("CoreDockSendDragWindowMessage", ["void", ["int", "unsigned int"]])
+        $.CoreDockSendDragWindowMessage(Number(a[0]), Number(a[1]))
+    }' "$1" "$2" >/dev/null
+}
+
+if [ "$1" = send ]; then
+    target=$(index "$2")
+    [ -n "$target" ] && [ "$target" != "$(current)" ] || exit 0
+    [ ! -e "$addition" ] || exec yabai -m window --space "$target"
+    [ "$(yabai -m query --spaces --space | jq '."is-native-fullscreen"')" = false ] || exit 0
+    window=$(~/.config/yabai/win id)
+    [ -n "$window" ] || exit 1
+    # Never leave without the second message: the Dock would go on believing in
+    # the drag, and refuse the trackpad's swipes.
+    trap 'drag 2 "$window"; sleep 0.2; ~/.config/yabai/master' EXIT
+    trap 'exit 1' HUP INT TERM
+    drag 1 "$window"
+    desktop "$2"
+    i=0
+    while [ "$i" -lt 20 ] && [ "$(current)" != "$target" ]; do sleep 0.05; i=$((i + 1)); done
+    exit 0
+fi
+
+if [ -e "$addition" ]; then
+    case $1 in [1-9]) target=$(index "$1") ;; *) target=$1 ;; esac
+    [ -n "$target" ] && exec yabai -m space --focus "$target"
+    exit 1
+fi
+case $1 in
+    prev) skhd -k "ctrl - left" ;;
+    next) skhd -k "ctrl - right" ;;
+    recent)
+        # Its number without the full screen apps
+        recent=$(yabai -m query --spaces --space recent | jq .index)
+        desktop "$(yabai -m query --spaces | jq --argjson i "${recent:-0}" \
+            '[.[] | select(.index <= $i and (."is-native-fullscreen" | not))] | length')" ;;
+    *) desktop "$1" ;;
+esac

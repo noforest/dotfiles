@@ -1,0 +1,210 @@
+#!/bin/sh
+# dwm's master and stack, which yabai lacks: the first window on the left half,
+# the others stacked on the right. Run by yabairc's signals and by skhdrc.
+#
+#   master          after a change of windows, else only remember their order
+#   master tab      the same for a change of title, which is all yabai says of a
+#                   switch of tab. Leaves at once for a window already known.
+#   master created  a new window of a program with native tabs, that yabairc keeps
+#                   yabai from tiling: a tab joins its window, the rest is tiled
+#   master ratio    the master's width was changed, remember it
+#   master tile     Option + T: moves nothing if all is in place already
+#   master force    lay everything out again
+#
+# The windows really on screen are compared with those of the last run. That is
+# also what copes with two things yabai does not see:
+#   - native tabs (Ghostty, Finder): each tab is a window, macOS takes the hidden
+#     ones off the Space. All those of a window share one tile, with yabai's own
+#     stacking, so that nothing moves when one opens, closes or is chosen.
+#     yabai forgets the hidden ones on a change of Space, they are put back.
+#   - macOS 27, where a closed or hidden window can leave a hole.
+PATH=/opt/homebrew/bin:/usr/local/bin:$PATH
+export LC_ALL=C
+dir=${TMPDIR:-/tmp}
+
+# Titles can change many times a second (a spinner), also in a hidden tab or a
+# floating window: go on only for one to tile that is not known yet
+if [ "$1" = tab ] && [ -z "$YABAI_MASTER_LOCKED" ]; then
+    ! grep -qE "^(float )?$YABAI_WINDOW_ID " "$dir"/yabai-master.[0-9]* 2>/dev/null || exit 0
+    sleep 0.1
+    yabai -m query --windows --window "$YABAI_WINDOW_ID" 2>/dev/null | jq -e '."is-visible" and ."can-move"
+        and .subrole == "AXStandardWindow"' >/dev/null || exit 0
+    yabai -m query --spaces --space | jq -e '.type != "float" and (."is-native-fullscreen" | not)' >/dev/null || exit 0
+fi
+
+# One at a time: signals come in bursts
+if [ -z "$YABAI_MASTER_LOCKED" ]; then
+    export YABAI_MASTER_LOCKED=1
+    exec lockf -k -t 5 "$dir/yabai-master.lock" "$0" "$@"
+fi
+[ "$1" = tile ] || [ "$1" = ratio ] || sleep 0.1   # a tab comes before the one it hides has gone
+
+space=$(yabai -m query --spaces --space) || exit 0
+eval "$(printf '%s' "$space" | jq -r '"id=\(.id) index=\(.index) layout=\(.type) fullscreen=\(."is-native-fullscreen")"')"
+[ "$fullscreen" = false ] || exit 0
+rebuild=""
+[ "$1" != force ] || rebuild=1
+if [ "$1" = tile ] && [ "$layout" != bsp ]; then layout=bsp; rebuild=1; fi
+[ "$layout" != float ] || exit 0
+state=$dir/yabai-master.$id
+
+# The windows of this Space to tile, "id pid width split child x y stack", from left to
+# right and top to bottom
+tiled() {
+    yabai -m query --windows --space "$index" | jq -r '
+        map(select(."is-visible" and ."root-window" and ."can-move"
+            and .subrole == "AXStandardWindow" and .level == 0
+            and (."is-floating" or ."is-sticky" or ."is-minimized" | not)))
+        | sort_by(.frame.x, .frame.y, ."stack-index")[]
+        | "\(.id) \(.pid) \(.frame.w) \(."split-type") \(."split-child") \(.frame.x | round) \(.frame.y | round) \(."stack-index")"'
+}
+ids() { cut -d ' ' -f 1; }
+# A hidden tab is on no Space, yabai then says the one in view. Any other one
+# means that the window was sent there and has its tile there.
+has_tile() {
+    yabai -m query --windows --window "$1" 2>/dev/null |
+        jq -e --argjson s "$index" '."split-child" != "none" and .space == $s' >/dev/null
+}
+# Two windows in one tile, or one below the master: a tile was dropped on the
+# side of another, or a tab was dragged out
+messy() {
+    printf '%s\n' "$1" | awk 'NR == 1 { x = $6 } NR > 1 && $6 < x + 50 { bad = 1 }
+        seen[$6 " " $7]++ { bad = 1 } END { exit !bad }'
+}
+
+ratio=$(awk '$1 == "ratio" && $2 >= 0.1 && $2 < 0.9 { print $2 }' "$state" 2>/dev/null)
+old=$(grep '^[0-9]' "$state" 2>/dev/null)
+tabs=$(grep '^tab ' "$state" 2>/dev/null)   # "tab hidden shown"
+
+# Floating windows: a tab has the frame of the one it hides, join it there. A new
+# window that is no tab is tiled. The others are floating on purpose.
+floats=""
+for f in $(yabai -m query --windows --space "$index" | jq -r '.[] | select(."is-visible" and ."is-floating"
+        and ."root-window" and ."can-move" and .subrole == "AXStandardWindow" and .level == 0)
+        | "\(.id):\(.pid):\(.frame.x | round):\(.frame.w | round)"'); do
+    IFS=: read -r w pid x width <<END
+$f
+END
+    for gone in $(printf '%s\n' "$old" | awk -v p="$pid" '$2 == p { print $1 }'); do
+        yabai -m query --windows --window "$gone" 2>/dev/null | jq -e --argjson x "$x" --argjson w "$width" \
+            --argjson s "$index" --arg new "$([ "$1" = created ] && echo "$YABAI_WINDOW_ID")" --arg id "$w" '
+            (."is-visible" | not) and ."split-child" != "none" and .space == $s and ($new == $id or
+            ((.frame.x - $x | fabs) < 3 and (.frame.w - $w | fabs) < 3))' >/dev/null || continue
+        yabai -m window "$gone" --stack "$w" && continue 2
+    done
+    if [ "$1" = created ] && [ "$w" = "$YABAI_WINDOW_ID" ]; then yabai -m window "$w" --toggle float
+    else floats="$floats
+float $w "; fi
+done
+
+now=$(tiled)
+count=$(printf '%s\n' "$now" | grep -c .)
+save() { printf 'ratio %s\n%s\n%s%s\n' "${ratio:-0.5}" "$1" "$tabs" "$floats" > "$state"; }
+finish() { # <order>: put the hidden tabs back in the tile of their window, and leave
+    kept=""
+    while read -r _ hidden shown; do
+        [ -n "$shown" ] || continue
+        ! printf '%s\n' "$1" | grep -q "^$hidden " || continue
+        tab=$(yabai -m query --windows --window "$hidden" 2>/dev/null) || continue   # closed
+        kept="$kept
+tab $hidden $shown"
+        printf '%s\n' "$1" | grep -q "^$shown " || continue
+        [ "$(printf '%s' "$tab" | jq -r '."split-child"')" != none ] || yabai -m window "$shown" --stack "$hidden"
+    done <<END
+$tabs
+END
+    tabs=${kept#?}
+    save "$1"
+    exit 0
+}
+
+if [ "$(printf '%s\n' "$now" | ids | sort)" = "$(printf '%s\n' "$old" | ids | sort)" ]; then
+    # Same windows: keep their order, they may have been swapped
+    if [ -z "$rebuild" ] && [ "$layout" = bsp ]; then
+        if [ "$1" = tile ] && [ "$count" -gt 1 ] && messy "$now"; then rebuild=1
+        elif [ "$1" = ratio ]; then
+            width=$(yabai -m query --displays --display | jq .frame.w)
+            ratio=$(printf '%s\n' "$now" | awk -v w="$width" -v r="${ratio:-0.5}" '
+                NR == 1 && $4 == "vertical" && $3 < w * 0.9 { r = $3 / w } END { printf "%.4f", r }')
+        fi
+        [ -n "$rebuild" ] || old=$now
+    fi
+    [ -n "$rebuild" ] || [ "$1" = tile ] || finish "$old"
+fi
+
+# A window that left gives its place to a new one of the same program, which is
+# what a tab does. The other new ones go last, as yabai puts them. Lines "pair"
+# say who replaced whom, "lost" who left for good, "loose" who came into view in
+# the tile of another: that one was a tab, dragged out to a window of its own.
+plan=$(printf '%s\n--\n%s\n' "$old" "$now" | awk '
+    $1 == "--" { new = 1; next }
+    !NF { next }
+    !new { was[++n] = $1; pid[$1] = $2; known[$1] = 1; next }
+    { here[$1] = 1; line[$1] = $0; if (!known[$1]) { fresh[++m] = $1; owner[$1] = $2 } }
+    END {
+        for (i = 1; i <= n; i++) {
+            w = was[i]
+            if (here[w]) { print line[w]; continue }
+            for (j = 1; j <= m; j++) if (!used[j] && owner[fresh[j]] == pid[w]) break
+            if (j > m) { print "lost", w; continue }
+            used[j] = 1; print line[fresh[j]]; print "pair", w, fresh[j]
+        }
+        for (j = 1; j <= m; j++) if (!used[j]) {
+            print "plus"
+            print line[fresh[j]]
+            split(line[fresh[j]], f, " "); if (f[8] > 0) print "loose", fresh[j]
+        }
+    }')
+order=$(printf '%s\n' "$plan" | grep -v '^[pl]')
+
+# What follows acts on the Space in view: leave if it is no longer this one
+[ "$(yabai -m query --spaces --space | jq .id)" = "$id" ] || exit 0
+# The tabs hidden by one that left now belong to the one that took its place
+tabs=$(printf '%s\n--\n%s\n' "$plan" "$tabs" | awk '
+    $1 == "--" { rest = 1; next }
+    !rest && $1 == "pair" { by[$2] = $3; print "tab", $2, $3 }
+    rest && $1 == "tab" { print "tab", $2, ($3 in by) ? by[$3] : $3 }')
+save "$order"
+
+if [ -z "$rebuild" ]; then
+    while read -r what gone new; do
+        case $what in
+            pair) printf '%s\n' "$now" | awk -v w="$new" '$1 == w && $5 != "none" && $8 > 0 { ok = 1 } END { exit !ok }' ||
+                ! has_tile "$gone" || yabai -m window "$gone" --stack "$new" ;;
+            lost) ! has_tile "$gone" || rebuild=1 ;;
+            loose) [ "$layout" != bsp ] || rebuild=1 ;;
+        esac
+    done <<END
+$plan
+END
+    # On screen without a tile
+    ! tiled | awk '$5 == "none" { none = 1 } END { exit !none }' || rebuild=1
+    # Only a tab for another: nothing has to move
+    [ -n "$rebuild" ] || [ "$1" = tile ] || printf '%s\n' "$plan" | grep -qE '^(plus|lost)' || finish "$order"
+fi
+
+# Setting the layout makes yabai start over with what is on screen, in an order
+# of its own: each window then goes back to its place, the last one first.
+if [ -n "$rebuild" ]; then
+    yabai -m space "$index" --layout "$layout"
+    for w in $(printf '%s\n' "$order" | ids | sed '1!G;h;$!d'); do
+        i=1
+        while [ "$i" -lt "$count" ] && yabai -m window "$w" --swap prev 2>/dev/null; do i=$((i + 1)); done
+    done
+fi
+[ "$layout" = bsp ] && [ "$count" -gt 1 ] || finish "$order"
+
+# Left and right for the master's split, top and bottom for all those of the
+# stack. The last two windows share one, so read them again after each change.
+master=$(printf '%s\n' "$order" | ids | head -n 1)
+[ "$(tiled | awk -v m="$master" '$1 == m { print $4 }')" != horizontal ] || yabai -m window "$master" --toggle split
+i=1
+while [ "$count" -gt 2 ] && [ "$i" -lt "$count" ]; do
+    w=$(tiled | awk -v m="$master" '$1 != m && $4 == "vertical" { print $1; exit }')
+    [ -n "$w" ] || break
+    yabai -m window "$w" --toggle split
+    i=$((i + 1))
+done
+yabai -m space "$index" --balance x-axis   # equal heights in the stack
+yabai -m window "$master" --ratio "abs:${ratio:-0.5}"
+finish "$order"

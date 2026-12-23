@@ -4,27 +4,28 @@
 # The top row goes by key code, whatever the layout prints on it:
 #   0x12 0x13 0x14 0x15 0x17 0x16 0x1A 0x1C 0x19 0x1D  =  & é " ' ( § è ! ç à
 # , and ; are 0x2E and 0x2B on a French Mac. `skhd -o` prints any key's code.
-# A Space is a dwm tag. `space` falls back on macOS's own Space shortcuts when
-# yabai cannot switch Spaces itself (SIP on).
+# A Space is a dwm tag. `space` presses macOS's own Space shortcuts, since
+# yabai cannot switch Spaces itself with SIP on. `master` (~/.config/yabai) is told of
+# what moves a window without any signal from yabai.
 
 # Windows of the current Space
-lalt - j : yabai -m window --focus next || yabai -m window --focus first
-lalt - k : yabai -m window --focus prev || yabai -m window --focus last
-lalt + shift - j : yabai -m window --swap next || yabai -m window --swap first
-lalt + shift - k : yabai -m window --swap prev || yabai -m window --swap last
-# mfact: move the largest window's free edge
-lalt - h : yabai -m window largest --resize right:-50:0 || yabai -m window largest --resize left:50:0
-lalt - l : yabai -m window largest --resize right:50:0 || yabai -m window largest --resize left:-50:0
-lalt + shift - c : yabai -m window --close
-lalt + shift - space : yabai -m window --toggle float --grid 6:6:1:1:4:4
+lalt - j : ~/.config/yabai/win next
+lalt - k : ~/.config/yabai/win prev
+lalt + shift - j : ~/.config/yabai/win swap next
+lalt + shift - k : ~/.config/yabai/win swap prev
+# mfact
+lalt - h : yabai -m window first --ratio rel:-0.05; sleep 0.2; ~/.config/yabai/master ratio
+lalt - l : yabai -m window first --ratio rel:0.05; sleep 0.2; ~/.config/yabai/master ratio
+lalt + shift - c : ~/.config/yabai/win do --close
+lalt + shift - space : ~/.config/yabai/win do --toggle float --grid 6:6:1:1:4:4; ~/.config/yabai/master
 
-# Layouts: tile, monocle, floating, master on top
-lalt - t : yabai -m space --layout bsp
+# Layouts: tile, monocle, floating, master on top (and back)
+lalt - t : ~/.config/yabai/master tile
 lalt - m : yabai -m space --layout stack
 lalt - f : yabai -m space --layout float
-lalt + shift - t : yabai -m space --rotate 90
+lalt + shift - t : yabai -m query --windows --window first | grep -q '"split-type":"vertical"' && yabai -m space --rotate 270 || yabai -m space --rotate 90
 
-# Tags: view, send (the window follows when SIP is on, yabai cannot do better)
+# Tags: view, send (with SIP on you go there with the window)
 lalt - 0x12 : ~/.config/skhd/space 1
 lalt - 0x13 : ~/.config/skhd/space 2
 lalt - 0x14 : ~/.config/skhd/space 3
@@ -34,15 +35,15 @@ lalt - 0x16 : ~/.config/skhd/space 6
 lalt - 0x1A : ~/.config/skhd/space 7
 lalt - 0x1C : ~/.config/skhd/space 8
 lalt - 0x19 : ~/.config/skhd/space 9
-lalt + shift - 0x12 : yabai -m window --space 1 2>/dev/null || yabai -m window --space 1 --focus
-lalt + shift - 0x13 : yabai -m window --space 2 2>/dev/null || yabai -m window --space 2 --focus
-lalt + shift - 0x14 : yabai -m window --space 3 2>/dev/null || yabai -m window --space 3 --focus
-lalt + shift - 0x15 : yabai -m window --space 4 2>/dev/null || yabai -m window --space 4 --focus
-lalt + shift - 0x17 : yabai -m window --space 5 2>/dev/null || yabai -m window --space 5 --focus
-lalt + shift - 0x16 : yabai -m window --space 6 2>/dev/null || yabai -m window --space 6 --focus
-lalt + shift - 0x1A : yabai -m window --space 7 2>/dev/null || yabai -m window --space 7 --focus
-lalt + shift - 0x1C : yabai -m window --space 8 2>/dev/null || yabai -m window --space 8 --focus
-lalt + shift - 0x19 : yabai -m window --space 9 2>/dev/null || yabai -m window --space 9 --focus
+lalt + shift - 0x12 : ~/.config/skhd/space send 1
+lalt + shift - 0x13 : ~/.config/skhd/space send 2
+lalt + shift - 0x14 : ~/.config/skhd/space send 3
+lalt + shift - 0x15 : ~/.config/skhd/space send 4
+lalt + shift - 0x17 : ~/.config/skhd/space send 5
+lalt + shift - 0x16 : ~/.config/skhd/space send 6
+lalt + shift - 0x1A : ~/.config/skhd/space send 7
+lalt + shift - 0x1C : ~/.config/skhd/space send 8
+lalt + shift - 0x19 : ~/.config/skhd/space send 9
 lalt - tab : ~/.config/skhd/space recent
 lalt - a : ~/.config/skhd/space prev
 lalt - z : ~/.config/skhd/space next
@@ -52,8 +53,8 @@ lalt - 0x1D : skhd -k "ctrl - up"
 # Monitors
 lalt - 0x2E : yabai -m display --focus prev || yabai -m display --focus last
 lalt - 0x2B : yabai -m display --focus next || yabai -m display --focus first
-lalt + shift - 0x2E : yabai -m window --display prev --focus || yabai -m window --display last --focus
-lalt + shift - 0x2B : yabai -m window --display next --focus || yabai -m window --display first --focus
+lalt + shift - 0x2E : ~/.config/yabai/win do --display prev --focus || ~/.config/yabai/win do --display last --focus
+lalt + shift - 0x2B : ~/.config/yabai/win do --display next --focus || ~/.config/yabai/win do --display first --focus
 
 # Apps: dmenu is Spotlight, the screenshot is macOS's own tool
 lalt + shift - return : open -na Ghostty

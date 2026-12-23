@@ -3,10 +3,11 @@
 # Written for SIP left on: no scripting addition, so no opacity, no shadows,
 # no instant Space switch. See docs/install-macos.md.
 
-# dwm has no bsp, the closest is: the first window keeps the left half, each
-# new one splits the focused window on its right or below.
+# yabai only has bsp: each new window splits the last one, and the `master`
+# script next to this file makes dwm's master (left) and stack (right) of it.
 yabai -m config layout bsp
 yabai -m config window_placement second_child
+yabai -m config window_insertion_point last
 yabai -m config split_ratio 0.50   # dwm's mfact
 yabai -m config auto_balance off
 
@@ -19,9 +20,27 @@ yabai -m config mouse_drop_action swap
 
 # Windows with a minimum size larger than a tile overflow it and get cut off,
 # whatever the tiler: they float instead. Both names, English and French.
+yabai -m rule --remove tabs 2>/dev/null
 yabai -m rule --add app="^(App Store|System Settings|Réglages Système|System Information|Informations système|Calculator|Calculette|Archive Utility|Utilitaire d’archive|Font Book|Livre des polices|Photo Booth|FaceTime|Activity Monitor|Moniteur d’activité)$" manage=off
-yabai -m rule --add title="^(Settings|Preferences|Réglages|Préférences)" manage=off
+yabai -m rule --add title="^(Settings|Preferences|Réglages|Préférences)$" manage=off
 yabai -m rule --apply
+# Native tabs: each is a window to yabai, which would tile it as one more and move
+# everything. `master created` puts it where it belongs. Added after --apply, so
+# that it only touches the windows to come.
+tabbed="^Ghostty$"
+yabai -m rule --add label=tabs app="$tabbed" manage=off
+
+# Labels, so that running this file again replaces the signals
+for event in window_destroyed window_focused window_minimized window_deminimized \
+    application_hidden application_visible application_terminated space_changed; do
+    yabai -m signal --add event=$event label=master_$event action="$HOME/.config/yabai/master"
+done
+yabai -m signal --add event=window_created label=master_window_created app!="$tabbed" action="$HOME/.config/yabai/master"
+yabai -m signal --add event=window_created label=master_created app="$tabbed" action="$HOME/.config/yabai/master created"
+yabai -m signal --add event=window_title_changed label=master_tab action="$HOME/.config/yabai/master tab"
+# The layout set above starts every Space over: forget what `master` knew of them
+rm -f "${TMPDIR:-/tmp}"/yabai-master.[0-9]*
+"$HOME/.config/yabai/master" force
 
 # Only with SIP partly off (docs/install-macos.md): load the scripting addition at start and
 # after every Dock restart.

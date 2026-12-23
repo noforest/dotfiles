@@ -412,7 +412,7 @@ mac_names() {
     echo 27.1.2 > "$m/version"; bootstrap_mac 1 "$most"
     check "macOS 27: its new name" 'grep -q "Device Control and Data Access: allow yabai and skhd" "$m/out"' '! grep -qE "Bypass|SIP on|may never list" "$m/out"'
     echo 27.3 > "$m/version"; bootstrap_mac 1 "$most"
-    check "macOS 27.3: its next one, and what yabai lost" 'grep -q "Protection Override: allow yabai and skhd" "$m/out"' 'grep -q "Bypass System" "$m/out" && grep -q "with SIP on" "$m/out"'
+    check "macOS 27.3: its next one" 'grep -q "Protection Override: allow yabai and skhd" "$m/out"' 'grep -q "Bypass System" "$m/out"'
 }
 mac_interrupted() {
     new_mac interrupted; : > "$m/interrupt-bat"; bootstrap_mac '' .

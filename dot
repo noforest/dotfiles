@@ -1571,8 +1571,6 @@ macos_tiler() {
     local a v p choice procs keep stop="" alive
     [ -t 0 ] || { info "  ${D}no terminal to ask on, none${N}"; return 0; }
     info "  1) yabai   2) AeroSpace   3) Rift   4) OmniWM (macOS 26)   5) Paneru"
-    [ "$(macos_version)" -lt 2703 ] ||
-        warn "since macOS 27.3 yabai cannot send a window to another Space (Option+Shift+1..9) with SIP on"
     while :; do
         printf '  Which one? [1-5, Enter for none] '
         read -r a || { info ""; return 0; }

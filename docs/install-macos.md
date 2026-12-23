@@ -128,6 +128,8 @@ here):
 | Cmd+O/I | Back and forward in the panes visited |
 | Cmd+B, Cmd+R | Hide the status bar, renumber the windows |
 | Cmd+Shift+1, 2, 6..9 | Send the pane to window N |
+| Prefix then J | Send the pane to the window whose number you type |
+| Cmd+`,` Cmd+`;` | In nvim, move the buffer |
 
 Cmd+C, V, Q, T, N and F (search) keep their macOS meaning, which is why the new window and
 the split to the right are on left Option. Cmd+Shift+3, 4 and 5 stay macOS's
@@ -200,11 +202,16 @@ Three things hold for every removal:
 
 yabai tiles the real macOS Spaces, so they are dwm's tags and the four finger
 swipe moves between them as usual. Left Option is Super. Right Option still
-types `{ [ | ~`. Sending a window to a tag takes you there too: with SIP on,
-yabai moves a window to another Space only by following it. **From macOS 27.3 it
-cannot at all**: macOS refuses without an error, so Left Option+Shift+1 to 9 do
-nothing ([yabai #2853](https://github.com/asmvik/yabai/issues/2853)). The others
-have workspaces of their own and do not depend on that.
+types `{ [ | ~`. Sending a window to a tag takes you there too: macOS 27.3 refuses
+yabai's own way without an error ([yabai #2853](https://github.com/asmvik/yabai/issues/2853)),
+so `~/.config/skhd/space` tells the Dock that the window is being dragged, presses
+Ctrl+N and the window follows. That is a private call ([found here](https://github.com/mikker/Dinky/issues/96)),
+an update of macOS may break it. The others have workspaces of their own and do
+not depend on that.
+
+`~/.config/yabai/master` gives yabai dwm's layout: the first window on the left,
+the others stacked on the right. It also puts native tabs (Ghostty, Finder) in
+the place of the tab they hide, which yabai takes for one more window.
 
 #### Install
 
@@ -222,7 +229,7 @@ Then, by hand:
 - Mission Control (F3): add Spaces up to 9.
 - Keyboard > Keyboard Shortcuts > Mission Control: turn on "Switch to Desktop
   1" to 9 on Ctrl+1 to 9, and keep Ctrl+Left and Ctrl+Right. With SIP on,
-  yabai cannot switch Spaces itself, so skhd presses these.
+  skhd presses these to switch Spaces and to send a window.
 - Secure Keyboard Entry (Ghostty and Terminal menus) must stay off, or skhd hears nothing.
 
 #### Remove
@@ -463,8 +470,8 @@ in the Dock and used no tap.
 |---|---|---|---|---|---|
 | 1..9 (`& é " ' ( § è ! ç`), with Shift | Space, send the window | Workspace, send the window | Same | Same | Same |
 | J/K, Shift+J/K | Focus, swap, wrapping | Same | Focus, swap (Shift+H/L across master and stack) | Focus in reading order, move | Focus, swap, wrapping |
-| H/L | Resize the largest window | Resize the focused window | Master width | Resize the focused window | Column width |
-| T, M, F, Shift+T | bsp, monocle, float, rotate | Master and stack, accordion, -, flip | Master and stack, monocle, float, - | Dwindle, fullscreen, scrolling strip, - | Even columns, full width, -, - |
+| H/L | Master width | Resize the focused window | Master width | Resize the focused window | Column width |
+| T, M, F, Shift+T | Master and stack, monocle, float, master on top | Master and stack, accordion, -, flip | Master and stack, monocle, float, - | Dwindle, fullscreen, scrolling strip, - | Even columns, full width, -, - |
 | Shift+Space, Shift+C | Float the window, close | Same | Same | Same | Same |
 | Tab, A/Z | Previous Space, Space left/right | Same, wrapping | Same, wrapping | Same, wrapping | Same, wrapping |
 | à | Mission Control | - | - | - | - |
@@ -472,8 +479,8 @@ in the Dock and used no tap.
 | Shift+Return, P, G, E | Ghostty, Spotlight, Firefox, Finder | Same | Same | Ghostty, OmniWM's app palette, Firefox, Finder | Same as Rift |
 | Shift+S | Screenshot (Cmd+Shift+5) | Same | Same | Same | Same |
 
-yabai splits the focused window in two (bsp), it has no master and stack.
-AeroSpace gets one from the `master` script, Rift has its own. OmniWM's
+yabai and AeroSpace have no master and stack of their own, each gets one from a
+`master` script. Rift has its own. OmniWM's
 dwindle is one up to three windows, Paneru's strip has none. An app that
 cannot shrink below its minimum size (App Store, System Settings) overflows its
 tile under any of them, so every config floats those apps.

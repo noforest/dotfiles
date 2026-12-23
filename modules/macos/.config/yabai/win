@@ -1,0 +1,38 @@
+#!/bin/sh
+# win <next|prev>       focus the next window, tiled or in monocle, wrapping
+# win swap <next|prev>  swap with it
+# win do <arguments>    yabai -m window <the focused one> <arguments>
+# win id                print the focused window
+#
+# After a switch of native tab, yabai goes on believing that the hidden one has
+# the focus, and would act on it. So the window is found here.
+PATH=/opt/homebrew/bin:/usr/local/bin:$PATH
+
+windows=$(yabai -m query --windows --space | jq -c 'map(select(."is-visible" and ."has-ax-reference"))') || exit 1
+me=$(printf '%s' "$windows" | jq -r '[.[] | select(."has-focus")][0].id // empty')
+if [ -z "$me" ]; then
+    # yabai lists from front to back: the first one of the program in front
+    pid=$(lsappinfo info -only pid "$(lsappinfo front)" | tr -cd '0-9')
+    me=$(printf '%s' "$windows" | jq -r --argjson p "${pid:-0}" '[.[] | select(.pid == $p)][0].id // empty')
+fi
+neighbour() { # <next|prev>
+    step=1; [ "$1" != prev ] || step=-1
+    printf '%s' "$windows" | jq -r --argjson me "${me:-0}" --argjson step "$step" '
+        map(select(."split-child" != "none"))
+        | sort_by((.frame.x | round), (.frame.y | round), ."stack-index") | map(.id)
+        | index($me) as $i
+        | if length == 0 then empty elif $i == null then .[0] else .[($i + $step) % length] end'
+}
+
+case $1 in
+    id) [ -n "$me" ] && echo "$me" ;;
+    do) shift; [ -n "$me" ] && yabai -m window "$me" "$@" ;;
+    swap)
+        other=$(neighbour "$2")
+        [ -n "$me" ] && [ -n "$other" ] && [ "$me" != "$other" ] || exit 1
+        yabai -m window "$me" --swap "$other"
+        sleep 0.2; ~/.config/yabai/master ;;
+    *)
+        other=$(neighbour "$1")
+        [ -z "$other" ] || yabai -m window --focus "$other" ;;
+esac

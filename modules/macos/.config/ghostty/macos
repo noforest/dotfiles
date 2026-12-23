@@ -25,6 +25,10 @@ keybind = super+e=esc:e
 keybind = super+r=esc:r
 keybind = super+o=esc:o
 keybind = super+i=esc:i
+# nvim's Alt+, and Alt+; (move the buffer): left Option has them for the screens.
+# Command+, no longer opens Ghostty's settings, its menu still does.
+keybind = super+,=esc:,
+keybind = super+;=esc:;
 # With Shift: swap the windows, rotate the panes
 keybind = super+shift+a=esc:A
 keybind = super+shift+z=esc:Z
@@ -40,7 +44,8 @@ keybind = super+digit_6=esc:-
 keybind = super+digit_7=esc:è
 keybind = super+digit_8=esc:_
 keybind = super+digit_9=esc:ç
-# With Shift, move the pane to window N. macOS keeps 3, 4 and 5, its screenshots.
+# With Shift, move the pane to window N. macOS keeps 3, 4 and 5, its
+# screenshots: tmux's prefix then J asks for the window instead.
 keybind = super+shift+digit_1=esc:1
 keybind = super+shift+digit_2=esc:2
 keybind = super+shift+digit_6=esc:6
