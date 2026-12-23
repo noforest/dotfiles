@@ -135,13 +135,14 @@ included (`~/.config/ghostty/macos`, only linked here).
 | Keys | Ghostty |
 |---|---|
 | Ctrl+Shift+C/V, or Cmd+Shift+C/V | Copy, paste |
-| Ctrl+Shift+A, Ctrl+Shift+F | Select all, search |
+| Ctrl+Shift+A | Select all |
+| Ctrl+F | Search (nvim, zsh and tmux no longer get it) |
 | Ctrl+Shift+N/T/Q | New Ghostty window, new tab, quit |
-| Ctrl+`+`, Ctrl+`-`, Ctrl+0 | Font size |
+| Ctrl+`=` (or `+`), Ctrl+`-`, Ctrl+0 (top row) | Font size: larger, smaller, reset |
 
 An app that pastes by sending Cmd+V splits the pane in Ghostty instead.
 Cmd+Q, T, N and F keep their macOS meaning, and Cmd+Shift+3, 4 and 5 stay macOS's
-screenshots. Outside tmux the other Cmd keys above do nothing useful, Ghostty's
+screenshots. Outside tmux the tmux keys above do nothing useful, Ghostty's
 own select all (Cmd+A) included. To close a Ghostty window
 without tmux, use Option+Shift+C or Ctrl+D.
 

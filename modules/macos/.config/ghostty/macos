@@ -12,14 +12,16 @@ font-family = RobotoMono Nerd Font
 keybind = ctrl+shift+c=copy_to_clipboard:mixed
 keybind = ctrl+shift+v=paste_from_clipboard
 keybind = ctrl+shift+a=select_all
-keybind = ctrl+shift+f=start_search
 keybind = ctrl+shift+n=new_window
 keybind = ctrl+shift+t=new_tab
 keybind = ctrl+shift+q=quit
 keybind = ctrl+==increase_font_size:1
-keybind = ctrl++=increase_font_size:1
+keybind = ctrl+shift+==increase_font_size:1
 keybind = ctrl+-=decrease_font_size:1
-keybind = ctrl+0=reset_font_size
+# The key and not the character: a French Mac types 0 with Shift
+keybind = ctrl+digit_0=reset_font_size
+# Search, without Shift: nvim, zsh and tmux no longer get Ctrl+F
+keybind = ctrl+f=start_search
 # Command+C and V are tmux's, so these two also copy and paste with Shift
 keybind = super+shift+c=copy_to_clipboard:mixed
 keybind = super+shift+v=paste_from_clipboard
