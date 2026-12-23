@@ -4,16 +4,34 @@
 font-family = ""
 font-family = RobotoMono Nerd Font
 
-# tmux is driven with Alt, and left Option already belongs to the window
-# manager. So Command is Alt for tmux's keys, as on the Omarchy side of this
-# Mac. Command+C, V, Q, T, N and F keep their macOS meaning: for tmux's Alt+C (new
-# window) and Alt+V (split), use left Option, which no window manager takes with
-# those two. Right Option still types { [ | ~.
+# The three modifiers do what they do on Linux: Option is Super (the window
+# manager), Command is Alt (tmux) and Control is the terminal, copy and paste
+# included. Right Option still types { [ | ~.
+
+# Control: the keys Ghostty has by default on Linux
+keybind = ctrl+shift+c=copy_to_clipboard:mixed
+keybind = ctrl+shift+v=paste_from_clipboard
+keybind = ctrl+shift+a=select_all
+keybind = ctrl+shift+f=start_search
+keybind = ctrl+shift+n=new_window
+keybind = ctrl+shift+t=new_tab
+keybind = ctrl+shift+q=quit
+keybind = ctrl+==increase_font_size:1
+keybind = ctrl++=increase_font_size:1
+keybind = ctrl+-=decrease_font_size:1
+keybind = ctrl+0=reset_font_size
+# Command+C and V are tmux's, so these two also copy and paste with Shift
+keybind = super+shift+c=copy_to_clipboard:mixed
+keybind = super+shift+v=paste_from_clipboard
+
+# Command: tmux's Alt keys
 macos-option-as-alt = left
 # Ghostty sends Alt+B and Alt+F for these two on macOS, and Alt+B is tmux's status
 # bar. Without that they are plain Alt+arrows, which zsh moves by word with.
 keybind = alt+arrow_left=unbind
 keybind = alt+arrow_right=unbind
+keybind = super+c=esc:c
+keybind = super+v=esc:v
 keybind = super+b=esc:b
 keybind = super+s=esc:s
 keybind = super+z=esc:z
@@ -33,6 +51,13 @@ keybind = super+;=esc:;
 keybind = super+shift+a=esc:A
 keybind = super+shift+z=esc:Z
 keybind = super+shift+j=esc:J
+# Arrows: move by word, and with Shift resize the pane
+keybind = super+arrow_left=csi:1;3D
+keybind = super+arrow_right=csi:1;3C
+keybind = super+shift+arrow_left=csi:1;4D
+keybind = super+shift+arrow_right=csi:1;4C
+keybind = super+shift+arrow_up=csi:1;4A
+keybind = super+shift+arrow_down=csi:1;4B
 # Go to window 1 to 9, by position on the top row: a French Mac prints § and !
 # where a PC has - and _, which is what .tmux.conf binds.
 keybind = super+digit_1=esc:&

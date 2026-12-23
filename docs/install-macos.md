@@ -112,27 +112,35 @@ the undo plugin only knows the trash of Linux.
 
 ### Ghostty and tmux
 
-tmux is driven with Alt, and left Option belongs to the window manager. So in
-Ghostty, Command is Alt for tmux's keys (`~/.config/ghostty/macos`, only linked
-here):
+The modifiers do what they do on Linux: Option is Super (the window manager),
+Command is Alt (tmux) and Control is the rest of the terminal, copy and paste
+included (`~/.config/ghostty/macos`, only linked here).
 
 | Keys | tmux |
 |---|---|
 | Cmd+1..9 (top row), Cmd+A/Z | Go to window N, previous and next window |
 | Cmd+Shift+A/Z | Move the window |
 | Cmd+J/K, Cmd+Shift+J | Next and previous pane, rotate |
-| Cmd+S, Option+V | Split below, split right |
-| Option+C | New window |
+| Cmd+S, Cmd+V | Split below, split right |
+| Cmd+C | New window |
 | Cmd+W | Close the pane |
 | Cmd+E | yazi |
 | Cmd+O/I | Back and forward in the panes visited |
 | Cmd+B, Cmd+R | Hide the status bar, renumber the windows |
+| Cmd+Shift+arrows | Resize the pane |
 | Cmd+Shift+1, 2, 6..9 | Send the pane to window N |
 | Prefix then J | Send the pane to the window whose number you type |
 | Cmd+`,` Cmd+`;` | In nvim, move the buffer |
 
-Cmd+C, V, Q, T, N and F (search) keep their macOS meaning, which is why the new window and
-the split to the right are on left Option. Cmd+Shift+3, 4 and 5 stay macOS's
+| Keys | Ghostty |
+|---|---|
+| Ctrl+Shift+C/V, or Cmd+Shift+C/V | Copy, paste |
+| Ctrl+Shift+A, Ctrl+Shift+F | Select all, search |
+| Ctrl+Shift+N/T/Q | New Ghostty window, new tab, quit |
+| Ctrl+`+`, Ctrl+`-`, Ctrl+0 | Font size |
+
+An app that pastes by sending Cmd+V splits the pane in Ghostty instead.
+Cmd+Q, T, N and F keep their macOS meaning, and Cmd+Shift+3, 4 and 5 stay macOS's
 screenshots. Outside tmux the other Cmd keys above do nothing useful, Ghostty's
 own select all (Cmd+A) included. To close a Ghostty window
 without tmux, use Option+Shift+C or Ctrl+D.
