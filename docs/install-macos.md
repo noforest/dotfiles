@@ -73,8 +73,8 @@ In this order:
 
 It never overwrites: an app already in `/Applications` or known to Homebrew is
 skipped, and `dot` upgrades, reinstalls and forces nothing. Homebrew itself may
-upgrade a dependency that a new package needs. For yabai, skhd, AeroSpace and
-Rift, which are not in its official lists, it asks whether you trust them. A step that fails does
+upgrade a dependency that a new package needs. For yabai, skhd, AeroSpace,
+SwipeAeroSpace and Rift, which are not in its official lists, it asks whether you trust them. A step that fails does
 not stop the next ones. The failures, and the manual steps you answered no to,
 are listed at the end.
 

@@ -220,6 +220,7 @@ case "$c $*" in
                 "formula "[!/]*) grep -qxF "$a" packages/macos/*.txt || { echo "no such formula: $a" >&2; exit 1; } ;;
                 *) echo "no such $kind: $a" >&2; exit 1 ;;
             esac
+            [ ! -e "$MAC/interrupt-$n" ] || exit 130
             [ ! -e "$MAC/broken-$n" ] || { echo "$a: download failed" >&2; exit 1; }
             [ "$kind" = cask ] || ln -sf "$MACSTUB" "$MAC/opt/homebrew/bin/$n"
             [ "$n" != yazi ] || ln -sf "$MACSTUB" "$MAC/opt/homebrew/bin/ya"
@@ -402,6 +403,13 @@ mac_terminal() {
     check "a second run installs the missing one, without asking again" '[ $rc = 0 ]' '! grep -q "terminal tools?" "$m/out"' \
         '[ "$(grep "^brew install" "$m/log")" = "brew install bat" ]' '[ "$(ls -d "$m"/home/.zshrc.bak-* | wc -l)" = 1 ]'
 }
+mac_interrupted() {
+    new_mac interrupted; : > "$m/interrupt-bat"; bootstrap_mac '' .
+    check "Ctrl+C in an installation stops everything" '[ $rc = 130 ]' 'logged "^brew install bat$"' \
+        '[ "$(grep "^brew install" "$m/log" | tail -n 1)" = "brew install bat" ]' '! logged "^ya pkg"'
+    rm "$m/interrupt-bat"; bootstrap_mac '' .
+    check "the next run finishes the job" '[ $rc = 0 ]' '[ -e "$m/brew/formula.bat" ] && [ -e "$m/brew/formula.yazi" ]'
+}
 mac_broken() {
     new_mac broken; echo service > "$m/run/rift"; : > "$m/broken-ghostty"; : > "$m/broken-yabai"
     bootstrap_mac 1 "$most"
@@ -418,7 +426,7 @@ mac_pipe() {   # no terminal, whatever stdin holds
     new_mac pipe; on_mac timeout 60 < <(printf 'y\n1\n%.0s' 1 2 3 4 5 6 7 8 9)
     check "no terminal: no question" '[ $rc = 0 ]' 'dir_is run ""' "$keys" '! logged "^brew install.*firefox|$stops"' '[ ! -s "$m/home/.gitconfig" ]'
 }
-macs="rift apps others terminal broken offline"
+macs="rift apps others terminal interrupted broken offline"
 command -v python3 >/dev/null || { note "python3 missing, the questions of the macOS bootstrap are not checked"; macs=""; }
 macs="$macs pipe"
 for mac in $macs; do "mac_$mac" > "$tmp/out-mac-$mac" 2>&1 & done

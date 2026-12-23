@@ -2815,7 +2815,6 @@ require("lazy").setup({
                         "--background-index",
                         "-j",
                         "4",
-                        "--malloc-trim",
                         "--pch-storage=memory",
                         },
                         filetypes = { "c", "cpp", "objc", "objcpp", "cuda", "proto" },
