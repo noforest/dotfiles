@@ -13,7 +13,21 @@ mouse_hides_on_focus = false
 # Manage every Space without a toggle first
 default_disable = false
 hot_reload = true
-run_on_start = []
+# As dwm's autostarttaglist: the tmux terminal on tag 2, Firefox on tag 1. Tag 2 is
+# shown until the terminal is there (10 s at most), so nothing moves afterwards.
+# What already runs is left alone: Rift runs this at each of its own starts too.
+run_on_start = ['''/bin/sh -c "
+if ! pgrep -xq ghostty; then
+    rift-cli execute workspace switch 1
+    open -na Ghostty --args -e /opt/homebrew/bin/tmux new-session -A -s main
+    for i in $(seq 50); do
+        rift-cli query windows | grep -q com.mitchellh.ghostty && break
+        sleep 0.2
+    done
+    rift-cli execute workspace switch 0
+fi
+pgrep -xq firefox || open -a Firefox
+"''']
 
 [settings.layout]
 mode = "master_stack"
@@ -66,9 +80,11 @@ preserve_focus_per_workspace = true
 prevent_wrapping = false
 workspace_rules = []
 
-# Windows with a minimum size larger than a tile overflow it and get cut off,
-# whatever the tiler: they float instead.
 app_rules = [
+    # dwm's rule: Firefox on tag 1
+    { app_id = "org.mozilla.firefox", workspace = 0 },
+    # Windows with a minimum size larger than a tile overflow it and get cut off,
+    # whatever the tiler: they float instead.
     { is_resizable = false, floating = true },
     { app_id = "com.apple.AppStore", floating = true },
     { app_id = "com.apple.systempreferences", floating = true },

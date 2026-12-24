@@ -371,6 +371,9 @@ rely on the Accessibility permission below. If a key does nothing, look for
 
 A new window opens in the stack, on the right.
 
+At login Rift opens a terminal on tag 2, in the tmux session `main`, and Firefox
+on tag 1, as dwm does (`run_on_start`). Firefox's windows always open on tag 1.
+
 #### Install
 
 ```sh
