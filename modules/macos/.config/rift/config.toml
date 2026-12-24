@@ -103,6 +103,10 @@ modshift = "AltLeft + Shift"
 # permission Rift already has: macOS refuses it System Events without asking.
 "modshift + C" = { exec = ["osascript", "-l", "JavaScript", "-e", '''
 ObjC.import("ApplicationServices"); ObjC.import("AppKit")
+// Without these types, JavaScript cannot pass on the window it gets back.
+ObjC.bindFunction("AXUIElementCreateApplication", ["id", ["int"]])
+ObjC.bindFunction("AXUIElementCopyAttributeValue", ["int", ["id", "id", "id*"]])
+ObjC.bindFunction("AXUIElementPerformAction", ["int", ["id", "id"]])
 const pid = $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier
 const win = Ref(), button = Ref()
 const err = $.AXUIElementCopyAttributeValue($.AXUIElementCreateApplication(pid), $("AXFocusedWindow"), win)
