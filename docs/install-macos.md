@@ -391,6 +391,33 @@ Then, by hand:
 - Desktop & Dock > **Displays have separate Spaces**: on, the default.
 - Keep a single Space: Rift's workspaces live inside it.
 
+#### Patched build
+
+`scripts/rift-patches` holds three fixes that Rift 0.9.4 lacks, each explained at the
+top of its file: no wallpaper between two tags, a new app stays in front while the
+pointer moves, and the menu bar shows the tag at once. To build Rift with them and
+start it (needs `brew install rust` and a few minutes):
+
+```sh
+scripts/rift-patched.sh
+```
+
+It is a second app, RiftPatched, in `~/.local/share/rift-patched`, with the same
+config. macOS ties the permission to the exact build, so give it again after each
+one: remove RiftPatched from that page, then add it, without a restart. To update, now and then:
+
+```sh
+brew update && brew outdated rift
+brew upgrade rift
+scripts/rift-patched.sh
+```
+
+If a patch no longer applies or a test fails, the script stops and the running
+version stays. `scripts/rift-patched.sh --check` only tries the patches.
+
+`rift service start` goes back to Homebrew's Rift, and so does `rift service restart`.
+`pgrep -fl MacOS/rift` tells which one runs.
+
 #### Remove
 
 Stop, in this order, Rift refuses to remove an agent that still runs:
@@ -408,7 +435,8 @@ brew untap acsandmann/tap
 ```
 
 Then remove rift from Privacy & Security > Accessibility. It changed nothing in
-the Dock.
+the Dock. With the patched build, also remove RiftPatched there and
+`~/.local/share/rift-patched`.
 
 ### 5d. OmniWM
 

@@ -1,0 +1,677 @@
+Shows the new workspace before hiding the old one.
+
+Rift sends both moves at once and each app applies its own at its own speed, so
+the wallpaper shows for a moment when the old window leaves first (upstream issue
+659). The windows to hide are now held until the new ones have landed, 300 ms at
+most in case an app never answers. While they are held, an old window that moves
+by itself (VS Code while it loads) stays held too.
+
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 572af0c..e025611 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -1045,7 +1045,16 @@ impl Reactor {
+         let mut timer = crate::sys::timer::Timer::manual();
+         let mut armed_deadline = None;
+         loop {
+-            let deadline = reactor.borrow().focus.deadline();
++            let deadline = {
++                let reactor = reactor.borrow();
++                let parks = reactor.workspace_switch_manager.held_parks.values();
++                reactor
++                    .focus
++                    .deadline()
++                    .into_iter()
++                    .chain(parks.map(|held| held.deadline))
++                    .min()
++            };
+             if deadline != armed_deadline {
+                 timer.set_next_fire(
+                     deadline
+@@ -1057,7 +1066,9 @@ impl Reactor {
+                 biased;
+                 _ = &mut timer, if deadline.is_some() => {
+                     armed_deadline = None;
+-                    reactor.borrow_mut().expire_focus(Instant::now());
++                    let mut reactor = reactor.borrow_mut();
++                    reactor.expire_focus(Instant::now());
++                    reactor.release_parks(Instant::now());
+                     continue;
+                 }
+                 event = events.recv() => event,
+@@ -1430,6 +1441,7 @@ impl Reactor {
+         {
+             let _ = tx.send(());
+         }
++        self.release_parks(Instant::now());
+         self.drag_manager.sync_motion_gate();
+     }
+ 
+diff --git a/src/actor/reactor/animation/mod.rs b/src/actor/reactor/animation/mod.rs
+index 3c3efff..9d5f1eb 100644
+--- a/src/actor/reactor/animation/mod.rs
++++ b/src/actor/reactor/animation/mod.rs
+@@ -13,7 +13,7 @@ pub use transition::Animation;
+ pub use viewport::CameraAnimation;
+ pub(super) use viewport::{ViewportHandle, scrolling_bounds};
+ 
+-use super::managers::ScrollingDisplayBounds;
++use super::managers::{HeldParks, ScrollingDisplayBounds};
+ use super::{Presentation, TransactionId};
+ use crate::actor::app::{AppThreadHandle, FrameMode, FrameSource, Request, WindowId, pid_t};
+ use crate::actor::reactor::Reactor;
+@@ -686,9 +686,13 @@ impl AnimationManager {
+                 .unwrap_or_default();
+             if direct {
+                 anim.mark_handled(wid);
+-                if let Err(e) =
+-                    handle.send(Request::set_window_frame(wid, target_frame, txid, true))
++                let request = Request::set_window_frame(wid, target_frame, txid, true);
++                if !is_active
++                    && wsid.is_some()
++                    && let Some(held) = reactor.workspace_switch_manager.held_parks.get_mut(&space)
+                 {
++                    held.parks.push((wid.pid, request));
++                } else if let Err(e) = handle.send(request) {
+                     debug!(?wid, ?e, "Failed to send frame request");
+                     continue;
+                 }
+@@ -734,6 +738,14 @@ impl AnimationManager {
+         bounds: Option<ScrollingDisplayBounds>,
+         presentation: Presentation,
+     ) -> bool {
++        // Only a safety net for an app that never answers. Electron apps and Mail can
++        // apply a move 60 to 200 ms late (#659), and an old window staying a little
++        // longer is better than the wallpaper showing.
++        const PARK_HOLD: Duration = Duration::from_millis(300);
++        let switching = presentation == Presentation::WorkspaceSwitch;
++        // An old window can move by itself during the hold, such as a busy app applying
++        // its own reveal late. Parking it again must not overtake the new windows.
++        let holding = switching || reactor.workspace_switch_manager.held_parks.contains_key(&space);
+         let force = presentation == Presentation::Force;
+         let position_when_same_size = matches!(
+             presentation,
+@@ -749,7 +761,7 @@ impl AnimationManager {
+         );
+         let active = reactor.layout_manager.layout_engine.workspaces().active_workspace(space);
+         let mut per_app: HashMap<
+-            (pid_t, bool),
++            (pid_t, bool, bool),
+             (Vec<(WindowId, CGRect, bool)>, Vec<(WindowId, CGRect)>),
+         > = HashMap::default();
+         let mut any_frame_changed = false;
+@@ -759,8 +771,9 @@ impl AnimationManager {
+             if skip_wid == Some(wid) {
+                 continue;
+             }
++            let is_active = reactor.windows.workspace_for_window(wid) == active;
+             let constrained = bounds.is_some()
+-                && reactor.windows.workspace_for_window(wid) == active
++                && is_active
+                 && !reactor.layout_manager.layout_engine.is_window_floating(wid);
+             let Some(window) = reactor.windows.window_mut(wid) else {
+                 continue;
+@@ -776,7 +789,9 @@ impl AnimationManager {
+                 continue;
+             }
+             any_frame_changed = true;
+-            let (frames, positions) = per_app.entry((wid.pid, constrained)).or_default();
++            // Without a server id, a held write could not be superseded.
++            let park = holding && !is_active && window.info.sys_id.is_some();
++            let (frames, positions) = per_app.entry((wid.pid, constrained, park)).or_default();
+             if position_when_same_size && write.covers_size(target.size, current.size) {
+                 window.frame_monotonic = CGRect::new(target.origin, current.size);
+                 positions.push((wid, target));
+@@ -790,12 +805,13 @@ impl AnimationManager {
+         }
+ 
+         let mut batches = [Vec::new(), Vec::new()];
++        let (mut reveals, mut parks) = (Vec::new(), Vec::new());
+         let (full_slot, pos_slot) = if presentation == Presentation::Resize && any_grow {
+             (0, 1)
+         } else {
+             (1, 0)
+         };
+-        for ((pid, constrained), (mut frames, positions)) in per_app {
++        for ((pid, constrained, park), (mut frames, positions)) in per_app {
+             let Some(app_state) = reactor.apps.get(&pid) else {
+                 continue;
+             };
+@@ -819,22 +835,86 @@ impl AnimationManager {
+                         } else {
+                             reactor.window_tx_store.insert_position(wsid, txid, frame);
+                         }
++                        if switching && !park {
++                            reveals.push(wsid);
++                        }
+                     }
+                 }
+-                batches[slot].push((
+-                    handle.clone(),
+-                    Request::SetWindowFrames(list, txid, mode, true, Default::default()),
+-                ));
++                let request = Request::SetWindowFrames(list, txid, mode, true, Default::default());
++                if park {
++                    parks.push((pid, request));
++                } else {
++                    batches[slot].push((handle.clone(), request));
++                }
+             }
+         }
+         for (handle, request) in batches.into_iter().flatten() {
+             let _ = handle.send(request);
+         }
++        if holding {
++            let now = Instant::now();
++            // Parks still held from the previous switch now wait for this one, with a
++            // full hold: the old deadline could pass before these reveals land.
++            let held =
++                reactor.workspace_switch_manager.held_parks.entry(space).or_insert_with(|| {
++                    HeldParks {
++                        reveals: Vec::new(),
++                        parks: Vec::new(),
++                        deadline: now,
++                    }
++                });
++            if switching {
++                held.deadline = now + PARK_HOLD;
++            }
++            held.reveals.append(&mut reveals);
++            held.parks.append(&mut parks);
++            reactor.release_parks(now);
++        }
+ 
+         any_frame_changed
+     }
+ }
+ 
++impl Reactor {
++    /// Sends the held parks that no reveal needs any more. The transaction store
++    /// decides both ways: a reveal is over once its window has no pending write
++    /// (acknowledged, failed or window gone) or is parked again, and a park is
++    /// dropped once a later write owns its window.
++    pub(super) fn release_parks(&mut self, now: Instant) {
++        let store = &self.window_tx_store;
++        self.workspace_switch_manager.held_parks.retain(|_, held| {
++            held.reveals.retain(|id| {
++                let Some(write) = store.get(id).filter(|w| w.target().is_some()) else {
++                    return false;
++                };
++                !held.parks.iter().any(|(_, request)| match request {
++                    Request::SetWindowFrames(_, txid, ..) => *txid == write.txid,
++                    _ => false,
++                })
++            });
++            held.parks.retain_mut(|(_, request)| {
++                let Request::SetWindowFrames(frames, txid, ..) = request else {
++                    return true;
++                };
++                frames.retain(|(wid, _)| {
++                    let id = self.windows.window(*wid).and_then(|w| w.info.sys_id);
++                    id.and_then(|id| store.get(&id)).is_some_and(|w| w.txid == *txid)
++                });
++                !frames.is_empty()
++            });
++            if !held.parks.is_empty() && !held.reveals.is_empty() && now < held.deadline {
++                return true;
++            }
++            for (pid, request) in held.parks.drain(..) {
++                if let Some(app) = self.apps.get(&pid) {
++                    let _ = app.handle.send(request);
++                }
++            }
++            false
++        });
++    }
++}
++
+ fn reduce_motion_enabled() -> bool {
+     !cfg!(test) && NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+ }
+diff --git a/src/actor/reactor/managers.rs b/src/actor/reactor/managers.rs
+index 22b85d6..1670b22 100644
+--- a/src/actor/reactor/managers.rs
++++ b/src/actor/reactor/managers.rs
+@@ -10,7 +10,7 @@ use super::changes::SpaceChange;
+ use super::parking_occluders::ParkingOccluders;
+ use super::{Changes, Event, Presentation, WorkspaceSwitchOrigin};
+ use crate::actor;
+-use crate::actor::app::{WindowId, WindowInventoryToken, pid_t};
++use crate::actor::app::{Request, WindowId, WindowInventoryToken, pid_t};
+ use crate::actor::reactor::Reactor;
+ use crate::actor::reactor::animation::AnimationManager;
+ use crate::actor::{input, stack_line, wm_controller};
+@@ -22,6 +22,7 @@ use crate::model::broadcast::{BroadcastEvent, BroadcastSender, protocol_workspac
+ use crate::model::virtual_workspace::VirtualWorkspaceId;
+ use crate::sys::geometry::Round;
+ use crate::sys::screen::SpaceId;
++use crate::sys::window_server::WindowServerId;
+ 
+ /// Manages drag operations and window swapping
+ pub struct DragManager {
+@@ -140,6 +141,15 @@ pub struct WorkspaceSwitchManager {
+     pub active_workspace_switch: Option<SpaceId>,
+     pub pending_workspace_switch_origin: Option<WorkspaceSwitchOrigin>,
+     auto_rollback: Option<AutoSwitchRollback>,
++    pub(super) held_parks: HashMap<SpaceId, HeldParks>,
++}
++
++/// Writes hiding the workspace a switch left, held until its replacement has
++/// landed so the wallpaper never shows between the two.
++pub(super) struct HeldParks {
++    pub(super) reveals: Vec<WindowServerId>,
++    pub(super) parks: Vec<(pid_t, Request)>,
++    pub(super) deadline: Instant,
+ }
+ 
+ impl WorkspaceSwitchManager {
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 56eb93e..1554aa4 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -5417,6 +5417,10 @@ fn workspace_switch_batches_all_window_positions_with_eui_enabled() {
+     reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
+     assert_eq!(reactor.layout_calculations.len() - before, 1);
+ 
++    // The park is sent once the revealed window has landed.
++    for event in apps.simulate_events() {
++        reactor.handle_event(event);
++    }
+     let requests = apps.requests();
+     assert!(
+         requests.iter().any(|req| {
+@@ -15113,6 +15117,7 @@ fn display_refresh_reapplies_frames_when_macos_resized_windows_without_notificat
+ }
+ 
+ mod claims;
++mod held_parks;
+ 
+ #[test]
+ fn indexed_moves_reject_ambiguous_windows_and_prefer_the_command_space() {
+diff --git a/src/actor/reactor/tests/held_parks.rs b/src/actor/reactor/tests/held_parks.rs
+new file mode 100644
+index 0000000..9158e99
+--- /dev/null
++++ b/src/actor/reactor/tests/held_parks.rs
+@@ -0,0 +1,381 @@
++use test_log::test;
++
++use super::*;
++
++const SCREEN: CGRect = CGRect {
++    origin: CGPoint { x: 0., y: 0. },
++    size: CGSize { width: 1000., height: 1000. },
++};
++
++/// One settled window per workspace, each in its own app, with the first one shown.
++fn one_window_per_workspace(count: usize) -> (Apps, Reactor, SpaceId) {
++    let (mut apps, mut reactor) = test_context();
++    let space = SpaceId::new(1);
++    reactor.handle_event(space_state_event(vec![SCREEN], vec![Some(space)]));
++    for idx in 0..count {
++        switch(&mut reactor, idx);
++        apps.simulate_until_quiet(&mut reactor);
++        apps.make_app_and_settle(&mut reactor, idx as i32 + 1, make_windows(1));
++    }
++    switch(&mut reactor, 0);
++    apps.simulate_until_quiet(&mut reactor);
++    for idx in 0..count {
++        let workspace = reactor.test_workspace(space, idx);
++        assert_eq!(
++            reactor.test_workspace_windows(space, workspace),
++            [app(idx as i32 + 1)]
++        );
++    }
++    assert!(reactor.workspace_switch_manager.held_parks.is_empty());
++    let _ = apps.requests();
++    (apps, reactor, space)
++}
++
++fn app(pid: pid_t) -> WindowId { WindowId::new(pid, 1) }
++
++fn switch(reactor: &mut Reactor, workspace: usize) {
++    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(workspace));
++}
++
++/// Moves the deadline out of reach, so that a slow machine cannot release the parks.
++#[track_caller]
++fn assert_held(reactor: &mut Reactor, space: SpaceId) {
++    let held = reactor.workspace_switch_manager.held_parks.get_mut(&space).expect("held parks");
++    held.deadline += Duration::from_secs(3600);
++}
++
++fn ack(reactor: &mut Reactor, wid: WindowId) {
++    let write = reactor.window_tx_store.get(&reactor.test_window_server_id(wid)).unwrap();
++    reactor.handle_event(Event::WindowFrameChanged(
++        wid,
++        write.target().expect("pending write"),
++        Some(write.txid),
++        Requested(true),
++        None,
++    ));
++}
++
++/// The windows written since the last call, and whether each write shows its window.
++fn writes(apps: &mut Apps) -> Vec<(WindowId, bool)> {
++    frame_writes(apps)
++        .into_iter()
++        .map(|(wid, frame)| (wid, SCREEN.contains(frame.mid())))
++        .collect()
++}
++
++#[test]
++fn parks_wait_for_every_reveal_to_land() {
++    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++    switch(&mut reactor, 1);
++    assert_held(&mut reactor, space);
++    assert_eq!(writes(&mut apps), [(app(2), true)]);
++
++    reactor.arrange_test(false, Some(space));
++    reactor.handle_event(Event::MouseMoved(reactor.test_window_server_id(app(1))));
++    assert_eq!(
++        writes(&mut apps),
++        [],
++        "a later pass neither sends nor repeats the park"
++    );
++
++    ack(&mut reactor, app(2));
++    assert_eq!(writes(&mut apps), [(app(1), false)]);
++    assert!(reactor.workspace_switch_manager.held_parks.is_empty());
++}
++
++#[test]
++fn one_app_with_windows_in_both_workspaces_parks_after_its_reveal() {
++    let (mut apps, mut reactor) = test_context();
++    let space = SpaceId::new(1);
++    apps.make_app_and_settle_on_screen(&mut reactor, SCREEN, space, 1, make_windows(2));
++    reactor.handle_test_layout_command(LayoutCommand::MoveWindowToWorkspace {
++        workspace: WorkspaceSelector::Index(1),
++        follow: false,
++        window_id: Some(2),
++    });
++    apps.simulate_until_quiet(&mut reactor);
++
++    switch(&mut reactor, 1);
++    assert_held(&mut reactor, space);
++    assert_eq!(writes(&mut apps), [(WindowId::new(1, 2), true)]);
++    ack(&mut reactor, WindowId::new(1, 2));
++    assert_eq!(writes(&mut apps), [(WindowId::new(1, 1), false)]);
++}
++
++#[test]
++fn a_silent_app_delays_the_parks_only_until_the_deadline() {
++    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++    switch(&mut reactor, 1);
++    assert_held(&mut reactor, space);
++    let _ = writes(&mut apps);
++    let deadline = reactor.workspace_switch_manager.held_parks[&space].deadline;
++
++    reactor.release_parks(deadline - Duration::from_millis(1));
++    assert_eq!(writes(&mut apps), []);
++    reactor.release_parks(deadline);
++    assert_eq!(writes(&mut apps), [(app(1), false)]);
++    ack(&mut reactor, app(2));
++    assert_eq!(
++        writes(&mut apps),
++        [],
++        "a late acknowledgement sends nothing twice"
++    );
++}
++
++#[test]
++fn a_failed_reveal_releases_the_parks() {
++    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++    switch(&mut reactor, 1);
++    assert_held(&mut reactor, space);
++    let _ = writes(&mut apps);
++    let id = reactor.test_window_server_id(app(2));
++    let txid = reactor.window_tx_store.get(&id).unwrap().txid;
++    reactor.handle_event(Event::WindowFrameWriteFailed(app(2), txid));
++    assert_eq!(writes(&mut apps), [(app(1), false)]);
++}
++
++#[test]
++fn switching_back_drops_the_park_of_the_window_shown_again() {
++    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++    switch(&mut reactor, 1);
++    assert_held(&mut reactor, space);
++    let _ = writes(&mut apps);
++
++    switch(&mut reactor, 0);
++    assert_held(&mut reactor, space);
++    assert_eq!(writes(&mut apps), [(app(1), true)]);
++    ack(&mut reactor, app(1));
++    assert_eq!(writes(&mut apps), [(app(2), false)]);
++}
++
++#[test]
++fn switching_on_holds_every_park_until_the_last_workspace_lands() {
++    let (mut apps, mut reactor, space) = one_window_per_workspace(3);
++    switch(&mut reactor, 1);
++    let _ = writes(&mut apps);
++    let first = Instant::now();
++    reactor.workspace_switch_manager.held_parks.get_mut(&space).unwrap().deadline = first;
++
++    switch(&mut reactor, 2);
++    assert!(reactor.workspace_switch_manager.held_parks[&space].deadline > first);
++    assert_held(&mut reactor, space);
++    reactor.release_parks(first);
++    assert_eq!(writes(&mut apps), [(app(3), true)]);
++    ack(&mut reactor, app(3));
++    let mut parked = writes(&mut apps);
++    parked.sort_unstable();
++    assert_eq!(parked, [(app(1), false), (app(2), false)]);
++}
++
++#[test]
++fn the_new_window_is_focused_while_the_parks_are_held() {
++    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++    switch(&mut reactor, 1);
++    assert_held(&mut reactor, space);
++    let requests = apps.requests();
++    let reveal = requests
++        .iter()
++        .position(|r| matches!(r, Request::SetWindowFrames(frames, ..) if frames[0].0 == app(2)));
++    let focus = requests
++        .iter()
++        .position(|r| matches!(r, Request::Focus(wid, ..) if *wid == app(2)));
++    assert!(reveal.is_some() && reveal < focus, "{requests:?}");
++}
++
++#[test]
++fn the_reactor_loop_releases_the_parks_without_any_event() {
++    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++    switch(&mut reactor, 1);
++    let held = reactor.workspace_switch_manager.held_parks.get_mut(&space).expect("held parks");
++    held.deadline = Instant::now() + Duration::from_millis(20);
++    assert_eq!(writes(&mut apps), [(app(2), true)]);
++
++    let (events_tx, events) = actor::channel();
++    let closer = std::thread::spawn(move || {
++        std::thread::sleep(Duration::from_secs(1));
++        drop(events_tx);
++    });
++    let reactor = Rc::new(RefCell::new(reactor));
++    crate::sys::executor::Executor::run(Reactor::run_reactor_loop(reactor, events));
++    closer.join().unwrap();
++    assert_eq!(writes(&mut apps), [(app(1), false)]);
++}
++
++/// Switches faster than app 2 answers, over an empty workspace too, then checks what is
++/// still written once the switching stops.
++#[test]
++fn rapid_switching_leaves_no_backlog() {
++    let (mut apps, mut reactor, space) = one_window_per_workspace(3);
++    let slow = app(2);
++    let mut queue = Vec::new();
++    // Like the app actor, answers only the writes that are still current.
++    let mut answer = |apps: &mut Apps, reactor: &mut Reactor, slow_answers: bool| {
++        let mut applied = Vec::new();
++        loop {
++            queue.extend(apps.requests().into_iter().filter_map(|request| match request {
++                Request::SetWindowFrames(frames, txid, ..) => Some((frames[0], txid)),
++                _ => None,
++            }));
++            let ready: Vec<_> =
++                queue.extract_if(.., |((wid, _), _)| slow_answers || *wid != slow).collect();
++            if ready.is_empty() {
++                return applied;
++            }
++            for ((wid, frame), txid) in ready {
++                let id = reactor.test_window_server_id(wid);
++                if reactor.window_tx_store.get(&id).is_some_and(|w| w.txid == txid) {
++                    applied.push((wid, SCREEN.contains(frame.mid())));
++                    ack(reactor, wid);
++                }
++            }
++        }
++    };
++    // 66 switches 15 ms apart, app 2 answering every 100 ms. Workspace 3 is empty.
++    for step in 0..66 {
++        switch(&mut reactor, step % 4);
++        if let Some(held) = reactor.workspace_switch_manager.held_parks.get_mut(&space) {
++            held.deadline += Duration::from_secs(3600);
++            assert!(held.parks.len() <= 2, "superseded parks pile up");
++            assert_eq!(held.reveals.len(), 1, "superseded reveals pile up");
++        }
++        answer(&mut apps, &mut reactor, step % 7 == 6);
++    }
++    // The last switch showed workspace 1, still waiting for app 2.
++    assert_eq!(
++        answer(&mut apps, &mut reactor, true),
++        [(slow, true), (app(1), false)]
++    );
++    assert!(reactor.workspace_switch_manager.held_parks.is_empty());
++    reactor.arrange_test(false, Some(space));
++    assert_eq!(writes(&mut apps), [], "everything is in place");
++}
++
++#[test]
++fn an_empty_workspace_parks_at_once() {
++    let (mut apps, mut reactor, _) = one_window_per_workspace(1);
++    switch(&mut reactor, 1);
++    assert_eq!(writes(&mut apps), [(app(1), false)]);
++    assert!(reactor.workspace_switch_manager.held_parks.is_empty());
++
++    switch(&mut reactor, 0);
++    assert_eq!(writes(&mut apps), [(app(1), true)]);
++    assert!(
++        reactor.workspace_switch_manager.held_parks.is_empty(),
++        "nothing to park"
++    );
++}
++
++#[test]
++fn a_reveal_whose_app_is_gone_releases_the_parks() {
++    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++    switch(&mut reactor, 1);
++    assert_held(&mut reactor, space);
++    let _ = writes(&mut apps);
++    reactor.handle_event(Event::ApplicationThreadTerminated(2));
++    assert_eq!(writes(&mut apps), [(app(1), false)]);
++}
++
++#[test]
++fn a_held_park_whose_window_is_gone_is_never_sent() {
++    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++    switch(&mut reactor, 1);
++    assert_held(&mut reactor, space);
++    let _ = writes(&mut apps);
++    reactor.handle_event(Event::WindowDestroyed(app(1)));
++    ack(&mut reactor, app(2));
++    assert_eq!(writes(&mut apps), []);
++}
++
++#[test]
++fn displays_do_not_wait_for_each_other() {
++    let TwoDisplays {
++        mut apps,
++        mut reactor,
++        space_a,
++        space_b,
++        ..
++    } = two_displays_with_tiles(1);
++    reactor.handle_test_layout_command(LayoutCommand::MoveWindowToWorkspace {
++        workspace: WorkspaceSelector::Index(1),
++        follow: false,
++        window_id: Some(2),
++    });
++    apps.simulate_until_quiet(&mut reactor);
++
++    switch(&mut reactor, 1);
++    assert_held(&mut reactor, space_a);
++    let _ = apps.requests();
++    reactor.space_state.command_space = Some(space_b);
++    switch(&mut reactor, 1);
++    let written: Vec<_> = frame_writes(&mut apps).into_iter().map(|(wid, _)| wid).collect();
++    assert_eq!(written, [WindowId::new(2, 1)], "display B has nothing to show");
++    assert_held(&mut reactor, space_a);
++}
++
++/// WindowServer reporting a move of the window Rift did not make, stamped with the
++/// latest write of the store as `window_notify` does.
++fn moved_by_its_app(reactor: &mut Reactor, wid: WindowId, frame: CGRect) {
++    let write = reactor.window_tx_store.get(&reactor.test_window_server_id(wid)).unwrap();
++    reactor.handle_event(Event::WindowFrameChanged(
++        wid,
++        frame,
++        Some(write.txid),
++        Requested(false),
++        Some(MouseState::Up),
++    ));
++}
++
++#[test]
++fn an_old_window_that_moves_during_the_hold_stays_held() {
++    for animate in [false, true] {
++        let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++        let (animation_tx, _animation_rx) = animation::AnimationSender::channel();
++        reactor.animation_tx = animate.then_some(animation_tx);
++        reactor.config.settings.animate = animate;
++        switch(&mut reactor, 1);
++        assert_held(&mut reactor, space);
++        assert_eq!(writes(&mut apps), [(app(2), true)]);
++
++        // Its own late reveal landing, then a resize while it loads.
++        for height in [1000., 900.] {
++            let frame = CGRect::new(SCREEN.origin, CGSize::new(1000., height));
++            moved_by_its_app(&mut reactor, app(1), frame);
++            assert_eq!(writes(&mut apps), [], "animate: {animate}");
++        }
++
++        ack(&mut reactor, app(2));
++        assert_eq!(writes(&mut apps), [(app(1), false)], "animate: {animate}");
++        assert!(reactor.workspace_switch_manager.held_parks.is_empty());
++        moved_by_its_app(&mut reactor, app(1), SCREEN);
++        assert_eq!(
++            writes(&mut apps),
++            [(app(1), false)],
++            "parked at once without a hold"
++        );
++    }
++}
++
++#[test]
++fn a_reveal_rewritten_during_the_hold_still_holds_the_parks() {
++    let (mut apps, mut reactor) = test_context();
++    let space = SpaceId::new(1);
++    apps.make_app_and_settle_on_screen(&mut reactor, SCREEN, space, 1, make_windows(1));
++    switch(&mut reactor, 1);
++    apps.simulate_until_quiet(&mut reactor);
++    apps.make_app_and_settle(&mut reactor, 2, make_windows(2));
++    switch(&mut reactor, 0);
++    apps.simulate_until_quiet(&mut reactor);
++    let _ = apps.requests();
++
++    switch(&mut reactor, 1);
++    assert_held(&mut reactor, space);
++    let _ = writes(&mut apps);
++    reactor.handle_event(Event::WindowDestroyed(WindowId::new(2, 2)));
++    assert_eq!(
++        writes(&mut apps),
++        [(app(2), true)],
++        "the remaining window takes the whole screen first"
++    );
++    ack(&mut reactor, app(2));
++    assert_eq!(writes(&mut apps), [(app(1), false)]);
++}

@@ -1,0 +1,175 @@
+Keeps an app that opens in front while the pointer moves.
+
+A new app is in front before Rift knows its window. With focus_follows_mouse, moving
+the pointer over a tiled window in that gap raised the tile over the new window:
+System Settings seemed not to open. The pointer is now ignored until Rift knows the
+window, for 5 s at most, or while the app is being asked about it.
+
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index e025611..5935fe1 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -79,6 +79,11 @@ use crate::sys::window_server::{
+ 
+ pub type Sender = actor::Sender<Event>;
+ type Receiver = actor::Receiver<Event>;
++
++/// How long an app that came forward may keep the pointer from focusing without a window of its
++/// own. Some never get one: menu bar agents, or windows Accessibility does not report.
++const MOUSE_FOCUS_LAUNCH_HOLD: Duration = Duration::from_secs(5);
++
+ pub use query::ReactorQueryHandle;
+ 
+ pub(crate) use crate::model::reactor::{AppState, WindowState};
+@@ -5116,6 +5121,14 @@ impl Reactor {
+ 
+     fn blocks_mouse_focus(&self) -> bool {
+         self.transient_blocks_mouse_focus()
++            // The app that just came forward has a window Rift does not know yet.
++            || self.main_window_tracker.global_frontmost().is_some_and(|pid| {
++                let since = self.main_window_tracker.frontmost_since;
++                let recent = since.is_some_and(|at| at.elapsed() < MOUSE_FOCUS_LAUNCH_HOLD);
++                (recent && !self.apps.contains_key(&pid))
++                    || (recent || self.window_inventory_manager.in_flight.contains_key(&pid))
++                        && self.windows.has_pending_window_for_pid(pid)
++            })
+             || self.windows.suppresses_focus_follows_mouse(self.main_window())
+     }
+ 
+diff --git a/src/actor/reactor/main_window.rs b/src/actor/reactor/main_window.rs
+index c9eb719..8b4dc7f 100644
+--- a/src/actor/reactor/main_window.rs
++++ b/src/actor/reactor/main_window.rs
+@@ -9,6 +9,7 @@ use crate::sys::screen::SpaceId;
+ pub(crate) struct MainWindowTracker {
+     apps: HashMap<pid_t, AppState>,
+     global_frontmost: Option<pid_t>,
++    pub(super) frontmost_since: Option<Instant>,
+     window_server_focus: Option<WindowId>,
+     window_server_focus_authoritative: bool,
+     native_space: Option<SpaceId>,
+@@ -54,6 +55,9 @@ impl MainWindowTracker {
+                 return None;
+             }
+             &Event::ApplicationGloballyActivated(pid) => {
++                if self.global_frontmost != Some(pid) {
++                    self.frontmost_since = Some(Instant::now());
++                }
+                 self.global_frontmost = Some(pid);
+                 let Some(app) = self.apps.get_mut(&pid) else {
+                     return None;
+@@ -142,6 +146,8 @@ impl MainWindowTracker {
+ 
+     pub fn is_globally_frontmost(&self, pid: pid_t) -> bool { self.global_frontmost == Some(pid) }
+ 
++    pub fn global_frontmost(&self) -> Option<pid_t> { self.global_frontmost }
++
+     pub fn app_main_window(&self, pid: pid_t) -> Option<WindowId> {
+         self.apps.get(&pid)?.main_window
+     }
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 1554aa4..928f009 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -16496,3 +16496,101 @@ fn application_launched_requests_inventory_for_pre_observed_native_window() {
+             .any(|req| matches!(req, Request::RefreshWindowInventory(_)))
+     );
+ }
++
++fn mouse_over_tile_setup() -> (Reactor, WindowId, WindowServerId, SpaceId, actor::Receiver<FocusPlan>) {
++    let (mut reactor, window, wsid, space, _, _) = reactor_with_window_on_space1();
++    reactor.handle_test_layout_event(LayoutEvent::WindowAdded(space, window));
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, window));
++    let _ = reactor
++        .main_window_tracker
++        .handle_event(&Event::ApplicationGloballyActivated(window.pid));
++    let _ = reactor
++        .main_window_tracker
++        .handle_event(&Event::WindowServerFocusChanged(window, space, None));
++    window_server::set_window_spaces_override(wsid, Some(vec![space.get()]));
++    let (tx, rx) = actor::channel();
++    reactor.focus_plans = Some(tx);
++    (reactor, window, wsid, space, rx)
++}
++
++#[test]
++fn mouse_does_not_refocus_tile_while_app_launches() {
++    let (mut reactor, window, wsid, _, mut rx) = mouse_over_tile_setup();
++    reactor.handle_event(Event::ApplicationGloballyActivated(77));
++    reactor.handle_loop_event(Event::MouseMoved(wsid));
++    let hit = rx.try_recv().ok().and_then(|(_, p)| p.focus_window).map(|(w, _)| w);
++    window_server::set_window_spaces_override(wsid, None);
++    assert_ne!(hit, Some(window));
++}
++
++#[test]
++fn mouse_does_not_refocus_tile_while_window_is_pending() {
++    let (mut reactor, window, wsid, space, mut rx) = mouse_over_tile_setup();
++    let pid = 77;
++    reactor.add_test_app(pid);
++    reactor.handle_event(Event::ApplicationGloballyActivated(pid));
++    let id = WindowServerId::new(20_077);
++    reactor.windows.track_window_server_info(WindowServerInfo {
++        id,
++        pid,
++        layer: 0,
++        frame: CGRect::new(CGPoint::new(300., 100.), CGSize::new(700., 600.)),
++        min_frame: CGSize::ZERO,
++        max_frame: CGSize::ZERO,
++        attributes: Default::default(),
++    });
++    reactor.windows.mark_window_server_observed(id);
++    reactor.windows.mark_window_visible(id);
++    reactor.windows.set_window_server_space(id, Some(space));
++    assert!(reactor.windows.has_pending_window_for_pid(pid));
++    reactor.handle_loop_event(Event::MouseMoved(wsid));
++    let hit = rx.try_recv().ok().and_then(|(_, p)| p.focus_window).map(|(w, _)| w);
++    window_server::set_window_spaces_override(wsid, None);
++    assert_ne!(hit, Some(window));
++}
++
++/// The window that pointer motion over the tile focuses when the frontmost app came forward long
++/// ago.
++fn focused_long_after_activation(
++    reactor: &mut Reactor,
++    wsid: WindowServerId,
++    rx: &mut actor::Receiver<FocusPlan>,
++) -> Option<WindowId> {
++    reactor.main_window_tracker.frontmost_since =
++        Instant::now().checked_sub(MOUSE_FOCUS_LAUNCH_HOLD);
++    reactor.handle_loop_event(Event::MouseMoved(wsid));
++    rx.try_recv().ok().and_then(|(_, plan)| plan.focus_window).map(|(window, _)| window)
++}
++
++#[test]
++fn mouse_focus_returns_when_the_frontmost_app_is_never_tracked() {
++    let (mut reactor, window, wsid, _, mut rx) = mouse_over_tile_setup();
++    // A menu bar agent, which Rift leaves alone, stays frontmost after its panel closes.
++    reactor.handle_event(Event::ApplicationGloballyActivated(77));
++    let hit = focused_long_after_activation(&mut reactor, wsid, &mut rx);
++    window_server::set_window_spaces_override(wsid, None);
++    assert_eq!(hit, Some(window));
++}
++
++#[test]
++fn mouse_focus_returns_when_a_window_is_never_reported_by_its_app() {
++    let (mut reactor, window, wsid, space, mut rx) = mouse_over_tile_setup();
++    let pid = 77;
++    reactor.add_test_app(pid);
++    reactor.handle_event(Event::ApplicationGloballyActivated(pid));
++    let id = WindowServerId::new(20_077);
++    let frame = CGRect::new(CGPoint::ZERO, CGSize::new(700., 600.));
++    reactor.track_test_window_server_info(id, pid, frame);
++    reactor.windows.mark_window_server_observed(id);
++    reactor.windows.mark_window_visible(id);
++    reactor.windows.set_window_server_space(id, Some(space));
++
++    // A window that has just appeared is being looked up.
++    reactor.request_window_inventory(pid);
++    assert!(reactor.window_inventory_manager.in_flight.contains_key(&pid));
++    let during = focused_long_after_activation(&mut reactor, wsid, &mut rx);
++    reactor.forget_window_inventory(pid);
++    let after = focused_long_after_activation(&mut reactor, wsid, &mut rx);
++    window_server::set_window_spaces_override(wsid, None);
++    assert_eq!((during, after), (None, Some(window)));
++}
