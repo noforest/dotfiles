@@ -5,7 +5,7 @@
 # Bundled defaults and every option: rift.default.toml in Rift's repository.
 
 [settings]
-animate = false
+animate = true
 # dwm focuses the window under the mouse and never moves the mouse
 focus_follows_mouse = true
 mouse_follows_focus = false
