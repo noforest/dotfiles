@@ -366,8 +366,8 @@ release is signed with its author's own certificate, not notarized by Apple:
 upgrade it on purpose, not with every `brew upgrade`.
 
 Its config hot reloads. Option+P (Spotlight) and Option+Shift+C (close the window)
-go through System Events: macOS asks once to let Rift control it. If refused,
-turn it on in Privacy & Security > Automation.
+rely on the Accessibility permission below. If a key does nothing, look for
+`Exec command` in `/tmp/rift_$USER.err.log`.
 
 A new window opens in the stack, on the right.
 

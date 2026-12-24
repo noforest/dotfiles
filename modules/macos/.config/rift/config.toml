@@ -99,8 +99,17 @@ modshift = "AltLeft + Shift"
 "mod + H" = { adjust_master_ratio = -0.05 }
 "mod + L" = { adjust_master_ratio = 0.05 }
 # Rift's own close_window sends Cmd+W, which closes a tmux pane in Ghostty and a
-# tab in Firefox. This presses the window's close button.
-"modshift + C" = { exec = ["osascript", "-e", "tell application \"System Events\" to tell (first process whose frontmost is true) to click (first button of (first window whose value of attribute \"AXMain\" is true) whose subrole is \"AXCloseButton\")"] }
+# tab in Firefox. This presses the window's close button, with the Accessibility
+# permission Rift already has: macOS refuses it System Events without asking.
+"modshift + C" = { exec = ["osascript", "-l", "JavaScript", "-e", '''
+ObjC.import("ApplicationServices"); ObjC.import("AppKit")
+const pid = $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier
+const win = Ref(), button = Ref()
+const err = $.AXUIElementCopyAttributeValue($.AXUIElementCreateApplication(pid), $("AXFocusedWindow"), win)
+    || $.AXUIElementCopyAttributeValue(win[0], $("AXCloseButton"), button)
+    || $.AXUIElementPerformAction(button[0], $("AXPress"))
+if (err) throw Error("close: AXError " + err)
+'''] }
 "modshift + Space" = { toggle_window_floating = { center = true } }
 
 # Layouts: tile, monocle, floating
@@ -139,7 +148,15 @@ modshift = "AltLeft + Shift"
 
 # Apps
 "modshift + Enter" = { exec = ["open", "-na", "Ghostty"] }
-"mod + P" = { exec = ["osascript", "-e", "tell application \"System Events\" to keystroke space using command down"] }
+# Cmd+Space, Spotlight. Its flags are set, so the Option still held is left out.
+"mod + P" = { exec = ["osascript", "-l", "JavaScript", "-e", '''
+ObjC.import("CoreGraphics")
+for (const down of [true, false]) {
+    const key = $.CGEventCreateKeyboardEvent(null, 49, down)
+    $.CGEventSetFlags(key, $.kCGEventFlagMaskCommand)
+    $.CGEventPost($.kCGHIDEventTap, key)
+}
+'''] }
 "mod + G" = { exec = ["open", "-a", "Firefox"] }
 "mod + E" = { exec = ["/bin/sh", "-c", "open ~"] }
 "modshift + S" = { exec = ["open", "-a", "Screenshot"] }
