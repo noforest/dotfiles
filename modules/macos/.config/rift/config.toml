@@ -16,10 +16,11 @@ hot_reload = true
 # As dwm's autostarttaglist: the tmux terminal on tag 2, Firefox on tag 1. Tag 2 is
 # shown until the terminal is there (10 s at most), so nothing moves afterwards.
 # What already runs is left alone: Rift runs this at each of its own starts too.
+# Ghostty would also restore its last windows, next to this terminal or in its place.
 run_on_start = ['''/bin/sh -c "
 if ! pgrep -xq ghostty; then
     rift-cli execute workspace switch 1
-    open -na Ghostty --args -e /opt/homebrew/bin/tmux new-session -A -s main
+    open -na Ghostty --args --window-save-state=never -e /opt/homebrew/bin/tmux new-session -A -s main
     for i in $(seq 50); do
         rift-cli query windows | grep -q com.mitchellh.ghostty && break
         sleep 0.2
