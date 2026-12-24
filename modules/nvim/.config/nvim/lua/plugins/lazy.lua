@@ -118,75 +118,15 @@ require("lazy").setup({
 
     {
         'nvim-telescope/telescope.nvim',
-        -- Only reached through :Telescope (lua/plugins/keymaps.lua) and the
-        -- <C-f> its config maps, so it no longer loads at startup.
+        -- Only reached through :Telescope (lua/plugins/keymaps.lua), so it no
+        -- longer loads at startup.
         cmd = "Telescope",
-        keys = { "<C-f>" },
         dependencies = { 'nvim-lua/plenary.nvim' },
         config = function()
             local telescope = require("telescope")
             local actions = require("telescope.actions")
             local action_state = require("telescope.actions.state")
             local builtin = require("telescope.builtin")
-            local pickers = require("telescope.pickers")
-            local finders = require("telescope.finders")
-            local sorters = require("telescope.sorters")
-            local from_entry = require("telescope.from_entry")
-
-            -- Table holding the hidden folders state per path
-            local cd_state = {}
-
-            -- Main Cd function, with a closure to capture the state
-            local function createCdFunction(initial_path, initial_show_hidden)
-                return function()
-                    local path = initial_path or "."
-                    local show_hidden = initial_show_hidden or false
-
-                    -- Store the state for this specific path
-                    cd_state[path] = show_hidden
-
-                    local cmd = { "fd", ".", path, "-t", "d", "--ignore-file", vim.fn.expand(
-                        "$HOME/.config/ignore/vim-ignore") }
-                    if show_hidden then
-                        table.insert(cmd, "-H")
-                    end
-
-                    local results = require("telescope.utils").get_os_command_output(cmd)
-
-                    pickers.new({}, {
-                        prompt_title = "Cd" .. (show_hidden and " (Hidden)" or ""),
-                        finder = finders.new_table({
-                            results = results,
-                        }),
-                        previewer = false,
-                        sorter = sorters.get_fuzzy_file(),
-                        attach_mappings = function(prompt_bufnr, map)
-                            -- select a folder and change cwd
-                            actions.select_default:replace(function()
-                                local entry = action_state.get_selected_entry()
-                                actions.close(prompt_bufnr)
-                                local dir = from_entry.path(entry)
-                                vim.api.nvim_set_current_dir(dir)
-
-                                vim.notify("Current directory: " .. dir,
-                                vim.log.levels.INFO,
-                                { title = "Directory changed" })
-                            end)
-
-                            -- Ctrl+h toggles the hidden files
-                            local toggleHidden = function()
-                                actions.close(prompt_bufnr)
-                                createCdFunction(path, not show_hidden)()
-                            end
-
-                            map("i", "<C-h>", toggleHidden)
-                            map("n", "<C-h>", toggleHidden)
-
-                            return true
-                        end,
-                    }):find()
-                end
-            end
 
             local function multi_open(prompt_bufnr)
                 local picker = action_state.get_current_picker(prompt_bufnr)
@@ -353,13 +293,6 @@ require("lazy").setup({
                     },
                 },
             })
-
-            -- ===== Keymaps =====
-
-            -- Set right away: lazy replays the <C-f> that loaded telescope as
-            -- soon as this config returns, a deferred mapping would miss it.
-            vim.keymap.set("n", "<C-f>", createCdFunction(vim.fn.expand('$HOME'), false),
-                { desc = "Cd into home", noremap = true, silent = true })
         end,
     },
 
