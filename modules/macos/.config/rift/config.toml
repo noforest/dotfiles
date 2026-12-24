@@ -81,8 +81,12 @@ prevent_wrapping = false
 workspace_rules = []
 
 app_rules = [
-    # dwm's rule: Firefox on tag 1
+    # dwm's tags, with Preview in Okular's place
     { app_id = "org.mozilla.firefox", workspace = 0 },
+    { app_id = "com.microsoft.VSCode", workspace = 2 },
+    { app_id = "com.apple.Preview", workspace = 3 },
+    { app_id = "org.videolan.vlc", workspace = 4 },
+    { app_id = "ch.protonvpn.mac", workspace = 7 },
     # Windows with a minimum size larger than a tile overflow it and get cut off,
     # whatever the tiler: they float instead.
     { is_resizable = false, floating = true },

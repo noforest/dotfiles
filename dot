@@ -1736,8 +1736,8 @@ cmd_bootstrap_macos() {  # cmd_bootstrap_macos <profile>
         head_ "apps"
         brew_get cask ghostty Ghostty.app
         brew_get cask font-roboto-mono-nerd-font "RobotoMonoNerdFont-*.ttf"
-        for app in Firefox Claude Spotify; do
-            cask=$(printf '%s' "$app" | tr '[:upper:]' '[:lower:]')
+        for app in Firefox Claude Spotify "Visual Studio Code" VLC; do
+            cask=$(printf '%s' "$app" | tr '[:upper:] ' '[:lower:]-')
             if brew_has cask "$cask" "$app.app" || ask "Install $app?"; then
                 brew_get cask "$cask" "$app.app"
             fi

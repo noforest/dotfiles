@@ -62,7 +62,7 @@ In this order:
 2. The links, as `dot link` does. It asks first whether you want the terminal
    tools, see below: their configs are links too.
 3. Ghostty and the font its config asks for, RobotoMono Nerd Font.
-4. Firefox, Claude and Spotify, each if you say yes, then the terminal tools if you wanted them.
+4. Firefox, Claude, Spotify, VS Code and VLC, each if you say yes, then the terminal tools if you wanted them.
 5. The key repeat, see below.
 6. The window manager: one choice out of the five, or none. It installs the
    chosen one, stops the one that was running, sets the Dock and starts it.
@@ -372,7 +372,9 @@ rely on the Accessibility permission below. If a key does nothing, look for
 A new window opens in the stack, on the right.
 
 At login Rift opens a terminal on tag 2, in the tmux session `main`, and Firefox
-on tag 1, as dwm does (`run_on_start`). Firefox's windows always open on tag 1.
+on tag 1, as dwm does (`run_on_start`). Some apps always open on their own tag:
+Firefox on 1, VS Code on 3, Preview on 4, VLC on 5 and ProtonVPN on 8. Bootstrap
+does not install ProtonVPN: `brew install --cask protonvpn`.
 
 #### Install
 
