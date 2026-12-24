@@ -478,7 +478,7 @@ in the Dock and used no tap.
 | Keys (left Option = Super) | yabai | AeroSpace | Rift | OmniWM | Paneru |
 |---|---|---|---|---|---|
 | 1..9 (`& é " ' ( § è ! ç`), with Shift | Space, send the window | Workspace, send the window | Same | Same | Same |
-| J/K, Shift+J/K | Focus, swap, wrapping | Same | Focus, swap (Shift+H/L across master and stack) | Focus in reading order, move | Focus, swap, wrapping |
+| J/K, Shift+J/K | Focus, swap, wrapping | Same | Focus, rotate all the windows (Shift+H/L swaps across master and stack) | Focus in reading order, move | Focus, swap, wrapping |
 | H/L | Master width | Resize the focused window | Master width | Resize the focused window | Column width |
 | T, M, F, Shift+T | Master and stack, monocle, float, master on top | Master and stack, accordion, -, flip | Master and stack, monocle, float, - | Dwindle, fullscreen, scrolling strip, - | Even columns, full width, -, - |
 | Shift+Space, Shift+C | Float the window, close | Same | Same | Same | Same |

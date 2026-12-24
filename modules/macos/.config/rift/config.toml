@@ -89,9 +89,11 @@ modshift = "AltLeft + Shift"
 # Windows of the current tag
 "mod + J" = "next_window"
 "mod + K" = "prev_window"
-# Swap within the master or the stack, and across the two with H and L
-"modshift + J" = { move_node = "down" }
-"modshift + K" = { move_node = "up" }
+# Cycle every window through the master and the stack, wrapping. move_node up and
+# down never leave the column, so they do nothing from a lone master.
+"modshift + J" = "rotate_master_stack_prev"
+"modshift + K" = "rotate_master_stack_next"
+# Swap across the master and the stack
 "modshift + H" = { move_node = "left" }
 "modshift + L" = { move_node = "right" }
 "mod + H" = { adjust_master_ratio = -0.05 }
