@@ -365,8 +365,11 @@ skhd nor a helper. It is young (0.9) and mostly one person's work, and its
 release is signed with its author's own certificate, not notarized by Apple:
 upgrade it on purpose, not with every `brew upgrade`.
 
-Its config hot reloads. Option+P asks once to let Rift control System Events,
-which sends Cmd+Space to Spotlight.
+Its config hot reloads. Option+P (Spotlight) and Option+Shift+C (close the window)
+go through System Events: macOS asks once to let Rift control it. If refused,
+turn it on in Privacy & Security > Automation.
+
+A new window opens in the stack, on the right.
 
 #### Install
 
