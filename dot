@@ -964,7 +964,7 @@ cmd_build_suckless() {
 cmd_sync() {
     head_ "sync"
     local rc=0
-    "$0" system-pull || rc=1
+    [ "$(distro)" = macos ] || "$0" system-pull || rc=1
     # Only pacman has a list that regenerates itself: aur.txt is exactly the set
     # of foreign packages, on Arch and Arch Linux ARM alike. apt has no such
     # notion, so nothing to sync there.
@@ -986,7 +986,7 @@ cmd_sync() {
     if copied_differs "$kept"; then
         cp "$HOME/$COPIED" "$kept" && ok "$COPIED taken from \$HOME" || rc=1
     fi
-    "$0" state || rc=1
+    [ "$(distro)" = macos ] || "$0" state || rc=1
     head_ "git"
     git -C "$REPO" add -A || die "git add failed, nothing staged"
     # Staged is one commit away from a public repository: a secret that
@@ -1915,7 +1915,7 @@ EOF
 cmd="${1:-help}"; shift 2>/dev/null || true
 # On macOS dot links configs and bootstraps (cmd_bootstrap_macos). The other
 # commands are about pacman, apt, systemd and /etc.
-MACOS_COMMANDS=" link unlink list status st bootstrap nvim-setup nvim-patch yazi-plugins help -h --help "
+MACOS_COMMANDS=" link unlink list status st sync bootstrap nvim-setup nvim-patch yazi-plugins help -h --help "
 if [ "$(distro)" = macos ]; then
     case "$MACOS_COMMANDS" in *" $cmd "*) ;; *) die "dot $cmd is Linux only, macOS gets:$MACOS_COMMANDS" ;; esac
 fi

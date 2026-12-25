@@ -309,6 +309,8 @@ the AUR list (Arch and Arch Linux ARM),
 .BR "dot state" ,
 then
 .BR "git add -A" .
+On macOS, only Karabiner's config, which is a copy and not a link, then
+.BR "git add -A" .
 It stops there. The commit is yours to write. A sensitive file is taken back out
 of the index and named, and
 .I aur.txt
@@ -348,7 +350,7 @@ host@T{
 Hostname and chassis, as \fBhostnamectl chassis\fR reports it. The chassis is what picks the profile when no \fImachine.d/<hostname>.conf\fR exists.
 T}
 distro@T{
-The distribution, read from \fI/etc/os-release\fR, or forced by \fB$DOT_DISTRO\fR. It picks \fIpackages/<distro>/\fR and one scope, and is never declared in a profile. Arch on aarch64 reads as \fIarcharm\fR (Arch Linux ARM, Omarchy on a Mac), with its own package lists and no scope of its own. macOS has no \fI/etc/os\-release\fR and reads as \fImacos\fR from \fBuname\fR: there dot only runs \fBlink\fR, \fBunlink\fR, \fBlist\fR, \fBstatus\fR, \fBhelp\fR, \fBbootstrap\fR, \fBnvim\-setup\fR, \fBnvim\-patch\fR and \fByazi\-plugins\fR, and deploys no scope.
+The distribution, read from \fI/etc/os-release\fR, or forced by \fB$DOT_DISTRO\fR. It picks \fIpackages/<distro>/\fR and one scope, and is never declared in a profile. Arch on aarch64 reads as \fIarcharm\fR (Arch Linux ARM, Omarchy on a Mac), with its own package lists and no scope of its own. macOS has no \fI/etc/os\-release\fR and reads as \fImacos\fR from \fBuname\fR: there dot only runs \fBlink\fR, \fBunlink\fR, \fBlist\fR, \fBstatus\fR, \fBsync\fR, \fBhelp\fR, \fBbootstrap\fR, \fBnvim\-setup\fR, \fBnvim\-patch\fR and \fByazi\-plugins\fR, and deploys no scope.
 T}
 profile@T{
 The profile in force, where it came from, and the file it is read from. Four origins: \fImachine.d/<hostname>.conf\fR, the distribution (Omarchy on Arch Linux ARM, macOS), the chassis, the fallback. A profile nobody chose is printed as a warning.

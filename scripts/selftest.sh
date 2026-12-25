@@ -469,6 +469,11 @@ echo old > "$target"; dot_lost system-pull minimal
 [ "$(cat "$src")" = new ] && pass "system-pull keeps a newer file" || fail "system-pull undid a commit"
 echo edited > "$target"; dot_lost system-pull minimal
 [ "$(cat "$src")" = edited ] && pass "system-pull takes an edit of the system" || fail "system-pull missed an edit"
+k=.config/karabiner/karabiner.json; mkdir -p "$h/${k%/*}"; echo '{"mine":1}' > "$h/$k"
+HOME="$h" DOT_DISTRO=macos "$lost/dot" link macos >/dev/null 2>&1; HOME="$h" DOT_DISTRO=macos "$lost/dot" sync >/dev/null 2>&1
+grep -q mine "$h/$k" && in_lost diff --cached --quiet -- "modules/macos/$k"; [ $? = 1 ] && cmp -s "$h/$k" "$lost/modules/macos/$k" \
+    && pass "macOS: sync takes Karabiner's config back" || fail "macOS: sync lost or missed Karabiner's config"
+in_lost reset -q --hard
 echo mine > "$src"
 if dot_lost system-pull minimal || [ "$(cat "$src")" != mine ]; then fail "system-pull lost an uncommitted edit"
 else pass "system-pull keeps an uncommitted edit"; fi
