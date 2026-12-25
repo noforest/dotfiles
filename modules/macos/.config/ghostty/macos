@@ -41,6 +41,8 @@ keybind = super+t=esc:c
 keybind = super+d=esc:v
 keybind = super+b=esc:b
 keybind = super+s=esc:s
+# Only Command+S splits: left Option+S reached tmux as the same Alt+S
+keybind = alt+s=ignore
 keybind = super+z=esc:z
 keybind = super+a=esc:a
 keybind = super+w=esc:w
