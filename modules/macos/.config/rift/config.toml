@@ -40,6 +40,10 @@ master_side = "left"
 # A new window goes to the stack on the right, the master stays (dwm does the reverse)
 new_window_placement = "stack"
 
+# Monocle as in dwm: every window fills the screen, without a tab bar
+[settings.layout.stack]
+stack_offset = 0.0
+
 [settings.layout.gaps.outer]
 top = 0
 left = 0
@@ -62,6 +66,9 @@ enabled = true
 mode = "all"
 display_style = "label"
 active_label = "name"
+
+[settings.ui.stack_line]
+enabled = false
 
 # Option + drag moves a window, Option + right drag resizes it
 [settings.drag_drop]
