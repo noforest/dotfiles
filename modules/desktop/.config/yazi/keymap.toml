@@ -170,6 +170,8 @@ prepend_keymap = [
     { on = "M", run = "plugin toggle-pane max-preview", desc = "Maximize or restore preview" },
     { on = "H", run = "plugin duckdb -- -1", desc = "Scroll the table preview one column left" },
     { on = "L", run = "plugin duckdb -- +1", desc = "Scroll the table preview one column right" },
+    { on = [ "g", "i" ], run = "shell --block lazygit", desc = "Open lazygit" },
+    { on = [ "g", "r" ], run = 'shell -- d=$(git rev-parse --show-toplevel) && ya emit cd "$d"', desc = "Go to the root of the repository" },
     { on = "<C-g>", run = "plugin jump-to-char", desc = "Jump to char" },
     { on = [ "c", "p" ], run = "plugin command", desc = "Yazi command prompt" },
     { on = [ ":" ], run = "plugin custom-shell -- zsh --wait", desc = "custom-shell as default" },

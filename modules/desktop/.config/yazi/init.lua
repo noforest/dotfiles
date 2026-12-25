@@ -45,6 +45,14 @@ require("duckdb"):setup({
     column_fit_factor = 10.0
 })
 
+require("git"):setup({ order = 1500 })
+
+-- The signs of starship's git_status (customstarship.toml), the rest is alike
+require("repo-status"):setup({
+	icon = "\u{f418} ",
+	signs = { ahead = "\u{f176}", behind = "\u{f175}", diverged = "\u{f07d}", deleted = "\u{f00d}" },
+})
+
 require("custom-shell"):setup({
     history_path = "default",
     save_history = true,

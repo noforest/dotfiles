@@ -64,6 +64,12 @@ prepend_rules = [
 image_bound = [0, 0]
 
 [plugin]
+# git: each file inside a repository. repo-status: each directory that is one.
+prepend_fetchers = [
+	{ url = "*", run = "git", group = "git" },
+	{ url = "*/", run = "git", group = "git" },
+	{ url = "*/", run = "repo-status", group = "repo-status" },
+]
 prepend_previewers = [
 	{ mime = "image/svg+xml", run = "magick" },
 	# Not json: yazi's own previewer shows it whole, through jq.

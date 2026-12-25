@@ -58,6 +58,11 @@ use = "stevencarpenter/duckdb"
 rev = "d4b815d"
 hash = "7cfc72268e62170e6c5f4918099f14e2"
 
+[[plugin.deps]]
+use = "ThomasVanRiel/repo-status"
+rev = "2b3ef8b"
+hash = "28fd4e30ed2aaf2e2bbabe38a22c67d0"
+
 [[flavor.deps]]
 use = "yazi-rs/flavors:catppuccin-mocha"
 rev = "20b47bf"
