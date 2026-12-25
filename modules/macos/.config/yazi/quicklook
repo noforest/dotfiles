@@ -1,0 +1,17 @@
+#!/bin/bash
+# quicklook <file>...: Quick Look from yazi, in front of the terminal.
+# qlmanage does not take the focus, its window opens behind a large terminal.
+qlmanage -p "$@" >/dev/null 2>&1 &
+osascript -l JavaScript - $! >/dev/null <<'JS'
+ObjC.import("AppKit")
+function run([pid]) {
+	for (let i = 0; i < 30; i++) {
+		delay(0.1)
+		const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(+pid)
+		if (app.isNil()) continue
+		app.activateWithOptions($.NSApplicationActivateAllWindows)
+		if (app.active) return
+	}
+}
+JS
+wait

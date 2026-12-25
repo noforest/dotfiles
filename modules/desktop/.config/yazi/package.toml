@@ -59,11 +59,6 @@ rev = "4b4b6c5"
 hash = "cdcc9c84c9757d585af78c87b012f38b"
 
 [[plugin.deps]]
-use = "XYenon/yafg"
-rev = "1202b2c"
-hash = "b0046637f995df7323366f26973edeb3"
-
-[[plugin.deps]]
 use = "yazi-rs/plugins:smart-paste"
 rev = "67cefda"
 hash = "5be02722d97561b6f7aec22429aa00be"

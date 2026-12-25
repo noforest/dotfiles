@@ -58,11 +58,6 @@ require("custom-shell"):setup({
     save_history = true,
 })
 
-require("yafg"):setup({
-    editor = "nvim",
-    file_arg_format = "+{row} {file}",
-})
-
 -- undo.yazi records file operations from yazi's own DDS events. Without this
 -- call nothing is recorded and `u` has an empty journal to work from.
 require("undo"):setup()
