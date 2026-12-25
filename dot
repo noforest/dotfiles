@@ -203,6 +203,15 @@ cmd_check_never_link() {  # cmd_check_never_link <relative-path> -> 0 if forbidd
     printf '%s\n' "/$1" | grep -qE "$NEVER_LINK"
 }
 
+# Copied, not linked: Karabiner stops noticing changes when karabiner.json is a
+# link. `dot link` puts it on a new machine, then the one in $HOME, which its
+# window writes to, is the one to keep: `dot sync` takes it back.
+COPIED=.config/karabiner/karabiner.json
+
+copied_differs() {  # copied_differs <file in the repository>
+    [ -f "$HOME/$COPIED" ] && ! cmp -s "$HOME/$COPIED" "$1"
+}
+
 # === link / unlink ===========================================================
 # Some applications write state into the very file that holds their settings.
 # flameshot stores the directory of the last saved screenshot as `savePath=`,
@@ -270,6 +279,11 @@ cmd_link() {
                 already=$((already+1)); continue
             fi
             mkdir -p "$(dirname "$dst")" || { failed=$((failed+1)); continue; }
+            if [ "$rel" = "$COPIED" ]; then
+                if copied_differs "$src"; then warn "$rel was changed here, dot sync takes it"
+                elif [ ! -e "$dst" ]; then cp "$src" "$dst" && ok "$rel copied" || failed=$((failed+1)); fi
+                continue
+            fi
             if [ -e "$dst" ] || [ -L "$dst" ]; then
                 mv "$dst" "$dst.bak-$stamp" || { err "could not back up: $rel"; failed=$((failed+1)); continue; }
                 warn "$rel ${D}-> backed up as $(basename "$dst").bak-$stamp${N}"
@@ -525,6 +539,8 @@ cmd_status() {
             dst="$HOME/$rel"
             if through_repo "$dst"; then
                 err "~/$(dirname "$rel") is a link into the repository, not a directory: $rel"; rc=1
+            elif [ "$rel" = "$COPIED" ] && [ -f "$dst" ]; then
+                if copied_differs "$MODULES/$mod/$rel"; then warn "$rel was changed here, dot sync takes it"; rc=1; fi
             elif [ -L "$dst" ]; then
                 if [ ! -e "$dst" ]; then err "broken link: $rel"; broken=$((broken+1)); rc=1
                 elif [ "$(readlink -f "$dst")" = "$(readlink -f "$MODULES/$mod/$rel")" ]; then linked=$((linked+1))
@@ -966,6 +982,10 @@ cmd_sync() {
             else rm -f "$aurlist.new"; fi
         fi ;;
     esac
+    local kept="$MODULES/macos/$COPIED"
+    if copied_differs "$kept"; then
+        cp "$HOME/$COPIED" "$kept" && ok "$COPIED taken from \$HOME" || rc=1
+    fi
     "$0" state || rc=1
     head_ "git"
     git -C "$REPO" add -A || die "git add failed, nothing staged"
@@ -1540,11 +1560,15 @@ gone() {
     return 1
 }
 
+RIFT_PATCHED="$HOME/.local/share/rift-patched/RiftPatched.app/Contents/MacOS"
 tiler_start() {  # tiler_start <process>
     running "$1" && { ok "$1 already running"; return 0; }
     case "$1" in
         yabai|skhd) try "$1" "$1" --start-service ;;
-        rift)       try rift rift service start ;;
+        # Its config needs the patched build: Homebrew's refuses show_layout_symbol
+        rift)       if [ -x "$RIFT_PATCHED/rift" ]; then PATH="$RIFT_PATCHED:$PATH" try rift rift service start
+                    else info "  ${D}building Rift with its patches, a few minutes${N}"
+                         try rift "$REPO/scripts/rift-patched.sh"; fi ;;
         paneru)     try paneru paneru start ;;
         *)          try "$1" open -a "$1" ;;
     esac && ok "$1 started"
@@ -1591,7 +1615,7 @@ macos_tiler() {
         AeroSpace) brew_get cask nikitabobko/tap/aerospace AeroSpace.app &&
                    brew_get formula asmvik/formulae/skhd &&
                    brew_get cask mediosz/tap/swipeaerospace SwipeAeroSpace.app ;;
-        rift)      brew_get formula acsandmann/tap/rift ;;
+        rift)      brew_get formula acsandmann/tap/rift && brew_get formula rust ;;
         OmniWM)    v=$(sw_vers -productVersion)
                    [ "${v%%.*}" -ge 26 ] 2>/dev/null ||
                        { err "OmniWM needs macOS 26, this is ${v:-unknown}"; failed="$failed OmniWM"; return 1; }
@@ -1699,7 +1723,7 @@ macos_manual() {
             manual "SwipeAeroSpace menu > Settings: Number of Fingers on Four, Launch at Login on"
             manual "Mission Control (F3): keep a single Space" ;;
         rift)
-            manual "$access rift" && try rift rift service restart
+            manual "$access RiftPatched, in ~/.local/share/rift-patched"
             manual "$settings Desktop & Dock > Mission Control > Displays have separate Spaces: on"
             manual "Mission Control (F3): keep a single Space" ;;
         OmniWM)
@@ -1715,9 +1739,8 @@ macos_manual() {
         [ "$p" = AeroSpace ] && p="AeroSpace and SwipeAeroSpace"
         manual "$settings General > Login Items & Extensions: remove $p"
     done
-    # Its rule is linked, but Karabiner only takes it from its own window
     ! brew_has cask karabiner-elements Karabiner-Elements.app ||
-        manual "Karabiner-Elements: allow what it asks for, keyboard type ISO, then Complex Modifications > Add predefined rule: enable Brackets on a French Mac"
+        manual "Karabiner-Elements: allow what it asks for the first time you open it, its config is in place"
     manual "Log out and back in, for the key repeat"
 }
 
@@ -1739,7 +1762,8 @@ cmd_bootstrap_macos() {  # cmd_bootstrap_macos <profile>
         head_ "apps"
         brew_get cask ghostty Ghostty.app
         brew_get cask font-roboto-mono-nerd-font "RobotoMonoNerdFont-*.ttf"
-        for app in Firefox Claude Spotify "Visual Studio Code" VLC Karabiner-Elements; do
+        for app in Firefox Claude Spotify "Visual Studio Code" VLC Karabiner-Elements \
+            Bitwarden ProtonVPN Vorssaint LocalSend "Google Chrome" "Brave Browser"; do
             cask=$(printf '%s' "$app" | tr '[:upper:] ' '[:lower:]-')
             if brew_has cask "$cask" "$app.app" || ask "Install $app?"; then
                 brew_get cask "$cask" "$app.app"

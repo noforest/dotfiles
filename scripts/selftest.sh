@@ -201,7 +201,8 @@ up() {
 agent() { case $1 in yabai|skhd) a=com.asmvik.$1 ;; rift) a=git.acsandmann.rift ;; *) a=com.github.karinushka.$1 ;; esac
     echo "$HOME/Library/LaunchAgents/$a.plist"; }
 down() { [ -e "$MAC/stubborn-$1" ] || rm -f "$MAC/run/$1"; }
-app() { case $1 in ghostty) echo Ghostty ;; firefox) echo Firefox ;; claude) echo Claude ;; spotify) echo Spotify ;; visual-studio-code) echo Visual Studio Code ;; vlc) echo VLC ;; karabiner-elements) echo Karabiner-Elements ;; aerospace) echo AeroSpace ;;
+app() { case $1 in ghostty) echo Ghostty ;; firefox) echo Firefox ;; claude) echo Claude ;; spotify) echo Spotify ;; visual-studio-code) echo Visual Studio Code ;; vlc) echo VLC ;; karabiner-elements) echo Karabiner-Elements ;;
+    bitwarden) echo Bitwarden ;; protonvpn) echo ProtonVPN ;; vorssaint) echo Vorssaint ;; localsend) echo LocalSend ;; google-chrome) echo Google Chrome ;; brave-browser) echo Brave Browser ;; aerospace) echo AeroSpace ;;
     swipeaerospace) echo SwipeAeroSpace ;; omniwm) echo OmniWM ;; esac; }
 case "$c $*" in
     "brew shellenv"*) echo "export PATH=\"$MAC/opt/homebrew/bin:\$PATH\"" ;;
@@ -214,8 +215,9 @@ case "$c $*" in
             case "$kind $a" in
                 *" --cask") kind=cask; continue ;;
                 *" -"*) continue ;;
-                "formula asmvik/formulae/yabai"|"formula asmvik/formulae/skhd"|"formula acsandmann/tap/rift"|"formula paneru") ;;
+                "formula asmvik/formulae/yabai"|"formula asmvik/formulae/skhd"|"formula acsandmann/tap/rift"|"formula rust"|"formula paneru") ;;
                 "cask ghostty"|"cask font-roboto-mono-nerd-font"|"cask firefox"|"cask claude"|"cask spotify"|"cask visual-studio-code"|"cask vlc"|"cask karabiner-elements"|"cask omniwm") ;;
+                "cask bitwarden"|"cask protonvpn"|"cask vorssaint"|"cask localsend"|"cask google-chrome"|"cask brave-browser") ;;
                 "cask nikitabobko/tap/aerospace"|"cask mediosz/tap/swipeaerospace") ;;
                 "formula "[!/]*) grep -qxF "$a" packages/macos/*.txt || { echo "no such formula: $a" >&2; exit 1; } ;;
                 *) echo "no such $kind: $a" >&2; exit 1 ;;
@@ -306,6 +308,7 @@ while True:
 sys.exit(os.WEXITSTATUS(os.waitpid(pid, 0)[1]))
 EOF
 # new_mac <name> [nobrew]: a Mac on macOS 26, with Homebrew but nothing from it
+printf '#!/bin/sh\necho "rift-patched.sh" >> "$MAC/log"\nexec rift service start\n' > scripts/rift-patched.sh   # it would build for minutes
 new_mac() {
     m="$tmp/mac-$1"; mkdir -p "$m"/{home,apps,run,brew,defaults,opt/homebrew/bin}
     echo 26.1 > "$m/version"
@@ -342,10 +345,12 @@ mac_rift() {
     new_mac rift nobrew; printf 'export MINE=1' > "$m/home/.zprofile"
     bootstrap_mac 9,3 'brew|git'
     check "a bare Mac, choosing Rift after a typo" '[ $rc = 0 ]' 'dir_is run rift' "$keys" "$one_line" \
-        'dir_is brew "cask.font-roboto-mono-nerd-font cask.ghostty formula.rift"' \
+        'dir_is brew "cask.font-roboto-mono-nerd-font cask.ghostty formula.rift formula.rust"' \
         '[ "$(head -n 1 "$m/home/.zprofile")" = "export MINE=1" ]' '[ -L "$m/home/.config/git/config" ]'
     check "the git identity stays out of the repository" 'ident "New Name/new@example.org"' \
         '[ -z "$(git status --porcelain modules)" ]'
+    check "Rift is the patched build its config needs, Karabiner's config a copy" 'logged "^rift-patched.sh"' \
+        'cmp "$m/home/.config/karabiner/karabiner.json" modules/macos/.config/karabiner/karabiner.json' '[ ! -L "$m/home/.config/karabiner/karabiner.json" ]'
     bootstrap_mac 3 'brew|git'
     check "a second run changes nothing" '[ $rc = 0 ]' 'dir_is run rift' "$one_line" \
         '! logged "^brew install|^curl|$stops"'

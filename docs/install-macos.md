@@ -62,8 +62,9 @@ In this order:
 2. The links, as `dot link` does. It asks first whether you want the terminal
    tools, see below: their configs are links too.
 3. Ghostty and the font its config asks for, RobotoMono Nerd Font.
-4. Firefox, Claude, Spotify, VS Code, VLC and Karabiner-Elements, each if you say
-   yes, then the terminal tools if you wanted them.
+4. Firefox, Claude, Spotify, VS Code, VLC, Karabiner-Elements, Bitwarden, Proton VPN,
+   Vorssaint, LocalSend, Chrome and Brave, each if you say yes, then the terminal
+   tools if you wanted them.
 5. The key repeat, see below.
 6. The window manager: one choice out of the five, or none. It installs the
    chosen one, stops the one that was running, sets the Dock and starts it.
@@ -170,7 +171,7 @@ defaults delete -g KeyRepeat
 defaults delete -g ApplePressAndHoldEnabled
 ```
 
-### Brackets on ^ and $
+### Karabiner: brackets on ^ and $, Caps Lock as Escape
 
 Optional, whichever window manager runs. With
 [Karabiner-Elements](https://karabiner-elements.pqrs.org), the two keys right of
@@ -185,11 +186,14 @@ brew install --cask karabiner-elements
 ./dot link
 ```
 
-Open Karabiner-Elements, allow what it asks for and choose ISO if it asks for the
-keyboard type. Then Complex Modifications > Add predefined rule, and enable
-the rule under "Brackets on a French Mac". Karabiner copies the rule into its own
-`karabiner.json`, which stays out of the repository: after editing
-`brackets.json`, remove the rule there and enable it again.
+Open Karabiner-Elements once and allow what it asks for. Its config comes with the
+links: the brackets, Caps Lock as Escape (macOS's own setting does not reach
+Karabiner's keyboard), the ISO type, and "Swap ISO layout-specific keys", without
+which `@ #` and `< >` trade places on the built-in keyboard.
+
+`karabiner.json` is a copy and not a link, Karabiner would no longer see it change.
+What you change in its window goes back into the repository with `./dot sync`, and
+`./dot status` tells when it has to.
 
 To remove it: `brew uninstall --cask karabiner-elements`.
 
@@ -419,7 +423,8 @@ Then, by hand:
 `scripts/rift-patches` holds what Rift 0.9.4 lacks, each explained at the top of its
 file: no wallpaper between two tags or when an app opens, new apps and floating
 windows stay in front while the pointer moves, Option+J and K work in monocle, and the
-menu bar shows the tag at once, with its layout. To build Rift with them and start it
+menu bar shows the tag at once, with its layout. The config needs this build, so
+bootstrap makes it when you choose Rift. By hand, to build it and start it
 (needs `brew install rust` and a few minutes):
 
 ```sh
