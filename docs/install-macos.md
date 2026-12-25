@@ -135,6 +135,7 @@ included (`~/.config/ghostty/macos`, only linked here).
 | Keys | Ghostty |
 |---|---|
 | Ctrl+Shift+C/V, or Cmd+Shift+C/V | Copy, paste |
+| Ctrl+V | Paste as well (nvim, zsh and tmux no longer get it, nvim's visual block is on Ctrl+Q) |
 | Ctrl+Shift+A | Select all |
 | Ctrl+F | Search (nvim, zsh and tmux no longer get it) |
 | Ctrl+Shift+N/T/Q | New Ghostty window, new tab, quit |
