@@ -13,7 +13,6 @@ keybind = ctrl+shift+c=copy_to_clipboard:mixed
 keybind = ctrl+shift+v=paste_from_clipboard
 keybind = ctrl+shift+a=select_all
 keybind = ctrl+shift+n=new_window
-keybind = ctrl+shift+t=new_tab
 keybind = ctrl+shift+q=quit
 keybind = ctrl+==increase_font_size:1
 keybind = ctrl+shift+==increase_font_size:1
@@ -41,6 +40,7 @@ keybind = super+t=esc:c
 keybind = super+d=esc:v
 keybind = super+b=esc:b
 keybind = super+s=esc:s
+keybind = super+shift+t=esc:T
 keybind = super+z=esc:z
 keybind = super+a=esc:a
 keybind = super+w=esc:w
@@ -103,3 +103,12 @@ keybind = alt+shift+arrow_left=ignore
 keybind = alt+shift+arrow_right=ignore
 keybind = alt+shift+arrow_up=ignore
 keybind = alt+shift+arrow_down=ignore
+
+# tmux has the tabs and the splits, Ghostty's own would be a second set of them.
+# Ctrl+Tab goes to the program in the terminal.
+keybind = ctrl+shift+t=ignore
+keybind = super+shift+d=ignore
+keybind = ctrl+tab=unbind
+keybind = ctrl+shift+tab=unbind
+# Next to Command+A, and nothing asks before closing: Ctrl+Shift+Q quits
+keybind = super+q=ignore
