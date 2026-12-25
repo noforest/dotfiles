@@ -53,6 +53,21 @@ use = "ThomasVanRiel/repo-status"
 rev = "2b3ef8b"
 hash = "28fd4e30ed2aaf2e2bbabe38a22c67d0"
 
+[[plugin.deps]]
+use = "XYenon/clipboard"
+rev = "4b4b6c5"
+hash = "cdcc9c84c9757d585af78c87b012f38b"
+
+[[plugin.deps]]
+use = "XYenon/yafg"
+rev = "1202b2c"
+hash = "b0046637f995df7323366f26973edeb3"
+
+[[plugin.deps]]
+use = "yazi-rs/plugins:smart-paste"
+rev = "67cefda"
+hash = "5be02722d97561b6f7aec22429aa00be"
+
 [[flavor.deps]]
 use = "yazi-rs/flavors:catppuccin-mocha"
 rev = "20b47bf"
