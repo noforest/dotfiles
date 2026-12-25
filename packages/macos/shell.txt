@@ -32,6 +32,7 @@ sevenzip
 resvg
 imagemagick
 jq
+glow
 duckdb
 media-info
 mpv

@@ -38,7 +38,8 @@ require("full-border"):setup({
 })
 -- DuckDB plugin configuration
 require("duckdb"):setup({
-    mode = "standard", -- ou "summarized"
+    mode = "standard", -- or "summarized", K at the top of a preview switches
+    auto_install_extensions = true, -- xlsx needs duckdb's spatial extension
     row_id = true,
     minmax_column_width = 25,
     column_fit_factor = 10.0

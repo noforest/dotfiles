@@ -42,3 +42,6 @@ mediainfo
 chafa
 ueberzugpp
 yazi
+# yazi previews json, notebooks and markdown with them
+jq
+glow

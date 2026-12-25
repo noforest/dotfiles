@@ -31,6 +31,9 @@ htop
 yazi
 # yazi previews tables with it (duckdb-bin on the PC is x86_64 only)
 duckdb
+# and json, notebooks and markdown with them
+jq
+glow
 # Miscellaneous
 keychain
 pass

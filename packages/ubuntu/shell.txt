@@ -39,6 +39,9 @@ pass
 wget
 yt-dlp
 mediainfo
+# yazi previews json, notebooks and markdown with them
+jq
+glow
 chafa
 tealdeer
 fastfetch

@@ -46,13 +46,12 @@ the same job under the name `delta`, which `diffu` in `.zshrc` also tries.
 
 ## 1c. duckdb, for the yazi previews of tables
 
-yazi previews `csv`, `tsv`, `json`, `parquet`, `xlsx` and `db` files through the
-`duckdb` plugin, which runs the `duckdb` binary. It is not packaged here (Arch
-gets it from the AUR as `duckdb-bin`). Without it the plugin does not fall back:
-the preview of those files is a Lua error, `attempt to index a nil value`. Take
-the CLI from the GitHub releases and put it in `~/.local/bin`. Up to 1.x the asset
-was `duckdb_cli-linux-amd64.zip`. From 2.0 it is a tarball, so check the name on
-the release page and compare the SHA256 with the one GitHub shows next to it:
+yazi previews `csv`, `tsv`, `parquet`, `xlsx` and `db` files through the
+`duckdb` plugin, which runs the `duckdb` binary, 1.5.0 or newer. It is not
+packaged here (Arch gets it from the AUR as `duckdb-bin`). Take the CLI from the
+GitHub releases and put it in `~/.local/bin`. Up to 1.x the asset was
+`duckdb_cli-linux-amd64.zip`. From 2.0 it is a tarball, so check the name on the
+release page and compare the SHA256 with the one GitHub shows next to it:
 
 ```sh
 curl -fsSLO https://github.com/duckdb/duckdb/releases/download/v2.0.0/duckdb-cli-linux-amd64.tar.gz
