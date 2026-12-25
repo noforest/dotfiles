@@ -2,12 +2,12 @@
   "title": "Brackets on a French Mac",
   "rules": [
     {
-      "description": "Right Option + J K L M types [ ] { }",
+      "description": "Right Option + ^ $ types [ ], with Shift { }",
       "manipulators": [
         {
           "type": "basic",
           "from": {
-            "key_code": "j",
+            "key_code": "open_bracket",
             "modifiers": {
               "mandatory": [
                 "right_option"
@@ -30,7 +30,7 @@
         {
           "type": "basic",
           "from": {
-            "key_code": "k",
+            "key_code": "close_bracket",
             "modifiers": {
               "mandatory": [
                 "right_option"
@@ -53,10 +53,11 @@
         {
           "type": "basic",
           "from": {
-            "key_code": "l",
+            "key_code": "open_bracket",
             "modifiers": {
               "mandatory": [
-                "right_option"
+                "right_option",
+                "shift"
               ],
               "optional": [
                 "caps_lock"
@@ -75,10 +76,11 @@
         {
           "type": "basic",
           "from": {
-            "key_code": "semicolon",
+            "key_code": "close_bracket",
             "modifiers": {
               "mandatory": [
-                "right_option"
+                "right_option",
+                "shift"
               ],
               "optional": [
                 "caps_lock"

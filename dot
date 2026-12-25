@@ -1715,6 +1715,9 @@ macos_manual() {
         [ "$p" = AeroSpace ] && p="AeroSpace and SwipeAeroSpace"
         manual "$settings General > Login Items & Extensions: remove $p"
     done
+    # Its rule is linked, but Karabiner only takes it from its own window
+    ! brew_has cask karabiner-elements Karabiner-Elements.app ||
+        manual "Karabiner-Elements: allow what it asks for, keyboard type ISO, then Complex Modifications > Add predefined rule: enable Brackets on a French Mac"
     manual "Log out and back in, for the key repeat"
 }
 
@@ -1736,7 +1739,7 @@ cmd_bootstrap_macos() {  # cmd_bootstrap_macos <profile>
         head_ "apps"
         brew_get cask ghostty Ghostty.app
         brew_get cask font-roboto-mono-nerd-font "RobotoMonoNerdFont-*.ttf"
-        for app in Firefox Claude Spotify "Visual Studio Code" VLC; do
+        for app in Firefox Claude Spotify "Visual Studio Code" VLC Karabiner-Elements; do
             cask=$(printf '%s' "$app" | tr '[:upper:] ' '[:lower:]-')
             if brew_has cask "$cask" "$app.app" || ask "Install $app?"; then
                 brew_get cask "$cask" "$app.app"

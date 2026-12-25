@@ -62,7 +62,8 @@ In this order:
 2. The links, as `dot link` does. It asks first whether you want the terminal
    tools, see below: their configs are links too.
 3. Ghostty and the font its config asks for, RobotoMono Nerd Font.
-4. Firefox, Claude, Spotify, VS Code and VLC, each if you say yes, then the terminal tools if you wanted them.
+4. Firefox, Claude, Spotify, VS Code, VLC and Karabiner-Elements, each if you say
+   yes, then the terminal tools if you wanted them.
 5. The key repeat, see below.
 6. The window manager: one choice out of the five, or none. It installs the
    chosen one, stops the one that was running, sets the Dock and starts it.
@@ -169,13 +170,15 @@ defaults delete -g KeyRepeat
 defaults delete -g ApplePressAndHoldEnabled
 ```
 
-### Brackets under the right hand
+### Brackets on ^ and $
 
-Optional, whichever window manager runs. On a French Mac `[ ] { }` take Option,
-and Shift as well for the first two. With
-[Karabiner-Elements](https://karabiner-elements.pqrs.org), right Option + J K L M
-types `[ ] { }`. The usual combinations still work, and so does right
-Option+Shift+L for `|`.
+Optional, whichever window manager runs. With
+[Karabiner-Elements](https://karabiner-elements.pqrs.org), the two keys right of
+P type brackets as on a QWERTY keyboard: right Option + `^` `$` gives `[ ]`, and
+with Shift `{ }`. The usual combinations still work. `€` was on right Option +
+`$`: left Option + `$` still types it, except in Ghostty.
+
+bootstrap offers to install it, Homebrew then asks for your password. By hand:
 
 ```sh
 brew install --cask karabiner-elements
@@ -184,7 +187,7 @@ brew install --cask karabiner-elements
 
 Open Karabiner-Elements, allow what it asks for and choose ISO if it asks for the
 keyboard type. Then Complex Modifications > Add predefined rule, and enable
-"Right Option + J K L M". Karabiner copies the rule into its own
+the rule under "Brackets on a French Mac". Karabiner copies the rule into its own
 `karabiner.json`, which stays out of the repository: after editing
 `brackets.json`, remove the rule there and enable it again.
 
