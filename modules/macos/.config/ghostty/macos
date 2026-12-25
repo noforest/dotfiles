@@ -41,8 +41,6 @@ keybind = super+t=esc:c
 keybind = super+d=esc:v
 keybind = super+b=esc:b
 keybind = super+s=esc:s
-# Only Command+S splits: left Option+S reached tmux as the same Alt+S
-keybind = alt+s=ignore
 keybind = super+z=esc:z
 keybind = super+a=esc:a
 keybind = super+w=esc:w
@@ -86,3 +84,22 @@ keybind = super+shift+digit_6=esc:6
 keybind = super+shift+digit_7=esc:7
 keybind = super+shift+digit_8=esc:8
 keybind = super+shift+digit_9=esc:9
+
+# Option is the window manager only. What Rift does not take reached tmux as the same
+# Alt keys as Command, and Option+W closed the pane. Ghostty cannot tell whether tmux
+# runs, but Command still sends each of these keys everywhere.
+keybind = alt+w=ignore
+keybind = alt+s=ignore
+keybind = alt+v=ignore
+keybind = alt+c=ignore
+keybind = alt+b=ignore
+keybind = alt+r=ignore
+keybind = alt+o=ignore
+keybind = alt+i=ignore
+keybind = alt+-=ignore
+keybind = alt+shift+a=ignore
+keybind = alt+shift+z=ignore
+keybind = alt+shift+arrow_left=ignore
+keybind = alt+shift+arrow_right=ignore
+keybind = alt+shift+arrow_up=ignore
+keybind = alt+shift+arrow_down=ignore
