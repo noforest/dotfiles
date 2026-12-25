@@ -1,0 +1,150 @@
+Stops a tile focused by the mouse from covering floating windows (completes patch 5).
+
+Rift selected the window as its app's main window first, and macOS could bring it to
+the front with that. A hover now skips this when another app is in front. Two windows
+of the same app still need it, so they can cover a floating window.
+
+diff --git a/src/actor/app.rs b/src/actor/app.rs
+index bb28ea2..cd542f3 100644
+--- a/src/actor/app.rs
++++ b/src/actor/app.rs
+@@ -2321,7 +2321,12 @@ impl State {
+             }
+             // Select AXMain before make-key so activation doesn't restore another
+             // window on a different display.
+-            if let Err(error) = window.elem.set_bool_attribute("AXMain", true) {
++            // AppKit also orders the window front if this lands once the app is
++            // active, so a hover skips it when the target is already selected.
++            let in_place = matches!(mode, FocusMode::NativeInPlace)
++                && self.main_window == Some(wid)
++                && server.is_some_and(|server| window_server::leads_inactive_app(self.pid, server));
++            if !in_place && let Err(error) = window.elem.set_bool_attribute("AXMain", true) {
+                 debug!(?wid, ?error, "Failed to select AX main window");
+             }
+             if !authority.is_current() {
+@@ -2339,7 +2344,7 @@ impl State {
+             if !authority.is_current() {
+                 return Ok(FocusExecution::Cancelled);
+             }
+-            if made_key && matches!(mode, FocusMode::NativeFirst) {
++            if made_key && matches!(mode, FocusMode::NativeFirst | FocusMode::NativeInPlace) {
+                 // Activation can already bring the destination to the front.
+                 // The reactor will request an AX raise if verification disagrees.
+                 return Ok(FocusExecution::NativeOnly);
+diff --git a/src/actor/reactor/focus.rs b/src/actor/reactor/focus.rs
+index 622a911..cc1e5cc 100644
+--- a/src/actor/reactor/focus.rs
++++ b/src/actor/reactor/focus.rs
+@@ -72,6 +72,8 @@ impl FocusAuthority {
+ pub enum FocusMode {
+     AlreadyFocused,
+     NativeFirst,
++    /// `NativeFirst` that also leaves the window order alone when it can.
++    NativeInPlace,
+     Raise,
+ }
+ 
+@@ -107,7 +109,7 @@ pub(super) struct FocusIntent {
+     pub(super) space: Option<SpaceId>,
+     corrected: bool,
+     force_raise: bool,
+-    native_first: bool,
++    mode: FocusMode,
+     warp: Option<CGPoint>,
+     pub overview: Option<Instant>,
+ }
+@@ -230,12 +232,19 @@ impl Reactor {
+                 space,
+                 corrected: false,
+                 force_raise,
+-                native_first: (space.is_some()
++                mode: if plan.pointer
++                    && space.is_some_and(|space| self.hover_keeps_floats_above(window, space))
++                {
++                    FocusMode::NativeInPlace
++                } else if space.is_some()
+                     && self.workspace_switch_manager.active_workspace_switch == space
+                     && self.workspace_switch_manager.pending_workspace_switch_origin.is_some()
+-                    && self.window_notify_tx.is_some())
+-                    || (plan.pointer
+-                        && space.is_some_and(|space| self.hover_keeps_floats_above(window, space))),
++                    && self.window_notify_tx.is_some()
++                {
++                    FocusMode::NativeFirst
++                } else {
++                    FocusMode::Raise
++                },
+                 warp,
+                 overview: overview.map(|(_, stamp)| stamp),
+             });
+@@ -352,10 +361,10 @@ impl Reactor {
+             && self.main_window_tracker.native_focus_at(window, intent.space)
+         {
+             FocusMode::AlreadyFocused
+-        } else if intent.native_first && !intent.force_raise {
+-            FocusMode::NativeFirst
+-        } else {
++        } else if intent.force_raise {
+             FocusMode::Raise
++        } else {
++            intent.mode
+         };
+         if !intent.authority.is_current()
+             || self.apps.get(&window.pid).is_none_or(|app| {
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index c8794e9..50b9f08 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -7372,7 +7372,7 @@ fn hovering_a_tile_focuses_it_without_raising_it_over_a_float() {
+         reactor.windows.window_mut(tile).unwrap().frame_monotonic.size.width += 1.;
+         let (_, mode) = hover(&mut apps, &mut reactor, target, &[float, target])
+             .unwrap_or_else(|| panic!("{target:?} must take focus"));
+-        assert!(matches!(mode, focus::FocusMode::NativeFirst));
++        assert!(matches!(mode, focus::FocusMode::NativeInPlace));
+         assert_eq!(
+             reactor.layout_manager.layout_engine.focused_window(),
+             Some(target)
+diff --git a/src/sys/process.rs b/src/sys/process.rs
+index 9776f30..1b92126 100644
+--- a/src/sys/process.rs
++++ b/src/sys/process.rs
+@@ -50,7 +50,7 @@ const _: () = if size_of::<ProcessInfoRec>() != 72 {
+ };
+ 
+ #[repr(C)]
+-#[derive(Clone, Copy, Default)]
++#[derive(Clone, Copy, Default, PartialEq, Eq)]
+ pub struct ProcessSerialNumber {
+     high: u32,
+     low: u32,
+diff --git a/src/sys/window_server.rs b/src/sys/window_server.rs
+index a8412e9..160f6fd 100644
+--- a/src/sys/window_server.rs
++++ b/src/sys/window_server.rs
+@@ -1051,9 +1051,25 @@ pub fn key_focused_window(space: SpaceId) -> Option<WindowId> {
+     if cg_ok(unsafe { SLPSGetKeyFocusProcess(&mut psn, &mut fallback) }).is_err() {
+         return None;
+     }
++    front_window(&psn, space)
++}
++
++/// Whether `pid` is not the front process and `wsid` is already the window that
++/// `key_focused_window` would report for it.
++pub(crate) fn leads_inactive_app(pid: pid_t, wsid: WindowServerId) -> bool {
++    let mut front = ProcessSerialNumber::default();
++    cg_ok(unsafe { _SLPSGetFrontProcess(&mut front) }).is_ok()
++        && ProcessSerialNumber::for_pid(pid).is_ok_and(|psn| {
++            psn != front
++                && window_space(wsid)
++                    .and_then(|space| front_window(&psn, space))
++                    .is_some_and(|window| window.idx.get() == wsid.as_u32())
++        })
++}
+ 
++fn front_window(psn: &ProcessSerialNumber, space: SpaceId) -> Option<WindowId> {
+     let mut owner = 0;
+-    if unsafe { SLSGetConnectionIDForPSN(*G_CONNECTION, &psn, &mut owner) } != 0 || owner == 0 {
++    if unsafe { SLSGetConnectionIDForPSN(*G_CONNECTION, psn, &mut owner) } != 0 || owner == 0 {
+         return None;
+     }
+ 

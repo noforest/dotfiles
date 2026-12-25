@@ -1,0 +1,89 @@
+Makes next_window and prev_window work in the stack layout, dwm's monocle.
+
+They only looked at visible windows, and a stack shows one, so they always came back
+to it. They now go through every window of the stack, except minimized ones, and wrap.
+
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 70c7f17..c8794e9 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -4795,6 +4795,54 @@ fn cycle_workspace_windows_scrolling_warps_mouse() {
+     assert_eq!(warps, vec![CGPoint::new(450.0, 500.0)]);
+ }
+ 
++#[test]
++fn next_and_prev_window_cycle_every_available_member_of_a_stack() {
++    let (mut apps, mut reactor) = test_context();
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(4));
++    reactor.handle_test_layout_command(LayoutCommand::SetWorkspaceLayout {
++        workspace: None,
++        mode: LayoutMode::Stack,
++    });
++    apps.simulate_until_quiet(&mut reactor);
++    let start = WindowId::new(1, 1);
++    reactor.handle_event(Event::WindowServerFocusChanged(start, space, None));
++
++    let step = |apps: &mut Apps, reactor: &mut Reactor, command| {
++        reactor.handle_test_layout_command(command);
++        apps.simulate_until_quiet(reactor);
++        reactor.layout_manager.layout_engine.selected_window(space).unwrap()
++    };
++    let mut order = vec![start];
++    for _ in 0..3 {
++        let next = step(&mut apps, &mut reactor, LayoutCommand::NextWindow);
++        assert!(!order.contains(&next), "{next:?} comes back too early: {order:?}");
++        order.push(next);
++    }
++    assert_eq!(
++        step(&mut apps, &mut reactor, LayoutCommand::NextWindow),
++        start
++    );
++    for expected in [order[3], order[2], order[1], order[0]] {
++        assert_eq!(
++            step(&mut apps, &mut reactor, LayoutCommand::PrevWindow),
++            expected
++        );
++    }
++
++    reactor.handle_event(Event::WindowMinimized(order[1]));
++    apps.simulate_until_quiet(&mut reactor);
++    assert_eq!(
++        step(&mut apps, &mut reactor, LayoutCommand::NextWindow),
++        order[2]
++    );
++    assert_eq!(
++        step(&mut apps, &mut reactor, LayoutCommand::PrevWindow),
++        order[0]
++    );
++}
++
+ #[test]
+ fn rapid_navigation_dispatches_latest_intent_without_activation_and_ignores_old_focus() {
+     let (mut apps, mut reactor) = test_context();
+diff --git a/src/layout_engine/engine.rs b/src/layout_engine/engine.rs
+index 4ac9bf9..0adb270 100644
+--- a/src/layout_engine/engine.rs
++++ b/src/layout_engine/engine.rs
+@@ -2679,12 +2679,17 @@ impl LayoutEngine {
+                 } else if is_floating {
+                     self.active_floating_windows_in_workspace(window_store, space)
+                 } else {
++                    let system = &self.workspaces[workspace_id].layout_system;
++                    // A stack shows one window at a time, so cycle its hidden members too.
++                    let query = if matches!(system, LayoutSystemKind::Stack(_)) {
++                        WindowQuery::All
++                    } else {
++                        WindowQuery::Visible
++                    };
+                     self.filter_active_workspace_windows(
+                         window_store,
+                         space,
+-                        self.workspaces[workspace_id]
+-                            .layout_system
+-                            .windows(layout, WindowQuery::Visible),
++                        system.windows(layout, query),
+                     )
+                 };
+                 let focus_window = if let Some(idx) =

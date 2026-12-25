@@ -1,0 +1,264 @@
+Keeps floating windows above a tile focused by the mouse, as dwm does.
+
+With focus_follows_mouse, hovering a tile raised it over the floating windows. It
+now takes the focus without coming to the front. Not covered: clicks, the keyboard,
+and a tile below another window of its own app.
+
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index fb2cf00..f976052 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -5216,6 +5216,17 @@ impl Reactor {
+             crate::sys::window_server::space_window_list_for_connection(&[space_id], 0, false)
+         };
+         let candidate_u32 = candidate_wsid.as_u32();
++        // Focus verification reads the front window of the app, so a sibling above
++        // the candidate would end in a corrective raise over the floating window.
++        if self.hover_keeps_floats_above(wid, space)
++            && !order.iter().take_while(|&&above| above != candidate_u32).any(|&above| {
++                self.windows
++                    .tracked_window_id(WindowServerId::new(above))
++                    .is_some_and(|above| above.pid == wid.pid)
++            })
++        {
++            return true;
++        }
+         let mut candidate_levels = None;
+ 
+         for above_u32 in order {
+diff --git a/src/actor/reactor/focus.rs b/src/actor/reactor/focus.rs
+index 9da8033..622a911 100644
+--- a/src/actor/reactor/focus.rs
++++ b/src/actor/reactor/focus.rs
+@@ -13,6 +13,7 @@ use super::{Event, Reactor};
+ use crate::actor::app::{Quiet, Request, WindowId};
+ use crate::actor::window_notify;
+ use crate::actor::wm_controller::WmEvent;
++use crate::sys::geometry::CGRectExt;
+ use crate::sys::screen::SpaceId;
+ 
+ const QUEUED: u8 = 0;
+@@ -229,10 +230,12 @@ impl Reactor {
+                 space,
+                 corrected: false,
+                 force_raise,
+-                native_first: space.is_some()
++                native_first: (space.is_some()
+                     && self.workspace_switch_manager.active_workspace_switch == space
+                     && self.workspace_switch_manager.pending_workspace_switch_origin.is_some()
+-                    && self.window_notify_tx.is_some(),
++                    && self.window_notify_tx.is_some())
++                    || (plan.pointer
++                        && space.is_some_and(|space| self.hover_keeps_floats_above(window, space))),
+                 warp,
+                 overview: overview.map(|(_, stamp)| stamp),
+             });
+@@ -266,6 +269,34 @@ impl Reactor {
+             })
+     }
+ 
++    /// Whether hovering the tile `window` should focus it without a raise, so the
++    /// floating windows on its space stay above it. Overlapping tiles still need
++    /// the raise, and so does a focus that cannot be verified.
++    pub(super) fn hover_keeps_floats_above(&self, window: WindowId, space: SpaceId) -> bool {
++        let engine = &self.layout_manager.layout_engine;
++        self.window_notify_tx.is_some()
++            && !engine.is_window_floating(window)
++            && engine.has_other_active_floating_window(&self.windows, space, window)
++            && self.windows.window(window).is_some_and(|target| {
++                !engine
++                    .workspaces()
++                    .windows_in_active_workspace(&self.windows, space)
++                    .into_iter()
++                    .filter(|&other| {
++                        other != window
++                            && !engine.is_window_floating(other)
++                            && !self.windows.is_temporarily_unavailable(other)
++                    })
++                    .filter_map(|other| self.windows.window(other))
++                    .any(|other| {
++                        // Columns scrolled off the screen keep one point on it.
++                        let overlap =
++                            target.frame_monotonic.intersection(&other.frame_monotonic).size;
++                        overlap.width > 1. && overlap.height > 1.
++                    })
++            })
++    }
++
+     /// Whether `window` has native focus and nothing else could be above it: no
+     /// floating window on its space and no earlier focus effect still landing.
+     fn is_already_on_top(&self, window: WindowId, now: Instant) -> bool {
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 928f009..70c7f17 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -4,6 +4,7 @@ use test_log::test;
+ use super::testing::*;
+ use super::*;
+ use crate::actor::app::{AppThreadHandle, Request, pid_t};
++use crate::actor::window_notify;
+ use crate::actor::window_notify::Request::VerifyFocus;
+ use crate::actor::wm_controller::WmEvent;
+ use crate::common::config::{LayoutMode, OuterGaps, WorkspaceSelector};
+@@ -7257,6 +7258,161 @@ fn mouse_raise_queries_order_only_when_it_could_cover_a_floating_window() {
+     assert_eq!(window_server::window_order_query_count(), before);
+ }
+ 
++/// Two side-by-side tiles of app 1 and a window of app 2 inside the first one,
++/// focused, with a verifier attached.
++fn hover_over_tiles_context(
++    floating: bool,
++) -> (Apps, Reactor, SpaceId, WindowId, WindowId, window_notify::Receiver) {
++    let (mut apps, mut reactor) = test_context();
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(2));
++    let info = make_window_info(screen, Some(WindowServerId::new(20001)), "Other", None);
++    apps.make_app_and_settle(&mut reactor, 2, vec![info]);
++    let (tile, other) = (WindowId::new(1, 1), WindowId::new(2, 1));
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, other));
++    if floating {
++        reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
++    }
++    apps.simulate_until_quiet(&mut reactor);
++    assert_eq!(
++        reactor.layout_manager.layout_engine.is_window_floating(other),
++        floating
++    );
++    if floating {
++        let mut inside = reactor.windows.window(tile).unwrap().frame_monotonic;
++        inside.size.width /= 2.;
++        reactor.windows.window_mut(other).unwrap().frame_monotonic = inside;
++    }
++    reactor.handle_event(Event::ApplicationGloballyActivated(other.pid));
++    reactor.handle_event(Event::WindowServerFocusChanged(other, space, None));
++    apps.requests();
++    reactor.config.settings.focus_follows_mouse = true;
++    let (verify_tx, verify_rx) = actor::channel();
++    reactor.window_notify_tx = Some(verify_tx);
++    (apps, reactor, space, tile, other, verify_rx)
++}
++
++/// Hover `window` with the given front-to-back order and return its focus request.
++fn hover(
++    apps: &mut Apps,
++    reactor: &mut Reactor,
++    window: WindowId,
++    order: &[WindowId],
++) -> Option<(focus::FocusAuthority, focus::FocusMode)> {
++    let order = order.iter().map(|&wid| reactor.test_window_server_id(wid).as_u32()).collect();
++    window_server::set_space_window_list_for_connection_override(Some(order));
++    let wsid = reactor.test_window_server_id(window);
++    window_server::set_window_spaces_override(wsid, Some(vec![1]));
++    reactor.handle_event(Event::MouseMoved(wsid));
++    window_server::set_window_spaces_override(wsid, None);
++    window_server::set_space_window_list_for_connection_override(None);
++    let requests = apps.requests();
++    assert!(!requests.iter().any(|request| matches!(request, Request::Stack(..))));
++    requests.into_iter().find_map(|request| match request {
++        Request::Focus(target, authority, mode) if target == window => Some((authority, mode)),
++        _ => None,
++    })
++}
++
++#[test]
++fn hovering_a_tile_focuses_it_without_raising_it_over_a_float() {
++    // The first tile contains the float, the second does not.
++    for target in [WindowId::new(1, 1), WindowId::new(1, 2)] {
++        let (mut apps, mut reactor, _, tile, float, _verify) = hover_over_tiles_context(true);
++        // One point over the next tile, as a column scrolled off the screen.
++        reactor.windows.window_mut(tile).unwrap().frame_monotonic.size.width += 1.;
++        let (_, mode) = hover(&mut apps, &mut reactor, target, &[float, target])
++            .unwrap_or_else(|| panic!("{target:?} must take focus"));
++        assert!(matches!(mode, focus::FocusMode::NativeFirst));
++        assert_eq!(
++            reactor.layout_manager.layout_engine.focused_window(),
++            Some(target)
++        );
++    }
++}
++
++#[test]
++fn hovering_raises_without_a_float_or_a_verifier_or_over_overlapping_tiles() {
++    let (mut apps, mut reactor, _, tile, other, _verify) = hover_over_tiles_context(false);
++    let (_, mode) = hover(&mut apps, &mut reactor, tile, &[other, tile]).unwrap();
++    assert!(matches!(mode, focus::FocusMode::Raise));
++
++    let sibling = WindowId::new(1, 2);
++    let (mut apps, mut reactor, _, tile, _, _verify) = hover_over_tiles_context(true);
++    let frame = reactor.windows.window(tile).unwrap().frame_monotonic;
++    reactor.windows.window_mut(tile).unwrap().frame_monotonic.size.width += 10.;
++    let (_, mode) = hover(&mut apps, &mut reactor, sibling, &[]).unwrap();
++    assert!(matches!(mode, focus::FocusMode::Raise));
++
++    let (mut apps, mut reactor, _, tile, _, _verify) = hover_over_tiles_context(true);
++    assert_eq!(reactor.windows.window(tile).unwrap().frame_monotonic, frame);
++    reactor.window_notify_tx = None;
++    let (_, mode) = hover(&mut apps, &mut reactor, sibling, &[]).unwrap();
++    assert!(matches!(mode, focus::FocusMode::Raise));
++}
++
++#[test]
++fn hovering_a_float_still_raises_it() {
++    let (mut apps, mut reactor, space, _, float, _verify) = hover_over_tiles_context(true);
++    let second = WindowId::new(1, 2);
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, second));
++    reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
++    apps.simulate_until_quiet(&mut reactor);
++    reactor.handle_event(Event::ApplicationGloballyActivated(second.pid));
++    reactor.handle_event(Event::WindowServerFocusChanged(second, space, None));
++    apps.requests();
++    let (_, mode) = hover(&mut apps, &mut reactor, float, &[]).unwrap();
++    assert!(matches!(mode, focus::FocusMode::Raise));
++}
++
++#[test]
++fn hovering_a_tile_that_contains_a_float_is_refused_when_a_sibling_would_force_a_raise() {
++    let (mut apps, mut reactor, _, tile, float, _verify) = hover_over_tiles_context(true);
++    let sibling = WindowId::new(1, 2);
++    assert!(hover(&mut apps, &mut reactor, tile, &[float, sibling, tile]).is_none());
++}
++
++#[test]
++fn hover_focus_is_raised_only_when_verification_disagrees() {
++    for disagrees in [false, true] {
++        let (mut apps, mut reactor, space, tile, float, mut verify) =
++            hover_over_tiles_context(true);
++        let (authority, _) = hover(&mut apps, &mut reactor, tile, &[float, tile]).unwrap();
++        assert!(authority.try_issue());
++        reactor.handle_event(Event::ApplicationGloballyActivated(tile.pid));
++        reactor.handle_event(Event::ApplicationActivated(tile.pid, Quiet::No));
++        reactor.handle_event(Event::FocusExecuted(
++            tile,
++            authority.generation,
++            focus::FocusExecution::NativeOnly,
++        ));
++        let (_, VerifyFocus(destination, verification)) = verify.try_recv().unwrap() else {
++            panic!("a focus without a raise must be verified");
++        };
++        apps.requests();
++        let observed = if disagrees { WindowId::new(1, 2) } else { tile };
++        reactor.handle_event(Event::FocusVerified(
++            verification.generation,
++            destination,
++            Some(observed),
++            Instant::now(),
++        ));
++        let mut requests = apps.requests();
++        requests.retain(|request| matches!(request, Request::Focus(..) | Request::Stack(..)));
++        if disagrees {
++            assert!(
++                matches!(requests.as_slice(), [Request::Focus(window, _, focus::FocusMode::Raise)] if *window == tile),
++                "a focus that did not land must be corrected with a raise: {requests:?}"
++            );
++        } else {
++            assert!(requests.is_empty());
++            assert!(reactor.focus.pending().is_none());
++            assert!(reactor.main_window_tracker.native_focus_at(tile, Some(space)));
++        }
++    }
++}
++
+ #[test]
+ fn focus_follows_mouse_raise_is_quiet_so_stale_main_window_cannot_switch_workspace() {
+     let (mut apps, mut reactor) = test_context();

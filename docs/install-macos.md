@@ -392,10 +392,11 @@ Then, by hand:
 
 #### Patched build
 
-`scripts/rift-patches` holds three fixes that Rift 0.9.4 lacks, each explained at the
-top of its file: no wallpaper between two tags, a new app stays in front while the
-pointer moves, and the menu bar shows the tag at once. To build Rift with them and
-start it (needs `brew install rust` and a few minutes):
+`scripts/rift-patches` holds what Rift 0.9.4 lacks, each explained at the top of its
+file: no wallpaper between two tags or when an app opens, new apps and floating
+windows stay in front while the pointer moves, Option+J and K work in monocle, and the
+menu bar shows the tag at once, with its layout. To build Rift with them and start it
+(needs `brew install rust` and a few minutes):
 
 ```sh
 scripts/rift-patched.sh
@@ -415,6 +416,7 @@ If a patch no longer applies or a test fails, the script stops and the running
 version stays. `scripts/rift-patched.sh --check` only tries the patches.
 
 `rift service start` goes back to Homebrew's Rift, and so does `rift service restart`.
+Remove `show_layout_symbol` from the config first: only the patched build knows it.
 `pgrep -fl MacOS/rift` tells which one runs.
 
 #### Remove

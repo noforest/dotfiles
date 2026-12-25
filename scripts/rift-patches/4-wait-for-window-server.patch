@@ -1,0 +1,454 @@
+Waits until macOS shows the new windows before hiding the old workspace.
+
+Goes on from 1-show-before-hide.patch. An app answers that its window has moved
+about one screen refresh before macOS applies it, so the wallpaper could still
+show, often on half of the screen. The hold now ends once WindowServer shows the
+new windows in place, still 300 ms at most.
+
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 5935fe1..fb2cf00 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -196,6 +196,9 @@ pub struct OverviewTarget {
+ pub enum Event {
+     #[serde(skip)]
+     CameraFinished,
++    /// WindowServer moved a window that has no pending write.
++    #[serde(skip)]
++    WindowServerMoved,
+     #[serde(skip)]
+     OverviewSelectWorkspace {
+         display: String,
+@@ -1180,6 +1183,10 @@ impl Reactor {
+                 self.commit_presentations();
+                 return;
+             }
++            Event::WindowServerMoved => {
++                self.release_parks(Instant::now());
++                return;
++            }
+             Event::Query(req) => {
+                 if matches!(
+                     req,
+diff --git a/src/actor/reactor/animation/mod.rs b/src/actor/reactor/animation/mod.rs
+index 9d5f1eb..b7da9b8 100644
+--- a/src/actor/reactor/animation/mod.rs
++++ b/src/actor/reactor/animation/mod.rs
+@@ -22,6 +22,7 @@ use crate::sys::display_link::DisplayLink;
+ use crate::sys::geometry::{CGRectExt, Round, SameAs};
+ use crate::sys::power;
+ use crate::sys::screen::{ScreenInfo, SpaceId};
++use crate::sys::window_server;
+ 
+ #[derive(Debug)]
+ pub struct AnimationSender {
+@@ -836,7 +837,7 @@ impl AnimationManager {
+                             reactor.window_tx_store.insert_position(wsid, txid, frame);
+                         }
+                         if switching && !park {
+-                            reveals.push(wsid);
++                            reveals.push((wsid, frame));
+                         }
+                     }
+                 }
+@@ -876,17 +877,32 @@ impl AnimationManager {
+ }
+ 
+ impl Reactor {
+-    /// Sends the held parks that no reveal needs any more. The transaction store
+-    /// decides both ways: a reveal is over once its window has no pending write
+-    /// (acknowledged, failed or window gone) or is parked again, and a park is
+-    /// dropped once a later write owns its window.
++    /// Sends the held parks that no reveal needs any more. A reveal is over once its
++    /// write is acknowledged and WindowServer shows it, or once it failed, its window
++    /// is gone or parked again. A park is dropped once a later write owns its window.
+     pub(super) fn release_parks(&mut self, now: Instant) {
+         let store = &self.window_tx_store;
+-        self.workspace_switch_manager.held_parks.retain(|_, held| {
+-            held.reveals.retain(|id| {
+-                let Some(write) = store.get(id).filter(|w| w.target().is_some()) else {
++        self.workspace_switch_manager.held_parks.retain(|&space, held| {
++            held.reveals.retain_mut(|(id, target)| {
++                let Some(write) = store.get(id) else {
+                     return false;
+                 };
++                let Some(latest) = write.target() else {
++                    // Apps answer before WindowServer applies the move, sometimes with the
++                    // old frame. Only centers are compared because apps clamp sizes. A
++                    // window whose center is scrolled off the screen may be clamped anywhere,
++                    // so its acknowledgement is enough.
++                    let center = target.mid();
++                    return !write.needs_full_retry()
++                        && self
++                            .space_state
++                            .screen_by_space(space)
++                            .is_some_and(|screen| screen.frame.contains(center))
++                        && window_server::get_window_frame(*id).is_some_and(|frame| {
++                            !frame.contains(center) && !target.contains(frame.mid())
++                        });
++                };
++                *target = latest;
+                 !held.parks.iter().any(|(_, request)| match request {
+                     Request::SetWindowFrames(_, txid, ..) => *txid == write.txid,
+                     _ => false,
+diff --git a/src/actor/reactor/managers.rs b/src/actor/reactor/managers.rs
+index 1670b22..1a098b9 100644
+--- a/src/actor/reactor/managers.rs
++++ b/src/actor/reactor/managers.rs
+@@ -147,7 +147,8 @@ pub struct WorkspaceSwitchManager {
+ /// Writes hiding the workspace a switch left, held until its replacement has
+ /// landed so the wallpaper never shows between the two.
+ pub(super) struct HeldParks {
+-    pub(super) reveals: Vec<WindowServerId>,
++    /// Each revealed window with its latest target.
++    pub(super) reveals: Vec<(WindowServerId, CGRect)>,
+     pub(super) parks: Vec<(pid_t, Request)>,
+     pub(super) deadline: Instant,
+ }
+diff --git a/src/actor/reactor/tests/held_parks.rs b/src/actor/reactor/tests/held_parks.rs
+index 9158e99..a5c7c54 100644
+--- a/src/actor/reactor/tests/held_parks.rs
++++ b/src/actor/reactor/tests/held_parks.rs
+@@ -45,16 +45,52 @@ fn assert_held(reactor: &mut Reactor, space: SpaceId) {
+ }
+ 
+ fn ack(reactor: &mut Reactor, wid: WindowId) {
++    let write = reactor.window_tx_store.get(&reactor.test_window_server_id(wid)).unwrap();
++    ack_at(reactor, wid, write.target().expect("pending write"));
++}
++
++fn ack_at(reactor: &mut Reactor, wid: WindowId, frame: CGRect) {
+     let write = reactor.window_tx_store.get(&reactor.test_window_server_id(wid)).unwrap();
+     reactor.handle_event(Event::WindowFrameChanged(
+         wid,
+-        write.target().expect("pending write"),
++        frame,
+         Some(write.txid),
+         Requested(true),
+         None,
+     ));
+ }
+ 
++/// Where WindowServer shows a parked window.
++const PARKED: CGRect = CGRect {
++    origin: CGPoint { x: 999., y: 999. },
++    size: SCREEN.size,
++};
++
++/// What WindowServer answers for the windows of a test, forgotten when it ends.
++struct Server(Vec<WindowServerId>);
++
++impl Server {
++    /// Places the window without telling the reactor.
++    fn place(&mut self, reactor: &Reactor, wid: WindowId, frame: CGRect) {
++        let id = reactor.test_window_server_id(wid);
++        window_server::set_window_frame_override(id, Some(frame));
++        self.0.push(id);
++    }
++
++    fn moves(&mut self, reactor: &mut Reactor, wid: WindowId, frame: CGRect) {
++        self.place(reactor, wid, frame);
++        reactor.handle_loop_event(Event::WindowServerMoved);
++    }
++}
++
++impl Drop for Server {
++    fn drop(&mut self) {
++        for id in self.0.drain(..) {
++            window_server::set_window_frame_override(id, None);
++        }
++    }
++}
++
+ /// The windows written since the last call, and whether each write shows its window.
+ fn writes(apps: &mut Apps) -> Vec<(WindowId, bool)> {
+     frame_writes(apps)
+@@ -379,3 +415,155 @@ fn a_reveal_rewritten_during_the_hold_still_holds_the_parks() {
+     ack(&mut reactor, app(2));
+     assert_eq!(writes(&mut apps), [(app(1), false)]);
+ }
++
++#[test]
++fn parks_wait_for_window_server_after_the_acknowledgement() {
++    for old_frame in [false, true] {
++        let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++        let mut server = Server(Vec::new());
++        server.place(&reactor, app(2), PARKED);
++        switch(&mut reactor, 1);
++        assert_held(&mut reactor, space);
++        let _ = writes(&mut apps);
++
++        if old_frame {
++            ack_at(&mut reactor, app(2), PARKED);
++        } else {
++            ack(&mut reactor, app(2));
++        }
++        reactor.handle_loop_event(Event::WindowServerMoved);
++        assert_eq!(writes(&mut apps), [], "old frame: {old_frame}");
++        assert_held(&mut reactor, space);
++
++        server.moves(&mut reactor, app(2), SCREEN);
++        assert_eq!(writes(&mut apps), [(app(1), false)], "old frame: {old_frame}");
++        assert!(reactor.workspace_switch_manager.held_parks.is_empty());
++    }
++}
++
++#[test]
++fn parks_wait_for_the_slowest_of_two_apps() {
++    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++    switch(&mut reactor, 1);
++    apps.simulate_until_quiet(&mut reactor);
++    apps.make_app_and_settle(&mut reactor, 3, make_windows(1));
++    switch(&mut reactor, 0);
++    apps.simulate_until_quiet(&mut reactor);
++    let _ = apps.requests();
++
++    let mut server = Server(Vec::new());
++    server.place(&reactor, app(2), PARKED);
++    server.place(&reactor, app(3), PARKED);
++    switch(&mut reactor, 1);
++    assert_held(&mut reactor, space);
++    let tiles: HashMap<_, _> = frame_writes(&mut apps).into_iter().collect();
++    assert_eq!(tiles.len(), 2);
++    ack(&mut reactor, app(2));
++    ack(&mut reactor, app(3));
++    server.moves(&mut reactor, app(2), tiles[&app(2)]);
++    assert_eq!(writes(&mut apps), [], "app 3 has not landed");
++    server.moves(&mut reactor, app(3), tiles[&app(3)]);
++    assert_eq!(writes(&mut apps), [(app(1), false)]);
++}
++
++#[test]
++fn a_window_clamped_to_another_size_has_landed() {
++    for side in [300., 2500.] {
++        let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++        let clamped = CGRect::new(SCREEN.origin, CGSize::new(side, side));
++        let mut server = Server(Vec::new());
++        server.place(&reactor, app(2), clamped);
++        switch(&mut reactor, 1);
++        assert_held(&mut reactor, space);
++        let _ = writes(&mut apps);
++        ack_at(&mut reactor, app(2), clamped);
++        assert_eq!(writes(&mut apps), [(app(1), false)], "side: {side}");
++    }
++}
++
++#[test]
++fn switching_back_before_window_server_moves_the_reveal_parks_it_again() {
++    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++    let mut server = Server(Vec::new());
++    server.place(&reactor, app(1), SCREEN);
++    server.place(&reactor, app(2), PARKED);
++    switch(&mut reactor, 1);
++    assert_held(&mut reactor, space);
++    ack(&mut reactor, app(2));
++    assert_eq!(writes(&mut apps), [(app(2), true)]);
++
++    switch(&mut reactor, 0);
++    assert_held(&mut reactor, space);
++    assert_eq!(writes(&mut apps), [(app(1), true)]);
++    ack(&mut reactor, app(1));
++    assert_eq!(writes(&mut apps), [(app(2), false)]);
++    assert!(reactor.workspace_switch_manager.held_parks.is_empty());
++}
++
++#[test]
++fn the_deadline_passes_when_window_server_never_shows_the_reveal() {
++    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++    let mut server = Server(Vec::new());
++    server.place(&reactor, app(2), PARKED);
++    switch(&mut reactor, 1);
++    assert_held(&mut reactor, space);
++    ack(&mut reactor, app(2));
++    let _ = writes(&mut apps);
++    let deadline = reactor.workspace_switch_manager.held_parks[&space].deadline;
++    reactor.release_parks(deadline - Duration::from_millis(1));
++    assert_eq!(writes(&mut apps), []);
++    reactor.release_parks(deadline);
++    assert_eq!(writes(&mut apps), [(app(1), false)]);
++}
++
++#[test]
++fn window_server_must_show_the_latest_target() {
++    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++    let mut server = Server(Vec::new());
++    server.place(&reactor, app(2), PARKED);
++    switch(&mut reactor, 1);
++    assert_held(&mut reactor, space);
++    let _ = writes(&mut apps);
++    let first = CGRect::new(SCREEN.origin, CGSize::new(400., 1000.));
++    let latest = CGRect::new(CGPoint::new(600., 0.), first.size);
++    let id = reactor.test_window_server_id(app(2));
++    for target in [first, latest] {
++        reactor.window_tx_store.begin(id, Some(target));
++        reactor.release_parks(Instant::now());
++    }
++    ack(&mut reactor, app(2));
++    server.moves(&mut reactor, app(2), first);
++    assert_eq!(writes(&mut apps), []);
++    server.moves(&mut reactor, app(2), latest);
++    assert_eq!(writes(&mut apps), [(app(1), false)]);
++}
++
++#[test]
++fn a_window_scrolled_off_the_screen_only_needs_its_acknowledgement() {
++    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++    reactor.config.settings.layout.scrolling.column_width_ratio = 1.0;
++    let settings = reactor.config.settings.layout.clone();
++    reactor.layout_manager.layout_engine.set_layout_settings(&settings);
++    switch(&mut reactor, 1);
++    reactor.handle_test_layout_command(LayoutCommand::SetWorkspaceLayout {
++        workspace: None,
++        mode: LayoutMode::Scrolling,
++    });
++    apps.simulate_until_quiet(&mut reactor);
++    apps.make_app_and_settle(&mut reactor, 3, make_windows(1));
++    switch(&mut reactor, 0);
++    apps.simulate_until_quiet(&mut reactor);
++    let _ = apps.requests();
++
++    switch(&mut reactor, 1);
++    assert_held(&mut reactor, space);
++    let shown = writes(&mut apps);
++    let (off, _) = *shown.iter().find(|(_, shown)| !shown).expect("a window off the screen");
++    let (on, _) = *shown.iter().find(|(_, shown)| *shown).expect("a window on the screen");
++    let mut server = Server(Vec::new());
++    server.place(&reactor, off, CGRect::new(CGPoint::new(5000., 0.), SCREEN.size));
++    ack(&mut reactor, off);
++    assert_eq!(writes(&mut apps), []);
++    ack(&mut reactor, on);
++    assert_eq!(writes(&mut apps), [(app(1), false)]);
++}
+diff --git a/src/actor/window_notify.rs b/src/actor/window_notify.rs
+index 93f8bca..762e0b7 100644
+--- a/src/actor/window_notify.rs
++++ b/src/actor/window_notify.rs
+@@ -366,8 +366,19 @@ impl Dispatcher {
+                     );
+                 }
+             }
+-            CGSEventType::Known(KnownCGSEvent::WindowMoved)
+-            | CGSEventType::Known(KnownCGSEvent::WindowResized) => {
++            CGSEventType::Known(KnownCGSEvent::WindowMoved) => {
++                // While a write is pending, its acknowledgement wakes the reactor. Skipping
++                // those moves keeps layout animations from waking it on every frame.
++                if let Some(window_id) = evt.window_id
++                    && let Some(store) = tx_store
++                    && store
++                        .get(&WindowServerId::new(window_id))
++                        .is_some_and(|write| write.target().is_none())
++                {
++                    events_tx.send(Event::WindowServerMoved);
++                }
++            }
++            CGSEventType::Known(KnownCGSEvent::WindowResized) => {
+                 // TODO: suppress move/resize while Mission Control is active
+                 let mouse_state = event::get_mouse_state();
+                 let Some(window_id) = evt.window_id else {
+@@ -402,7 +413,10 @@ impl Dispatcher {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::FocusWakeSender;
++    use objc2_core_foundation::CGRect;
++
++    use super::*;
++    use crate::actor;
+ 
+     #[test]
+     fn focus_wakes_coalesce_to_one_signal() {
+@@ -415,4 +429,37 @@ mod tests {
+ 
+         assert_eq!(rx.try_iter().count(), 1);
+     }
++
++    #[test]
++    fn a_move_wakes_the_reactor_only_without_a_pending_write() {
++        let (events_tx, mut events_rx) = actor::channel();
++        let (wake, _wake_rx) = mpsc::sync_channel(1);
++        let store = WindowTxStore::new();
++        let dispatcher = Dispatcher {
++            events_tx,
++            spaces_tx: actor::channel().0,
++            tx_store: Some(store.clone()),
++            focus_wake: FocusWakeSender { wake },
++        };
++        let id = WindowServerId::new(1);
++        let mut wakes = || {
++            dispatcher.dispatch(EventData {
++                event_type: CGSEventType::Known(KnownCGSEvent::WindowMoved),
++                window_id: Some(id.as_u32()),
++                window_ids: None,
++                space_id: None,
++                connection_id: None,
++                count: None,
++                payload: None,
++                len: 0,
++            });
++            matches!(events_rx.try_recv(), Ok((_, Event::WindowServerMoved)))
++        };
++
++        assert!(!wakes(), "unknown window");
++        let txid = store.begin(id, Some(CGRect::default()));
++        assert!(!wakes(), "pending write");
++        store.acknowledge(id, txid, CGRect::default());
++        assert!(wakes(), "acknowledged write");
++    }
+ }
+diff --git a/src/bin/rift.rs b/src/bin/rift.rs
+index 730986c..5791a39 100644
+--- a/src/bin/rift.rs
++++ b/src/bin/rift.rs
+@@ -342,7 +342,7 @@ Enable it in System Settings > Desktop & Dock (Mission Control) and restart Rift
+             CGSEventType::Known(KnownCGSEvent::WindowManagerGlobalFrontConnectionChanged),
+             CGSEventType::Known(KnownCGSEvent::SpaceCreated),
+             CGSEventType::Known(KnownCGSEvent::SpaceDestroyed),
+-            //CGSEventType::Known(KnownCGSEvent::WindowMoved),
++            CGSEventType::Known(KnownCGSEvent::WindowMoved),
+             //CGSEventType::Known(KnownCGSEvent::WindowResized),
+         ],
+         Some(window_tx_store.clone()),
+diff --git a/src/sys/window_server.rs b/src/sys/window_server.rs
+index b60f6fd..a8412e9 100644
+--- a/src/sys/window_server.rs
++++ b/src/sys/window_server.rs
+@@ -44,6 +44,7 @@ thread_local! {
+     static TEST_WINDOW_ORDER_QUERY_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+     static TEST_WINDOW_SPACES_OVERRIDE: RefCell<HashMap<u32, Vec<u64>>> = RefCell::new(HashMap::default());
+     static TEST_WINDOW_ORDERED_IN_OVERRIDE: RefCell<HashMap<u32, bool>> = RefCell::new(HashMap::default());
++    static TEST_WINDOW_FRAME_OVERRIDE: RefCell<HashMap<u32, CGRect>> = RefCell::new(HashMap::default());
+     static TEST_CURSOR_LOCATION_OVERRIDE: std::cell::Cell<Option<CGPoint>> = const { std::cell::Cell::new(None) };
+ }
+ 
+@@ -604,8 +605,11 @@ pub(crate) fn get_window_frame(id: WindowServerId) -> Option<CGRect> {
+     (status == 0).then_some(frame)
+ }
+ 
++/// In tests, only what a test set (see `window_spaces`).
+ #[cfg(test)]
+-pub(crate) fn get_window_frame(_id: WindowServerId) -> Option<CGRect> { None }
++pub(crate) fn get_window_frame(id: WindowServerId) -> Option<CGRect> {
++    TEST_WINDOW_FRAME_OVERRIDE.with(|frames| frames.borrow().get(&id.as_u32()).copied())
++}
+ 
+ /// The parent and tags are available even when the window is effectively invisible.
+ pub(crate) fn window_snapshot(
+@@ -1133,6 +1137,18 @@ pub fn set_window_spaces_override(id: WindowServerId, spaces: Option<Vec<u64>>)
+     });
+ }
+ 
++#[cfg(test)]
++pub fn set_window_frame_override(id: WindowServerId, frame: Option<CGRect>) {
++    TEST_WINDOW_FRAME_OVERRIDE.with(|override_frames| {
++        let mut override_frames = override_frames.borrow_mut();
++        if let Some(frame) = frame {
++            override_frames.insert(id.as_u32(), frame);
++        } else {
++            override_frames.remove(&id.as_u32());
++        }
++    });
++}
++
+ #[cfg(test)]
+ pub fn set_window_ordered_in_override(id: WindowServerId, ordered: Option<bool>) {
+     TEST_WINDOW_ORDERED_IN_OVERRIDE.with(|override_ordered| {

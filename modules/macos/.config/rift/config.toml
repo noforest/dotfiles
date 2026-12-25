@@ -66,6 +66,9 @@ enabled = true
 mode = "all"
 display_style = "label"
 active_label = "name"
+# dwm's symbol for the layout: []= tiled, [3] monocle and its windows, ><> floating.
+# Only the patched build knows it: remove this line to go back to Homebrew's Rift.
+show_layout_symbol = true
 
 [settings.ui.stack_line]
 enabled = false
