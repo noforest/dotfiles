@@ -5,8 +5,8 @@ font-family = ""
 font-family = RobotoMono Nerd Font
 
 # The three modifiers do what they do on Linux: Option is Super (the window
-# manager), Command is Alt (tmux) and Control is the terminal, copy and paste
-# included. Right Option still types { [ | ~.
+# manager), Command is Alt (tmux) and Control is the terminal. Copy and paste are
+# on Command too, as in every Mac app. Right Option still types { [ | ~.
 
 # Control: the keys Ghostty has by default on Linux
 keybind = ctrl+shift+c=copy_to_clipboard:mixed
@@ -22,7 +22,9 @@ keybind = ctrl+-=decrease_font_size:1
 keybind = ctrl+digit_0=reset_font_size
 # Search, without Shift: nvim, zsh and tmux no longer get Ctrl+F
 keybind = ctrl+f=start_search
-# Command+C and V are tmux's, so these two also copy and paste with Shift
+# Command copies and pastes as in Firefox, and with Shift as well
+keybind = super+c=copy_to_clipboard:mixed
+keybind = super+v=paste_from_clipboard
 keybind = super+shift+c=copy_to_clipboard:mixed
 keybind = super+shift+v=paste_from_clipboard
 
@@ -32,8 +34,11 @@ macos-option-as-alt = left
 # bar. Without that they are plain Alt+arrows, which zsh moves by word with.
 keybind = alt+arrow_left=unbind
 keybind = alt+arrow_right=unbind
-keybind = super+c=esc:c
-keybind = super+v=esc:v
+# tmux's Alt+C and Alt+V, whose letters copy and paste here: T opens a window as
+# it opens a tab in Firefox, D splits right, next to S which splits below. Not
+# Command+Shift+C: Option+Shift+C, one key away, closes the window.
+keybind = super+t=esc:c
+keybind = super+d=esc:v
 keybind = super+b=esc:b
 keybind = super+s=esc:s
 keybind = super+z=esc:z
