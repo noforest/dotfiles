@@ -109,6 +109,8 @@ app_rules = [
     { app_id = "com.apple.FontBook", floating = true },
     { app_id = "com.apple.FaceTime", floating = true },
     { app_id = "com.apple.ActivityMonitor", floating = true },
+    { app_id = "com.bitwarden.desktop", floating = true },
+    { app_id = "com.apple.finder", floating = true },
 ]
 
 [modifier_combinations]
