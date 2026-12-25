@@ -126,6 +126,7 @@ on Command, as in every Mac app (`~/.config/ghostty/macos`, only linked here).
 | Cmd+S, Cmd+D | Split below, split right (Alt+S, Alt+V on Linux) |
 | Cmd+T | New window (Alt+C on Linux) |
 | Cmd+W | Close the pane |
+| Cmd+Shift+T | Open the last closed pane again, in its directory, then the one before |
 | Cmd+E | yazi |
 | Cmd+O/I | Back and forward in the panes visited |
 | Cmd+B, Cmd+R | Hide the status bar, renumber the windows |
@@ -139,10 +140,10 @@ on Command, as in every Mac app (`~/.config/ghostty/macos`, only linked here).
 | Cmd+C/V, with or without Shift, or Ctrl+Shift+C/V | Copy, paste |
 | Ctrl+Shift+A | Select all |
 | Ctrl+F | Search (nvim, zsh and tmux no longer get it) |
-| Ctrl+Shift+N/T/Q | New Ghostty window, new tab, quit |
+| Ctrl+Shift+N/Q | New Ghostty window, quit |
 | Ctrl+`=` (or `+`), Ctrl+`-`, Ctrl+0 (top row) | Font size: larger, smaller, reset |
 
-Cmd+Q, N and F keep their macOS meaning, and Cmd+Shift+3, 4 and 5 stay macOS's
+Cmd+Q does nothing, nothing would ask before closing. Cmd+N and F keep their macOS meaning, and Cmd+Shift+3, 4 and 5 stay macOS's
 screenshots. Outside tmux the tmux keys above do nothing useful, Ghostty's
 own select all (Cmd+A) included. To close a Ghostty window
 without tmux, use Option+Shift+C or Ctrl+D.
@@ -152,14 +153,14 @@ without tmux, use Option+Shift+C or Ctrl+D.
 The equivalent of `xset r rate 250 50`. bootstrap runs this:
 
 ```sh
-defaults write -g InitialKeyRepeat -int 17
+defaults write -g InitialKeyRepeat -int 15
 defaults write -g KeyRepeat -int 1
 defaults write -g ApplePressAndHoldEnabled -bool false
 ```
 
-macOS counts in steps of 15 ms. The delay is 17 steps, 255 ms. 50 repeats a
-second would be one every 20 ms, which falls between two steps: 1 gives 15 ms
-(about 66 a second), 2 gives 30 ms (33 a second), so 1 is the nearest. The last
+macOS counts in steps of a 60th of a second. The delay is 15 steps, 250 ms. 50
+repeats a second would be one every 20 ms, which falls between two steps: 1 gives
+60 a second, 2 gives 30, so 1 is the nearest. The last
 line makes a held letter repeat instead of opening the accent menu.
 
 It takes effect after logging out and back in. To go back to macOS's defaults,
@@ -400,8 +401,7 @@ A new window opens in the stack, on the right.
 
 At login Rift opens a terminal on tag 2, in the tmux session `main`, and Firefox
 on tag 1, as dwm does (`run_on_start`). Some apps always open on their own tag:
-Firefox on 1, VS Code on 3, Preview on 4, VLC on 5 and ProtonVPN on 8. Bootstrap
-does not install ProtonVPN: `brew install --cask protonvpn`.
+Firefox on 1, VS Code on 3, Preview on 4, VLC on 5 and ProtonVPN on 8.
 
 #### Install
 
@@ -433,15 +433,10 @@ scripts/rift-patched.sh
 
 It is a second app, RiftPatched, in `~/.local/share/rift-patched`, with the same
 config. macOS ties the permission to the exact build, so give it again after each
-one: remove RiftPatched from that page, then add it, without a restart. To update, now and then:
+one: remove RiftPatched from that page, then add it, without a restart.
 
-```sh
-brew update && brew outdated rift
-brew upgrade rift
-scripts/rift-patched.sh
-```
-
-If a patch no longer applies or a test fails, the script stops and the running
+It always builds Rift 0.9.4, `brew upgrade rift` does not change it: a newer Rift
+needs the patches redone. Then set `version` at the top of the script. If a patch no longer applies or a test fails, the script stops and the running
 version stays. `scripts/rift-patched.sh --check` only tries the patches.
 
 `rift service start` goes back to Homebrew's Rift, and so does `rift service restart`.

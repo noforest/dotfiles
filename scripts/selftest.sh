@@ -339,7 +339,7 @@ val() { [ "$(cat "$m/defaults/$1")" = "$2" ]; }
 ident() { [ "$(git config -f "$m/home/.gitconfig" user.name)/$(git config -f "$m/home/.gitconfig" user.email)" = "$1" ]; }
 stops='stop|uninstall|quit app|^pkill|^killall [^D]'
 most='done|git|fire|homebrew'   # every question but the terminal tools
-keys='val InitialKeyRepeat 17 && val KeyRepeat 1 && val ApplePressAndHoldEnabled 0'
+keys='val InitialKeyRepeat 15 && val KeyRepeat 1 && val ApplePressAndHoldEnabled 0'
 one_line='[ "$(grep -c "brew shellenv" "$m/home/.zprofile")" = 1 ]'
 mac_rift() {
     new_mac rift nobrew; printf 'export MINE=1' > "$m/home/.zprofile"

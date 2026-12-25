@@ -97,6 +97,7 @@ keybind = alt+r=ignore
 keybind = alt+o=ignore
 keybind = alt+i=ignore
 keybind = alt+-=ignore
+keybind = alt+shift+t=ignore
 keybind = alt+shift+a=ignore
 keybind = alt+shift+z=ignore
 keybind = alt+shift+arrow_left=ignore

@@ -18,6 +18,8 @@ duf
 btop
 lazygit
 diff-so-fancy
+# before every push
+gitleaks
 wget
 # timeout and GNU tar, for tmux/resurrect-save.sh
 coreutils

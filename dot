@@ -1771,14 +1771,14 @@ cmd_bootstrap_macos() {  # cmd_bootstrap_macos <profile>
         done
         if [ "$profile" = macos-terminal ]; then head_ "terminal tools"; macos_terminal "$profile"; fi
     fi
-    # `xset r rate 250 50`, in steps of 15 ms: 17 is 255 ms. A repeat every
-    # 20 ms falls between two steps, 1 (66 per second) is nearer than 2 (33).
+    # `xset r rate 250 50`, in steps of a 60th of a second: 15 is 250 ms. A repeat
+    # every 20 ms falls between two steps, 1 (60 per second) is nearer than 2 (30).
     head_ "key repeat"
-    try key-repeat defaults write -g InitialKeyRepeat -int 17 &&
+    try key-repeat defaults write -g InitialKeyRepeat -int 15 &&
     try key-repeat defaults write -g KeyRepeat -int 1 &&
     # Else a held letter opens the accent menu instead of repeating
     try key-repeat defaults write -g ApplePressAndHoldEnabled -bool false &&
-    ok "255 ms delay, 66 per second, once logged out and back in"
+    ok "250 ms delay, 60 per second, once logged out and back in"
     if [ -n "$brew" ]; then head_ "window manager"; macos_tiler; fi
     head_ "git identity"
     macos_git

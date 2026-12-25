@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds Rift with the patches of scripts/rift-patches and starts
-# it in place of Homebrew's. Run it again after `brew upgrade rift`: it builds
-# the version Homebrew has installed.
+# it in place of Homebrew's, whatever version that one is at: the patches are made
+# for the version below. Change it once they apply to a newer one.
 #
 #   scripts/rift-patched.sh           build, test, install, start
 #   scripts/rift-patched.sh --check   only say whether the patches still apply
@@ -17,8 +17,7 @@ die() { echo "$*" >&2; exit 1; }
 
 case "${1:-}" in ""|--check) ;; *) die "usage: $0 [--check]" ;; esac
 command -v cargo >/dev/null || die "Rust is missing: brew install rust"
-version=$(brew list --versions rift | awk '{print $NF}') || true
-[ -n "$version" ] || die "Rift is missing: brew install acsandmann/tap/rift"
+version=0.9.4
 
 tmp=$(mktemp -d)
 trap '/bin/rm -rf "$tmp"' EXIT
