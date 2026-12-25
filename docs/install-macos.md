@@ -169,6 +169,27 @@ defaults delete -g KeyRepeat
 defaults delete -g ApplePressAndHoldEnabled
 ```
 
+### Brackets under the right hand
+
+Optional, whichever window manager runs. On a French Mac `[ ] { }` take Option,
+and Shift as well for the first two. With
+[Karabiner-Elements](https://karabiner-elements.pqrs.org), right Option + J K L M
+types `[ ] { }`. The usual combinations still work, and so does right
+Option+Shift+L for `|`.
+
+```sh
+brew install --cask karabiner-elements
+./dot link
+```
+
+Open Karabiner-Elements, allow what it asks for and choose ISO if it asks for the
+keyboard type. Then Complex Modifications > Add predefined rule, and enable
+"Right Option + J K L M". Karabiner copies the rule into its own
+`karabiner.json`, which stays out of the repository: after editing
+`brackets.json`, remove the rule there and enable it again.
+
+To remove it: `brew uninstall --cask karabiner-elements`.
+
 ## 5. The window managers
 
 To switch, run `./dot bootstrap` again and choose another one. The previous one
