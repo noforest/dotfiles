@@ -81,7 +81,10 @@ prepend_previewers = [
 ]
 prepend_spotters = [
 	{ mime = "image/svg+xml", run = "magick" },
-	{ url = "*.{csv,tsv,parquet,xlsx}", run = "duckdb", multi = false },
+	# yazi's own for these, spot-rich would hide what they show
+	{ mime = "multi/*", run = "multi" },
+	{ mime = "vfs/*", run = "vfs" },
+	{ mime = "trash/**", run = "trash" },
 	{ url = "*/", run = "spot-rich" },  # directories need their own glob
 	{ url = "*", run = "spot-rich" },  # fallback, must stay last
 ]
