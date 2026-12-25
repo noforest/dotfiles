@@ -1,4 +1,5 @@
---- Richer <Tab> spot table: size, owner, permissions, full path, dir counts.
+--- Richer <Tab> spot table: size (whole tree for a directory), owner,
+--- permissions, full path, dir counts.
 --- Registered as the spotter for `*`, so it also has to reproduce what the
 --- built-in spotters contribute; it does that by calling their own spot_base.
 
@@ -42,7 +43,7 @@ local function builtin_rows(job)
 	return (ok2 and rows) and rows or {}
 end
 
-function M:spot(job)
+local function draw(job, size, counts, first)
 	local cha = job.file.cha
 
 	local owner = "-"
@@ -52,7 +53,7 @@ function M:spot(job)
 
 	local rows = {
 		ui.Row({ "Base" }):style(ui.Style():fg("green")),
-		ui.Row { "  Size:",     cha.is_dir and dir_counts(job.file.url) or ya.readable_size(cha.len or 0) },
+		ui.Row { "  Size:",     size },
 		ui.Row { "  Mimetype:", job.mime },
 		ui.Row { "  Created:",  date(cha.btime) },
 		ui.Row { "  Modified:", date(cha.mtime) },
@@ -63,6 +64,7 @@ function M:spot(job)
 		wrapped("  Name:", job.file.name),
 		wrapped("  Path:", tostring(job.file.url)),
 	}
+	if counts then table.insert(rows, 3, ui.Row { "  Content:", counts }) end
 	if job.file.link_to then
 		rows[#rows + 1] = wrapped("  Links to:", tostring(job.file.link_to))
 	end
@@ -85,12 +87,30 @@ function M:spot(job)
 		job,
 		ui.Table(rows)
 			:area(ui.Pos { "center", w = 76, h = 26 })
-			:row(1)
+			:row(first and 1 or nil)
 			:col(1)
 			:col_style(th.spot.tbl_col)
 			:cell_style(th.spot.tbl_cell)
 			:widths { ui.Constraint.Length(14), ui.Constraint.Fill(1) }
 	)
+end
+
+function M:spot(job)
+	if not job.file.cha.is_dir then return draw(job, ya.readable_size(job.file.cha.len or 0), nil, true) end
+
+	-- like the built-in folder spotter: the total grows, marked (?), until every file is counted
+	local counts = dir_counts(job.file.url)
+	draw(job, "0B (?)", counts, true)
+	local it, size, last = fs.calc_size(job.file.url), 0, ya.time()
+	if not it then return draw(job, "Error", counts) end
+	for n in function() return it:recv() end do
+		size = size + n
+		if ya.time() >= last + 0.1 then
+			last = ya.time()
+			draw(job, ya.readable_size(size) .. " (?)", counts)
+		end
+	end
+	draw(job, ya.readable_size(size), counts)
 end
 
 return M
