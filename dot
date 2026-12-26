@@ -1072,7 +1072,9 @@ cmd_yazi_plugins() {
         warn "no package.toml, nothing to restore"
         return 0
     fi
-    ya pkg install && ok "plugins and flavors restored from package.toml"
+    # --discard: a plugin replaced by a fork of the same name reads as edited by
+    # hand, and ya would stop there without installing the ones after it
+    ya pkg install --discard && ok "plugins and flavors restored from package.toml"
 }
 
 # The nvim config fetches its plugins, its language servers and its treesitter

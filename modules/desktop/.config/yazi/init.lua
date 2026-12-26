@@ -45,7 +45,7 @@ require("duckdb"):setup({
     column_fit_factor = 10.0
 })
 
-require("git"):setup({ order = 1500 })
+require("git"):setup()
 
 -- The signs of starship's git_status (customstarship.toml), the rest is alike
 require("repo-status"):setup({

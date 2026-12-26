@@ -18,8 +18,8 @@ prepend_keymap = [
     # Preview
     { on = "<A-p>", run = "plugin toggle-pane min-preview", desc = "Hide or show preview" },
     { on = "M", run = "plugin toggle-pane max-preview", desc = "Maximize or restore preview" },
-    { on = "H", run = "plugin duckdb -- -1", desc = "Scroll the table preview one column left" },
-    { on = "L", run = "plugin duckdb -- +1", desc = "Scroll the table preview one column right" },
+    { on = "H", run = "plugin table-scroll -- -1", desc = "Scroll the table preview one column left" },
+    { on = "L", run = "plugin table-scroll -- +1", desc = "Scroll the table preview one column right" },
     { on = "i", run = "shell -- ~/.config/yazi/quicklook %s", for = "macos", desc = "Quick Look" },
     { on = "<F5>", run = "peek --force", desc = "Force the preview to render again" },
 
@@ -28,8 +28,8 @@ prepend_keymap = [
     # undo the last delete from anywhere; inside trash:// it restores the selection
     { on = "u", run = "plugin undo", desc = "Undo the last file operation" },
     { on = "<C-r>", run = "plugin undo -- redo", desc = "Redo the last undone operation" },
-    { on = "<C-y>", run = [ "yank", "plugin clipboard -- --action=copy" ], desc = "Copy the files to the system clipboard" },
-    { on = "<C-p>", run = "plugin clipboard -- --action=paste", desc = "Paste the files of the system clipboard" },
+    # No key for its paste: overwriting a file with itself there empties it
+    { on = "<C-y>", run = [ "yank", "plugin clipboard -- --action=copy --notify-unknown-display-server" ], desc = "Copy the files to the system clipboard" },
     { on = [ "c", "m" ], run = "plugin chmod", desc = "Chmod on selected files" },
     { on = ":", run = "plugin custom-shell -- zsh --wait", desc = "custom-shell as default" },
 

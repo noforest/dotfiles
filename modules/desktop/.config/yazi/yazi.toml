@@ -65,6 +65,8 @@ image_bound = [0, 0]
 
 [plugin]
 # git: each file inside a repository. repo-status: each directory that is one.
+# It runs `git status` there, which obeys the repository's own config: listing
+# the parent of an untrusted one (an unpacked archive) can run its commands.
 prepend_fetchers = [
 	{ url = "*", run = "git", group = "git" },
 	{ url = "*/", run = "git", group = "git" },
