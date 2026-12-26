@@ -466,8 +466,12 @@ the Dock. With the patched build, also remove RiftPatched there and
 ### 5d. OmniWM
 
 OmniWM is the most polished of the five, signed and notarized by Apple, but it
-needs macOS 26 or later. Its dwindle layout gives the first window the left
-half and stacks the next two on the right, a fourth window splits again. Its
+needs macOS 26 or later. Its default layout is niri's: columns side by side on a
+strip wider than the screen, scrolled with three fingers, four change workspace.
+Option+T gives the workspace dwindle instead (the first window on the left half,
+the next two stacked on the right, a fourth splits again) and Option+F gives niri
+back. `settings.luau` keeps OmniWM's defaults otherwise, animations included:
+without them the strip jumps when the fingers lift. Its
 own default shortcuts take Option on both sides, so `settings.luau` clears
 them and `init.luau` binds left Option alone: no skhd.
 
@@ -547,8 +551,8 @@ in the Dock and used no tap.
 | Keys (left Option = Super) | yabai | AeroSpace | Rift | OmniWM | Paneru |
 |---|---|---|---|---|---|
 | 1..9 (`& é " ' ( § è ! ç`), with Shift | Space, send the window | Workspace, send the window | Same | Same | Same |
-| J/K, Shift+J/K | Focus, swap, wrapping | Same | Focus, rotate all the windows (Shift+H/L swaps across master and stack) | Focus, swap, wrapping | Focus, swap, wrapping |
-| H/L | Master width | Resize the focused window | Master width | Move the split beside the window | Column width |
+| J/K, Shift+J/K | Focus, swap, wrapping | Same | Focus, rotate all the windows (Shift+H/L swaps across master and stack) | Focus, swap, wrapping (niri: Shift moves the column) | Focus, swap, wrapping |
+| H/L | Master width | Resize the focused window | Master width | Column width (dwindle: the split beside the window) | Column width |
 | T, M, F, Shift+T | Master and stack, monocle, float, master on top | Master and stack, accordion, -, flip | Master and stack, monocle, float, - | Dwindle, fullscreen, scrolling strip, - | Even columns, full width, -, - |
 | Shift+Space, Shift+C | Float the window, close | Same | Same | Same | Same |
 | Tab, A/Z | Previous Space, Space left/right | Same, wrapping | Same, wrapping | Same, wrapping | Same, wrapping |
@@ -561,4 +565,5 @@ yabai and AeroSpace have no master and stack of their own, each gets one from a
 `master` script. Rift has its own. OmniWM's
 dwindle is one up to three windows, Paneru's strip has none. An app that
 cannot shrink below its minimum size (App Store, System Settings) overflows its
-tile under any of them, so every config floats those apps.
+tile under any of them, so every config floats those apps, except OmniWM's, left
+to its defaults.

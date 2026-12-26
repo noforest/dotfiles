@@ -44,4 +44,27 @@ for _, case in ipairs({
     local got = press(case[1], case[2], case[4])
     assert(got == case[3], ("%s from %s: %s instead of %s"):format(case[1], case[2], got, case[3]))
 end
+
+-- niri: B and C share the second column, D is scrolled out of view (no frame),
+-- F floats.
+local function strip(chord, focused)
+    local key = keys["Left Option+" .. chord]
+    assert(chord:find("^[HL]") or chord:find("Shift") or (key.reads:find("columns") and key.reads:find("details")), chord .. ": reads")
+    sent = nil
+    key.act({ windowId = focused, layout = "niri", workspaceWindows = {
+        { id = "F", frame = { x = 0, y = 0 }, floating = true }, { id = "D", column = 3, columnPosition = 1 },
+        { id = "C", column = 2, columnPosition = 2, frame = { x = 700, y = 0 } },
+        { id = "A", column = 1, columnPosition = 1, frame = { x = 0, y = 0 } },
+        { id = "B", column = 2, columnPosition = 1, frame = { x = 700, y = 400 } },
+    } })
+    return sent[1] == "window" and sent[3] or table.concat(sent[1], " ")
+end
+for _, case in ipairs({
+    { "J", "A", "B" }, { "J", "B", "C" }, { "J", "C", "D" }, { "J", "D", "F" }, { "J", "F", "A" }, { "K", "D", "C" },
+    { "Shift+J", "A", "moveColumn right" }, { "Shift+K", "A", "moveColumn left" },
+    { "H", "A", "setContainerPrimarySpan -5%" }, { "L", "A", "setContainerPrimarySpan +5%" },
+}) do
+    local got = strip(case[1], case[2])
+    assert(got == case[3], ("niri, %s from %s: %s instead of %s"):format(case[1], case[2], got, case[3]))
+end
 print("OmniWM keys: ok")

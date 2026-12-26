@@ -12,14 +12,21 @@ local function bind(chord, action, options)
     wm.keymap.set("Left Option+" .. chord, action, options)
 end
 
--- The windows of the workspace in reading order: left to right, then top to
--- bottom (OmniWM's y grows upward). Only the "frames" read gives a frame.
+-- The windows of the workspace in reading order. On niri by column then by
+-- position, since a column scrolled out of view has no frame. Elsewhere left to
+-- right, then top to bottom (OmniWM's y grows upward). Floating windows of niri
+-- come last. Each field needs its read: "columns", "details", "frames".
 local function ordered(ctx, tiledOnly)
     local windows = {}
     for _, w in ipairs(ctx.workspaceWindows or {}) do
-        if w.frame and not w.minimized and not (tiledOnly and w.floating) then table.insert(windows, w) end
+        if (w.frame or w.column) and not w.minimized and not (tiledOnly and w.floating) then table.insert(windows, w) end
     end
     table.sort(windows, function(a, b)
+        if a.column and b.column then
+            if a.column ~= b.column then return a.column < b.column end
+            return (a.columnPosition or 0) < (b.columnPosition or 0)
+        end
+        if a.column or b.column then return a.column ~= nil end
         if a.frame.x ~= b.frame.x then return a.frame.x < b.frame.x end
         return a.frame.y > b.frame.y
     end)
@@ -44,13 +51,13 @@ local function cycle(step)
     end
 end
 
--- dwm's movestack: trades places with the next tile, wrapping. OmniWM's own
--- moveWindowDown/Up only move inside a tab group or a column of the strip.
-local function swap(step, outsideDwindle)
+-- dwm's movestack: trades places with the next tile, wrapping. On niri the
+-- whole column moves along the strip.
+local function swap(step, onNiri)
     return function(ctx)
         local tree = ctx.dwindle
         if not tree then
-            wm.dispatch(outsideDwindle)
+            wm.dispatch(onNiri)
             return
         end
         local target = neighbour(ctx, step, true)
@@ -72,14 +79,20 @@ local function swap(step, outsideDwindle)
     end
 end
 
+-- dwm's mfact: the split beside the window on dwindle, the column's width on niri
+local function resize(onDwindle, onNiri)
+    return function(ctx)
+        wm.dispatch(ctx.layout == "dwindle" and onDwindle or onNiri)
+    end
+end
+
 -- Windows of the current workspace
-bind("J", cycle(1), { reads = { "workspaceWindows", "frames" }, repeatWhileHeld = true })
-bind("K", cycle(-1), { reads = { "workspaceWindows", "frames" }, repeatWhileHeld = true })
-bind("Shift+J", swap(1, cmd.moveWindowDown()), { reads = { "workspaceWindows", "frames", "dwindle" } })
-bind("Shift+K", swap(-1, cmd.moveWindowUp()), { reads = { "workspaceWindows", "frames", "dwindle" } })
--- dwm's mfact: the split beside the focused window goes left or right
-bind("H", cmd.resizeDirection("left"), { repeatWhileHeld = true })
-bind("L", cmd.resizeDirection("right"), { repeatWhileHeld = true })
+bind("J", cycle(1), { reads = { "workspaceWindows", "frames", "columns", "details" }, repeatWhileHeld = true })
+bind("K", cycle(-1), { reads = { "workspaceWindows", "frames", "columns", "details" }, repeatWhileHeld = true })
+bind("Shift+J", swap(1, cmd.moveColumn("right")), { reads = { "workspaceWindows", "frames", "dwindle" } })
+bind("Shift+K", swap(-1, cmd.moveColumn("left")), { reads = { "workspaceWindows", "frames", "dwindle" } })
+bind("H", resize(cmd.resizeDirection("left"), cmd.setContainerPrimarySpan("-5%")), { repeatWhileHeld = true })
+bind("L", resize(cmd.resizeDirection("right"), cmd.setContainerPrimarySpan("+5%")), { repeatWhileHeld = true })
 bind("Shift+C", cmd.closeFocusedWindow())
 bind("Shift+Space", cmd.toggleFocusedWindowFloating())
 
@@ -111,12 +124,3 @@ bind("P", cmd.openCommandPalette("applications"))
 bind("G", wm.act.launch({ "/usr/bin/open", "-a", "Firefox" }))
 bind("E", wm.act.launch({ "/bin/sh", "-c", "open ~" }))
 bind("Shift+S", wm.act.launch({ "/usr/bin/open", "-a", "Screenshot" }))
-
--- Windows with a minimum size larger than a tile overflow it: they float.
-for _, id in ipairs({
-    "com.apple.AppStore", "com.apple.systempreferences", "com.apple.SystemProfiler",
-    "com.apple.calculator", "com.apple.archiveutility", "com.apple.FontBook",
-    "com.apple.FaceTime", "com.apple.ActivityMonitor",
-}) do
-    wm.rule({ bundleId = id, layout = "float" })
-end
