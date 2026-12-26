@@ -233,7 +233,7 @@ case "$c $*" in
             fi
             : > "$MAC/brew/$kind.$n"
         done ;;
-    "ya pkg install") ;;
+    "ya pkg install --discard") ;;
     "curl "*) [ ! -e "$MAC/offline" ] || exit 22
         echo 'ln -s "$MACSTUB" "$MAC/opt/homebrew/bin/brew"' ;;
     "sw_vers "*) cat "$MAC/version" ;;
@@ -334,7 +334,7 @@ $(tail -n 25 "$m/out")"; fi
 }
 agents() { [ "$(ls "$m/home/Library/LaunchAgents" | xargs)" = "$1" ]; }
 logged() { grep -qE -- "$1" "$m/log"; }
-dir_is() { [ "$(find "$m/$1" -mindepth 1 -printf '%f\n' | LC_ALL=C sort | xargs)" = "$2" ]; }
+dir_is() { [ "$(ls -A "$m/$1" | LC_ALL=C sort | xargs)" = "$2" ]; }
 val() { [ "$(cat "$m/defaults/$1")" = "$2" ]; }
 ident() { [ "$(git config -f "$m/home/.gitconfig" user.name)/$(git config -f "$m/home/.gitconfig" user.email)" = "$1" ]; }
 stops='stop|uninstall|quit app|^pkill|^killall [^D]'
@@ -409,7 +409,7 @@ mac_terminal() {
         '[ -e "$m/home/.config/ghostty/macos" ]'
     rm "$m/broken-bat"; bootstrap_mac '' none
     check "a second run installs the missing one, without asking again" '[ $rc = 0 ]' '! grep -q "terminal tools?" "$m/out"' \
-        '[ "$(grep "^brew install" "$m/log")" = "brew install bat" ]' '[ "$(ls -d "$m"/home/.zshrc.bak-* | wc -l)" = 1 ]'
+        '[ "$(grep "^brew install" "$m/log")" = "brew install bat" ]' '[ "$(ls -d "$m"/home/.zshrc.bak-* | wc -l)" -eq 1 ]'
 }
 mac_names() {
     new_mac names; bootstrap_mac 1 "$most"
