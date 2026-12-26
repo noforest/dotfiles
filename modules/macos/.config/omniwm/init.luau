@@ -12,36 +12,74 @@ local function bind(chord, action, options)
     wm.keymap.set("Left Option+" .. chord, action, options)
 end
 
--- dwm's focusstack: every window of the workspace in reading order (left to
--- right, then top to bottom), wrapping. OmniWM has no next/previous window.
+-- The windows of the workspace in reading order: left to right, then top to
+-- bottom (OmniWM's y grows upward). Only the "frames" read gives a frame.
+local function ordered(ctx, tiledOnly)
+    local windows = {}
+    for _, w in ipairs(ctx.workspaceWindows or {}) do
+        if w.frame and not w.minimized and not (tiledOnly and w.floating) then table.insert(windows, w) end
+    end
+    table.sort(windows, function(a, b)
+        if a.frame.x ~= b.frame.x then return a.frame.x < b.frame.x end
+        return a.frame.y > b.frame.y
+    end)
+    return windows
+end
+
+local function neighbour(ctx, step, tiledOnly)
+    local windows = ordered(ctx, tiledOnly)
+    if #windows == 0 then return nil end
+    local current = 0
+    for i, w in ipairs(windows) do
+        if w.id == ctx.windowId then current = i end
+    end
+    return windows[(current - 1 + step) % #windows + 1].id
+end
+
+-- dwm's focusstack, wrapping: OmniWM has no next/previous window.
 local function cycle(step)
     return function(ctx)
-        local windows = {}
-        for _, w in ipairs(ctx.workspaceWindows or {}) do
-            if w.frame and not w.minimized then table.insert(windows, w) end
+        local target = neighbour(ctx, step, false)
+        if target then wm.dispatch("window", "focus", target) end
+    end
+end
+
+-- dwm's movestack: trades places with the next tile, wrapping. OmniWM's own
+-- moveWindowDown/Up only move inside a tab group or a column of the strip.
+local function swap(step, outsideDwindle)
+    return function(ctx)
+        local tree = ctx.dwindle
+        if not tree then
+            wm.dispatch(outsideDwindle)
+            return
         end
-        if #windows == 0 then return end
-        table.sort(windows, function(a, b)
-            if a.frame.x ~= b.frame.x then return a.frame.x < b.frame.x end
-            return a.frame.y < b.frame.y
-        end)
-        local current = 0
-        for i, w in ipairs(windows) do
-            if w.id == ctx.windowId then current = i end
+        local target = neighbour(ctx, step, true)
+        local nodes, from, to = {}, nil, nil
+        for i, node in ipairs(tree.nodes) do
+            nodes[i] = node
+            if node.kind == "leaf" then
+                for _, id in ipairs(node.members) do
+                    if id == ctx.windowId then from = i end
+                    if id == target then to = i end
+                end
+            end
         end
-        local target = (current - 1 + step) % #windows + 1
-        wm.dispatch("window", "focus", windows[target].id)
+        if not from or not to or from == to then return end
+        nodes[from], nodes[to] = nodes[to], nodes[from]
+        wm.dispatch("dwindle", "replace", {
+            workspaceId = tree.workspaceId, revision = tree.revision, preselect = tree.preselect, nodes = nodes,
+        })
     end
 end
 
 -- Windows of the current workspace
-bind("J", cycle(1), { reads = { "workspaceWindows" } })
-bind("K", cycle(-1), { reads = { "workspaceWindows" } })
-bind("Shift+J", cmd.moveWindowDown())
-bind("Shift+K", cmd.moveWindowUp())
--- No master area in OmniWM: H and L resize the focused window
-bind("H", cmd.resize("horizontal", "shrink"))
-bind("L", cmd.resize("horizontal", "grow"))
+bind("J", cycle(1), { reads = { "workspaceWindows", "frames" }, repeatWhileHeld = true })
+bind("K", cycle(-1), { reads = { "workspaceWindows", "frames" }, repeatWhileHeld = true })
+bind("Shift+J", swap(1, cmd.moveWindowDown()), { reads = { "workspaceWindows", "frames", "dwindle" } })
+bind("Shift+K", swap(-1, cmd.moveWindowUp()), { reads = { "workspaceWindows", "frames", "dwindle" } })
+-- dwm's mfact: the split beside the focused window goes left or right
+bind("H", cmd.resizeDirection("left"), { repeatWhileHeld = true })
+bind("L", cmd.resizeDirection("right"), { repeatWhileHeld = true })
 bind("Shift+C", cmd.closeFocusedWindow())
 bind("Shift+Space", cmd.toggleFocusedWindowFloating())
 

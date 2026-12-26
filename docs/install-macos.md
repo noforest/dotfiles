@@ -476,6 +476,14 @@ It checks for updates once a day (`updateChecksEnabled = false` in
 `settings.luau`, through the link, so its changes show in `git status`. It
 refuses to start while another tiler runs.
 
+Its Settings > Keyboard Shortcuts shows the built-in actions as unassigned: that
+is expected, the keys of `init.luau` are in its Script Shortcuts list. While the
+Settings window has the focus, revealing the macOS menu bar with the pointer jumps
+to the workspace of the app used before: OmniWM has no menu bar of its own, so
+macOS puts that app back in front, and OmniWM follows it.
+
+After editing `init.luau`: `nvim -l scripts/check-omniwm-keys.lua`.
+
 #### Install
 
 ```sh
@@ -539,8 +547,8 @@ in the Dock and used no tap.
 | Keys (left Option = Super) | yabai | AeroSpace | Rift | OmniWM | Paneru |
 |---|---|---|---|---|---|
 | 1..9 (`& é " ' ( § è ! ç`), with Shift | Space, send the window | Workspace, send the window | Same | Same | Same |
-| J/K, Shift+J/K | Focus, swap, wrapping | Same | Focus, rotate all the windows (Shift+H/L swaps across master and stack) | Focus in reading order, move | Focus, swap, wrapping |
-| H/L | Master width | Resize the focused window | Master width | Resize the focused window | Column width |
+| J/K, Shift+J/K | Focus, swap, wrapping | Same | Focus, rotate all the windows (Shift+H/L swaps across master and stack) | Focus, swap, wrapping | Focus, swap, wrapping |
+| H/L | Master width | Resize the focused window | Master width | Move the split beside the window | Column width |
 | T, M, F, Shift+T | Master and stack, monocle, float, master on top | Master and stack, accordion, -, flip | Master and stack, monocle, float, - | Dwindle, fullscreen, scrolling strip, - | Even columns, full width, -, - |
 | Shift+Space, Shift+C | Float the window, close | Same | Same | Same | Same |
 | Tab, A/Z | Previous Space, Space left/right | Same, wrapping | Same, wrapping | Same, wrapping | Same, wrapping |
