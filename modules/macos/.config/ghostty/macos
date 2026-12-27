@@ -5,7 +5,7 @@ font-family = ""
 font-family = RobotoMono Nerd Font
 
 # Read when Ghostty starts: quit it to see a change
-background-opacity = 0.90
+background-opacity = 0.95
 # In nvim too, whose theme paints its own background
 background-opacity-cells = true
 
