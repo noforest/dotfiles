@@ -495,9 +495,7 @@ It always builds Rift 0.9.4, `brew upgrade rift` does not change it: a newer Rif
 needs the patches redone. Then set `version` at the top of the script. If a patch no longer applies or a test fails, the script stops and the running
 version stays. `scripts/rift-patched.sh --check` only tries the patches.
 
-If the original repository is gone, the script takes the same source from the fork. To build
-without any download, put `rift-0.9.4-offline.tar.xz` in `~/.local/share/rift-patched`
-first: it has the source and all its dependencies. Only Rust is still needed.
+If the original repository is gone, the script takes the same source from the fork.
 
 `rift service start` goes back to Homebrew's Rift, and so does `rift service restart`.
 Remove `show_layout_symbol` from the config first: only the patched build knows it.
