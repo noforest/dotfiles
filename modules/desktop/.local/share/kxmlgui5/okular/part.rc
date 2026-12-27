@@ -147,14 +147,13 @@
   <Spacer name="spacer_1"/>
   <Action name="mouse_drag"/>
   <Action name="mouse_selecttools"/>
-  <Action name="annotation_favorites"/>
   <Separator name="separator_4"/>
  </ToolBar>
  <ActionProperties scheme="Default">
   <Action name="annotation_highlighter" priority="0" shortcut="Alt+1; Ctrl+&quot;"/>
   <Action name="annotation_popup_note" priority="0" shortcut="Alt+7; Ctrl+'"/>
   <Action name="edit_redo" shortcut="Ctrl+Shift+Z; Ctrl+Y"/>
-  <Action name="mouse_drag" shortcut="; Ctrl+&amp;"/>
+  <Action name="mouse_drag" priority="128" shortcut="; Ctrl+&amp;"/>
   <Action name="mouse_textselect" shortcut="; Ctrl+É"/>
   <Action name="presentation" shortcut="Ctrl+Shift+P; F"/>
   <Action name="show_bottombar" shortcut="F8"/>
@@ -181,5 +180,6 @@
   <Action name="annotation_settings_opacity" priority="0"/>
   <Action name="annotation_stamp" priority="0"/>
   <Action name="annotation_settings_width" priority="0"/>
+  <Action name="mouse_selecttools" priority="128"/>
  </ActionProperties>
 </gui>
