@@ -29,6 +29,9 @@ Homebrew, whose installer adds them.
 pbcopy < ~/.ssh/id_ed25519.pub
 ```
 
+To use Rift, make its certificate before the bootstrap below: [Patched build](#patched-build)
+says how. Without it, macOS asks for the permission again after each build.
+
 The public key is now in the clipboard. On GitHub, paste it in Settings > SSH
 and GPG keys > New SSH key. Then (the first line answers "Hi" and your account
 name):
@@ -258,8 +261,8 @@ open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibil
 ```
 
 - **Not listed**: click +, press Cmd+Shift+G and type the path,
-  `/opt/homebrew/bin/yabai` (or `skhd`, `rift`, `paneru`), or `/Applications` for
-  an app. If that adds nothing, run `open /opt/homebrew/bin` and drag the file
+  `/opt/homebrew/bin/yabai` (or `skhd`, `paneru`), `~/.local/share/rift-patched` for
+  RiftPatched, or `/Applications` for an app. If that adds nothing, run `open /opt/homebrew/bin` and drag the file
   into the window that + opened.
 - **macOS 26.0 to 26.2** may never list those four, even once allowed. They work
   all the same, restart them to see. 26.3 fixed the list.
@@ -454,16 +457,15 @@ floating one forward. A click does too: macOS does that itself.
 
 #### Install
 
-```sh
-brew install acsandmann/tap/rift
-rift service start
-```
+Choose Rift in `./dot bootstrap`, or build it by hand as below: the config needs the
+patched build, Homebrew's Rift refuses it. Both install the login agent too.
 
-The second line installs its login agent too.
+The keys are those of a French AZERTY keyboard: add that layout to macOS first, or Rift
+may refuse the config. The terminal of tag 2 needs tmux, one of the terminal tools.
 
 Then, by hand:
 
-- Privacy & Security > Accessibility: allow rift, then `rift service restart`.
+- Privacy & Security > Accessibility: allow RiftPatched.
 - Desktop & Dock > **Displays have separate Spaces**: on, the default.
 - Keep a single Space: Rift's workspaces live inside it.
 
@@ -492,7 +494,7 @@ Keychain Access > Certificate Assistant > Create a Certificate, name `RiftPatche
 Code Signing.
 
 It always builds Rift 0.9.4, `brew upgrade rift` does not change it: a newer Rift
-needs the patches redone. Then set `version` at the top of the script. If a patch no longer applies or a test fails, the script stops and the running
+needs the patches redone. Then set `version` and `commit` at the top of the script. If a patch no longer applies or a test fails, the script stops and the running
 version stays. `scripts/rift-patched.sh --check` only tries the patches.
 
 If the original repository is gone, the script takes the same source from the fork,

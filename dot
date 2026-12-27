@@ -1536,6 +1536,7 @@ agent() {  # agent <process>
     [ -e "$HOME/Library/LaunchAgents/$id.plist" ]
 }
 
+RIFT_PATCHED="$HOME/.local/share/rift-patched/RiftPatched.app/Contents/MacOS"
 # The login agent goes too: stopping skhd leaves it loaded at the next login.
 # tiler_start installs it again. Whether it worked is for gone to say.
 tiler_stop() {  # tiler_stop <process>
@@ -1543,7 +1544,8 @@ tiler_stop() {  # tiler_stop <process>
         yabai)  yabai --stop-service; yabai --uninstall-service ;;
         # The skhd AeroSpace starts is no service
         skhd)   skhd --stop-service; skhd --uninstall-service; pkill -x skhd ;;
-        rift)   rift service stop; rift service uninstall ;;
+        # Homebrew's can be missing
+        rift)   (PATH="$RIFT_PATCHED:$PATH"; rift service stop; rift service uninstall) ;;
         paneru) paneru uninstall ;;
         *)      osascript -e "quit app \"$1\"" ;;
     esac >/dev/null 2>&1
@@ -1562,7 +1564,6 @@ gone() {
     return 1
 }
 
-RIFT_PATCHED="$HOME/.local/share/rift-patched/RiftPatched.app/Contents/MacOS"
 tiler_start() {  # tiler_start <process>
     running "$1" && { ok "$1 already running"; return 0; }
     case "$1" in
@@ -1706,7 +1707,8 @@ macos_manual() {
         info "  The next permissions are in Privacy & Security > $pane. To go straight there:"
         info "      open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'"
         info "  Not listed: click +, press Cmd+Shift+G and type its path, /Applications for an app,"
-        info "  ${HOMEBREW_PREFIX:-/opt/homebrew}/bin/yabai (or skhd, rift, paneru) for the others."
+        info "  ${HOMEBREW_PREFIX:-/opt/homebrew}/bin/yabai (or skhd, paneru) for the others."
+        info "  RiftPatched is in ~/.local/share/rift-patched."
         [ "$v" -lt 2600 ] || [ "$v" -ge 2603 ] ||
             info "  macOS 26.0 to 26.2 may never list those four, even once allowed: they work all the same."
         [ "$v" -lt 2703 ] ||
