@@ -54,5 +54,8 @@
  </ToolBar>
  <ActionProperties scheme="Default">
   <Action name="fullscreen" shortcut="Ctrl+Shift+F; "/>
+  <!-- Qt calls the Mac's Control key Meta, and Command Ctrl -->
+  <Action name="tab-next" shortcut="Meta+Tab; Ctrl+PgDown; Ctrl+]"/>
+  <Action name="tab-previous" shortcut="Meta+Shift+Tab; Ctrl+PgUp; Ctrl+["/>
  </ActionProperties>
 </gui>
