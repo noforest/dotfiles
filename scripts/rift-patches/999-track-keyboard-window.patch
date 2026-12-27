@@ -94,43 +94,103 @@ index 9f3cb2c..d6f9812 100644
              Err(e) => {
                  if self.windows.is_empty() {
 diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
-index 08f96e7..3c6974b 100644
+index 08f96e7..040f328 100644
 --- a/src/actor/reactor.rs
 +++ b/src/actor/reactor.rs
-@@ -1664,6 +1664,13 @@ impl Reactor {
-         {
-             event = Event::WindowServerFocusChanged(window, space, at);
-         }
-+        // A panel Rift does not manage has the keyboard: its app keeps its window.
-+        if let Event::ApplicationMainWindowChanged(_, Some(window), _) = event
-+            && self.windows.contains_window(window)
-+            && !self.windows.is_admitted(window)
-+        {
-+            return Ok(());
-+        }
-         self.main_window_tracker.resolve_in_place(&mut event, self.focus.target());
-         let previous_native_focus = self.main_window_tracker.window_server_focus();
-         let raised_window = self.main_window_tracker.handle_event(&event);
+@@ -5456,6 +5456,12 @@ impl Reactor {
+         self.main_window_tracker
+             .app_main_window(pid)
+             .filter(|wid| self.windows.is_admitted(*wid))
++            // A panel Rift does not manage can have the keyboard.
++            .or_else(|| {
++                self.main_window_tracker
++                    .app_previous_main_window(pid)
++                    .filter(|wid| self.windows.is_admitted(*wid))
++            })
+             .or_else(|| self.sole_admitted_window(pid))
+     }
+ 
+diff --git a/src/actor/reactor/main_window.rs b/src/actor/reactor/main_window.rs
+index 60c48e9..5f84e81 100644
+--- a/src/actor/reactor/main_window.rs
++++ b/src/actor/reactor/main_window.rs
+@@ -25,6 +25,7 @@ struct AppState {
+     is_frontmost: bool,
+     frontmost_is_quiet: Quiet,
+     main_window: Option<WindowId>,
++    previous_main_window: Option<WindowId>,
+ }
+ 
+ impl MainWindowTracker {
+@@ -38,6 +39,7 @@ impl MainWindowTracker {
+                     is_frontmost,
+                     frontmost_is_quiet: Quiet::No,
+                     main_window,
++                    previous_main_window: None,
+                 });
+                 (pid, Quiet::No)
+             }
+@@ -81,7 +83,9 @@ impl MainWindowTracker {
+             }
+             &Event::ApplicationMainWindowChanged(pid, wid, quiet) => {
+                 let app = self.apps.get_mut(&pid)?;
+-                app.main_window = wid;
++                if app.main_window != wid {
++                    app.previous_main_window = std::mem::replace(&mut app.main_window, wid);
++                }
+                 (pid, quiet)
+             }
+             &Event::WindowServerFocusChanged(wid, space, at) => {
+@@ -232,6 +236,10 @@ impl MainWindowTracker {
+     pub fn app_main_window(&self, pid: pid_t) -> Option<WindowId> {
+         self.apps.get(&pid)?.main_window
+     }
++
++    pub fn app_previous_main_window(&self, pid: pid_t) -> Option<WindowId> {
++        self.apps.get(&pid)?.previous_main_window
++    }
+ }
+ 
+ #[cfg(test)]
+@@ -255,6 +263,7 @@ mod tests {
+             is_frontmost: true,
+             frontmost_is_quiet: Quiet::No,
+             main_window: Some(ax_window),
++            previous_main_window: None,
+         });
+ 
+         assert_eq!(tracker.main_window(), Some(ax_window));
+@@ -298,6 +307,7 @@ mod tests {
+             is_frontmost: true,
+             frontmost_is_quiet: Quiet::No,
+             main_window: Some(behind),
++            previous_main_window: None,
+         });
+         let sample = Event::WindowServerFocusChanged(front, SpaceId::new(1), None);
+         let _ = tracker.handle_event(&sample);
 diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
-index b230e15..334196b 100644
+index b230e15..6d5b28d 100644
 --- a/src/actor/reactor/tests.rs
 +++ b/src/actor/reactor/tests.rs
-@@ -8294,6 +8294,20 @@ fn a_window_focused_in_place_stays_main_when_its_app_confirms_it() {
+@@ -8294,6 +8294,23 @@ fn a_window_focused_in_place_stays_main_when_its_app_confirms_it() {
      }
  }
  
 +#[test]
-+fn a_panel_rift_does_not_manage_leaves_its_app_its_window() {
++fn a_window_with_the_keyboard_counts_once_rift_manages_it() {
 +    let (behind, front) = (WindowId::new(1, 1), WindowId::new(1, 2));
 +    let (_apps, mut reactor, _space) = overlapping_siblings(false);
-+    let main = |reactor: &Reactor| reactor.main_window_tracker.app_main_window(1);
 +    reactor.handle_event(Event::ApplicationMainWindowChanged(1, Some(behind), Quiet::No));
-+    assert_eq!(main(&reactor), Some(behind));
++    assert_eq!(reactor.activation_window(1), Some(behind));
 +
++    // A panel, a window still in the Dock, or a dialog without its title yet.
 +    reactor.windows.window_mut(front).unwrap().is_manageable = false;
 +    assert!(!reactor.windows.is_admitted(front));
 +    reactor.handle_event(Event::ApplicationMainWindowChanged(1, Some(front), Quiet::No));
-+    assert_eq!(main(&reactor), Some(behind));
++    assert_eq!(reactor.activation_window(1), Some(behind));
++
++    reactor.windows.window_mut(front).unwrap().is_manageable = true;
++    assert_eq!(reactor.activation_window(1), Some(front));
 +}
 +
  #[test]
