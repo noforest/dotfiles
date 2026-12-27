@@ -1,0 +1,298 @@
+Focuses the window that takes the place of a closed one.
+
+Closing a tile left focus on the window macOS picked in the same app, often the last
+one. That choice only stands for a native tab. In a master area with several windows,
+the window promoted into the closed one's place is now the selected one.
+
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 4d7fba5..4e0054e 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -1793,6 +1793,18 @@ impl Reactor {
+                         self.refocus_state = RefocusState::Pending(reported_space, Some(float));
+                         return Ok(());
+                     }
++                    // The same for a tile: its removal, still to come, picks the next one.
++                    if let Some(closed) = previous_native_focus
++                        && closed != window
++                        && closed.pid == window.pid
++                        && engine.space_with_layout_member(closed) == Some(reported_space)
++                        && self.windows.window(closed).is_some_and(|w| !w.info.is_minimized)
++                        && !self.window_in_non_active_workspace(reported_space, closed)
++                        && self.is_ordered_out(closed)
++                        && self.has_own_place(reported_space, window)
++                    {
++                        return Ok(());
++                    }
+                 }
+                 if self.layout_manager.layout_engine.focused_window() == Some(window) {
+                     changes.space(reported_space).tabs_changed = true;
+@@ -1979,11 +1991,17 @@ impl Reactor {
+                 {
+                     self.main_window_tracker.frontmost_since = None;
+                 }
++                let was_focused = self.layout_manager.layout_engine.focused_window() == Some(wid);
+                 self.observe_window_minimization(
+                     changes,
+                     wid,
+                     matches!(event, Event::WindowMinimized(_)),
+                 );
++                // Until now the window could pass for a closed one, whose removal picks the next.
++                if was_focused && matches!(event, Event::WindowMinimized(_)) {
++                    let main = self.main_window();
++                    self.reconcile_observed_focus(changes, main);
++                }
+                 return Ok(());
+             }
+             Event::WindowFrameWriteFailed(wid, txid) => {
+@@ -6103,6 +6121,14 @@ impl Reactor {
+             && self.best_space_for_window_id(wid) == Some(space)
+     }
+ 
++    /// Whether `window` is already shown on the active workspace, unlike a native tab about to
++    /// replace another.
++    fn has_own_place(&self, space: SpaceId, window: WindowId) -> bool {
++        self.windows.is_visible_admitted(window)
++            && self.is_workspace_focus_candidate(space, window)
++            && self.layout_manager.layout_engine.space_with_window(window) == Some(space)
++    }
++
+     fn request_refocus_if_hidden(&mut self, space: SpaceId, window_id: WindowId) {
+         // Membership refreshes also observe unfocused windows on inactive
+         // workspaces. Only hidden focus needs a replacement; otherwise this
+@@ -6173,7 +6199,10 @@ impl Reactor {
+                     .windows
+                     .tracked_window_id(WindowServerId::new(native.idx.get()))
+                     .unwrap_or(native);
+-                if successor != wid && !self.window_in_non_active_workspace(space, successor) {
++                if successor != wid
++                    && !self.window_in_non_active_workspace(space, successor)
++                    && !self.has_own_place(space, successor)
++                {
+                     if !self.windows.contains_window(successor) {
+                         self.request_window_inventory(successor.pid);
+                     }
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index fb42e2e..41bcc69 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -5261,6 +5261,10 @@ fn singleton_raise_is_skipped_only_when_nothing_can_be_above_the_window() {
+     apps.make_app_and_settle(&mut reactor, 2, make_windows(1));
+     let window = WindowId::new(1, 1);
+     let sibling = WindowId::new(1, 2);
++    for wid in [window, sibling] {
++        let wsid = reactor.test_window_server_id(wid);
++        window_server::set_window_ordered_in_override(wsid, Some(true));
++    }
+     let focus = |reactor: &mut Reactor, window: WindowId| {
+         reactor.handle_event(Event::ApplicationGloballyActivated(window.pid));
+         reactor.handle_event(Event::WindowServerFocusChanged(window, space, None));
+@@ -8028,6 +8032,7 @@ fn overlapping_siblings(floating_layout: bool) -> (Apps, Reactor, SpaceId) {
+         }
+         let wsid = reactor.test_window_server_id(window);
+         window_server::set_window_spaces_override(wsid, Some(vec![1]));
++        window_server::set_window_ordered_in_override(wsid, Some(true));
+     }
+     apps.simulate_until_quiet(&mut reactor);
+     reactor.handle_event(Event::ApplicationGloballyActivated(1));
+@@ -11454,6 +11459,11 @@ fn native_tab_departure_preserves_focus_before_notifications_and_discovery() {
+         apps.make_app_and_settle(&mut reactor, 2, make_windows(if discovered { 2 } else { 1 }));
+         reactor.handle_event(Event::ApplicationGloballyActivated(2));
+         reactor.handle_event(Event::WindowServerFocusChanged(old_tab, space, None));
++        if discovered {
++            // A tab behind another is ordered out.
++            let wsid = reactor.test_window_server_id(new_tab);
++            reactor.handle_event(Event::WindowServerHidden(wsid));
++        }
+         let (raise_tx, mut raise_rx) = actor::channel();
+         reactor.focus_plans = Some(raise_tx);
+ 
+@@ -11549,6 +11559,94 @@ fn native_tab_departure_keeps_recovery_without_a_native_successor() {
+     }
+ }
+ 
++#[test]
++fn closing_a_tile_focuses_the_one_that_takes_its_place() {
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    for mode in [LayoutMode::MasterStack, LayoutMode::Stack] {
++        // Whether macOS focuses another tile of the app before Rift hears of the close.
++        for case in ["closed first", "focused first", "invalidated first"] {
++            for closed_index in [0, 2, 5] {
++                let (mut apps, mut reactor) = test_context();
++                apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(6));
++                reactor.handle_test_layout_command(LayoutCommand::SetWorkspaceLayout {
++                    workspace: None,
++                    mode,
++                });
++                apps.simulate_until_quiet(&mut reactor);
++                reactor.handle_event(Event::ApplicationGloballyActivated(1));
++                let tiles = test_layout(&mut reactor, space, screen);
++                let mut tiles: Vec<_> = tiles.into_iter().map(|(wid, _)| wid).collect();
++                let mut focused = tiles[closed_index];
++                reactor.handle_event(Event::WindowServerFocusChanged(focused, space, None));
++                let (focus_tx, mut focus_rx) = actor::channel();
++                reactor.focus_plans = Some(focus_tx);
++
++                // Closing quickly walks through the tiles.
++                while tiles.len() > 1 {
++                    let index = tiles.iter().position(|&wid| wid == focused).unwrap();
++                    let closed = tiles.remove(index);
++                    let native = *tiles.last().unwrap();
++                    let expected = *tiles.get(index).unwrap_or(&native);
++                    let wsid = reactor.test_window_server_id(closed);
++                    let native_wsid = reactor.test_window_server_id(native).as_u32();
++                    reactor.native_focus_for_removal = Some(WindowId::new(1, native_wsid));
++                    let macos_focus = || Event::WindowServerFocusChanged(native, space, None);
++                    if case == "invalidated first" {
++                        reactor.handle_event(Event::WindowInvalidated(
++                            closed,
++                            super::WindowInvalidationSource::AxDestroyedNotification,
++                        ));
++                    }
++                    if case != "closed first" {
++                        reactor.handle_event(macos_focus());
++                    }
++                    reactor.handle_event(Event::WindowClosed(wsid));
++                    reactor.handle_event(macos_focus());
++                    reactor.handle_event(Event::ApplicationMainWindowChanged(
++                        1,
++                        Some(native),
++                        Quiet::No,
++                    ));
++
++                    let plans = std::iter::from_fn(|| focus_rx.try_recv().ok());
++                    let focuses: Vec<_> =
++                        plans.filter_map(|(_, plan)| Some(plan.focus_window?.0)).collect();
++                    let context = format!("{mode:?}, {case}, {closed_index}, {tiles:?}");
++                    assert_eq!(focuses, [expected], "{context}");
++                    let engine = &mut reactor.layout_manager.layout_engine;
++                    assert_eq!(engine.focused_window(), Some(expected), "{context}");
++                    assert_eq!(engine.selected_window(space), Some(expected), "{context}");
++                    focused = expected;
++                }
++            }
++        }
++    }
++}
++
++#[test]
++fn minimizing_a_tile_keeps_the_focus_macos_chose() {
++    let (minimized, native) = (WindowId::new(1, 1), WindowId::new(1, 3));
++    for focus_first in [false, true] {
++        let (mut apps, mut reactor) = test_context();
++        let space = SpaceId::new(1);
++        let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(3));
++        reactor.handle_event(Event::ApplicationGloballyActivated(1));
++        reactor.handle_event(Event::WindowServerFocusChanged(minimized, space, None));
++        let mut events = vec![
++            Event::WindowMinimized(minimized),
++            Event::WindowServerFocusChanged(native, space, None),
++        ];
++        if focus_first {
++            events.reverse();
++        }
++        reactor.handle_events(events);
++        let engine = &reactor.layout_manager.layout_engine;
++        assert_eq!(engine.focused_window(), Some(native), "focus first: {focus_first}");
++    }
++}
++
+ #[test]
+ fn closing_focused_window_refocuses_survivor() {
+     for mode in [
+@@ -13004,6 +13102,10 @@ fn stack_tabs_follow_focus_without_arranging_windows() {
+     reactor.channels.stack_line_tx = Some(tx);
+     let first = WindowId::new(1, 1);
+     let second = WindowId::new(1, 2);
++    for window in [first, second] {
++        let wsid = reactor.test_window_server_id(window);
++        window_server::set_window_ordered_in_override(wsid, Some(true));
++    }
+     for window in [second, first, first] {
+         reactor.handle_event(Event::WindowServerFocusChanged(window, space, None));
+         let (_, stack_line::Event::GroupsUpdated { groups, .. }) =
+@@ -13065,6 +13167,10 @@ fn stack_tabs_publish_in_on_screen_order_and_follow_focus() {
+             let origin = reactor.windows.window(window).unwrap().frame_monotonic.origin;
+             if horizontal { origin.x } else { origin.y }
+         };
++        for idx in 1..=3 {
++            let wsid = reactor.test_window_server_id(WindowId::new(1, idx));
++            window_server::set_window_ordered_in_override(wsid, Some(true));
++        }
+         for idx in [3, 1, 2] {
+             let focused = WindowId::new(1, idx);
+             reactor.handle_event(Event::WindowServerFocusChanged(focused, SpaceId::new(1), None));
+diff --git a/src/layout_engine/systems/master_stack.rs b/src/layout_engine/systems/master_stack.rs
+index 4ee4c05..93ab6db 100644
+--- a/src/layout_engine/systems/master_stack.rs
++++ b/src/layout_engine/systems/master_stack.rs
+@@ -575,8 +575,30 @@ impl LayoutSystem for MasterStackLayoutSystem {
+         match change {
+             WindowChange::Add(layout, window, _) => self.add_window_after_selection(layout, window),
+             WindowChange::Remove(window) | WindowChange::RemoveAndRebalance(window) => {
++                let masters = |system: &Self, layout| -> Vec<_> {
++                    let (_, master, _) = system.region_roots(layout);
++                    system.tiles.windows_from(master, Some(master), true).collect()
++                };
++                let slots: Vec<_> = self
++                    .tiles
++                    .layout_roots
++                    .keys()
++                    .filter(|&layout| {
++                        self.tiles.window_at(self.tiles.selection(layout)) == Some(window)
++                    })
++                    .filter_map(|layout| {
++                        let slot = masters(self, layout).iter().position(|&wid| wid == window)?;
++                        Some((layout, slot))
++                    })
++                    .collect();
+                 for info in self.tiles.remove_window(window) {
+-                    self.distribute_regions(info.layout);
++                    // The window promoted into the slot of the selected one is the next selected.
++                    if self.distribute_regions(info.layout)
++                        && let Some(&(layout, slot)) = slots.iter().find(|s| s.0 == info.layout)
++                        && let Some(&next) = masters(self, layout).get(slot)
++                    {
++                        let _ = self.tiles.focus(layout, Focus::Select(next));
++                    }
+                 }
+             }
+             WindowChange::CloseApp(pid) => {
+@@ -772,6 +794,35 @@ mod tests {
+ 
+     fn w(idx: u32) -> WindowId { WindowId::new(1, idx) }
+ 
++    #[test]
++    fn removing_a_window_selects_the_one_that_takes_its_place() {
++        for master_side in [MasterStackSide::Left, MasterStackSide::Right] {
++            for removed in 0..5 {
++                let mut system = MasterStackLayoutSystem::new(MasterStackSettings {
++                    master_count: 2,
++                    master_side,
++                    ..Default::default()
++                });
++                let layout = system.create_layout();
++                (1..=5).for_each(|idx| system.add_window_after_selection(layout, w(idx)));
++                let (_, master, stack) = system.region_roots(layout);
++                let order = |system: &MasterStackLayoutSystem| -> Vec<_> {
++                    let tiles = &system.tiles;
++                    let masters = tiles.windows_from(master, Some(master), true);
++                    masters.chain(tiles.windows_from(stack, Some(stack), true)).collect()
++                };
++                let window = order(&system)[removed];
++                let _ = system.focus(layout, Focus::Select(window));
++                system.update(WindowChange::Remove(window));
++                assert_eq!(
++                    system.selected_window(layout),
++                    Some(order(&system)[removed.min(3)]),
++                    "{master_side:?}, {removed}"
++                );
++            }
++        }
++    }
++
+     #[test]
+     fn region_identity_and_grouping_survive_removal_and_settings_reload() {
+         use crate::layout_engine::WindowDropAction;

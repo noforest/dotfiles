@@ -1,0 +1,33 @@
+Manages the window of a menu bar app that was already running when Rift started.
+
+Opening its window again only brings the app forward, which Rift ignored for such apps. The
+window did not float, and new tiles covered it.
+
+diff --git a/src/actor/wm_controller.rs b/src/actor/wm_controller.rs
+index e3bfbb4..14124a7 100644
+--- a/src/actor/wm_controller.rs
++++ b/src/actor/wm_controller.rs
+@@ -559,7 +559,8 @@ impl WmController {
+         }
+     }
+ 
+-    /// Attaching fails while an app refuses AX requests; retry when the user activates it.
++    /// Attaching fails while an app refuses AX requests, and an accessory app without a window
++    /// is not attached at all; retry when the user activates it.
+     fn retry_unattached_app(&mut self, pid: pid_t) {
+         if self.apps.0.contains_key(&pid) {
+             return;
+@@ -568,7 +569,12 @@ impl WmController {
+             return;
+         };
+         let info = AppInfo::from(&*running_app);
+-        self.consider_app(running_app, info, AppDiscoverySource::Process, None);
++        if info.bundle_id.as_deref() == Some("com.apple.loginwindow") {
++            return;
++        }
++        // A menu bar app already running when Rift started shows a window by coming forward.
++        // That window existed before, so WindowServer does not report it as new.
++        self.consider_app(running_app, info, AppDiscoverySource::WindowServer, None);
+     }
+ 
+     fn new_app(

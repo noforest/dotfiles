@@ -1,0 +1,141 @@
+Lets a rule manage a standalone modal dialog.
+
+Okular's settings window, like that of any Qt app, is modal. Rift ignored it even when a rule
+managed dialogs: Option+J skipped it and it got lost behind the tiles. The rule on AXDialog in
+config.toml now makes it a float like the others. Popups attached to a window stay ignored.
+
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 17ec9ea..08f96e7 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -5351,17 +5351,18 @@ impl Reactor {
+             t.visible
+                 && self.main_window_tracker.is_globally_frontmost(t.pid)
+                 && self.active_spaces.contains(&t.space)
+-                // A rule-admitted AXDialog window is managed content. Its guard
+-                // entry comes from the heuristic the rule overrode, so it must
+-                // not disable focus-follows-mouse. Native transients always block.
+-                && (t.native
+-                    || self
+-                        .windows
+-                        .tracked_window_id(*id)
+-                        .is_none_or(|wid| !self.windows.is_admitted(wid)))
++                && self.is_unmanaged_transient(*id)
+         })
+     }
+ 
++    /// A rule-admitted AXDialog window is managed content. Its guard entry comes
++    /// from the heuristic the rule overrode, so it must not hold back focus or stacking.
++    fn is_unmanaged_transient(&self, id: WindowServerId) -> bool {
++        self.windows
++            .tracked_window_id(id)
++            .is_none_or(|wid| !self.windows.is_admitted(wid))
++    }
++
+     fn can_focus_on_mouse_over(&self, wid: WindowId, space: Option<SpaceId>) -> bool {
+         if !self.windows.is_admitted(wid) || !self.windows.can_place_window(wid) {
+             trace!(
+diff --git a/src/actor/reactor/focus.rs b/src/actor/reactor/focus.rs
+index aa142ec..d34b33e 100644
+--- a/src/actor/reactor/focus.rs
++++ b/src/actor/reactor/focus.rs
+@@ -598,7 +598,11 @@ impl Reactor {
+             || !matches!(self.menu_state, MenuState::Closed)
+             || self.is_mission_control_active()
+             || self.is_in_drag()
+-            || self.transient_focus.windows.values().any(|t| t.visible && t.space == space)
++            || self
++                .transient_focus
++                .windows
++                .iter()
++                .any(|(&id, t)| t.visible && t.space == space && self.is_unmanaged_transient(id))
+     }
+ 
+     /// Bring the floats back above a new tile, in their order, once macOS has focused it.
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 8577ec7..b230e15 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -18095,6 +18095,61 @@ fn manage_rule_admits_a_window_ax_reports_as_a_dialog() {
+     }
+ }
+ 
++#[test]
++fn manage_rule_floats_a_standalone_modal_dialog() {
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    for (root, title, admitted) in [
++        (true, "Configure", true),
++        (true, "", false),
++        (false, "Configure", false),
++    ] {
++        let cfg = crate::common::config::VirtualWorkspaceSettings {
++            app_rules: vec![crate::common::config::AppWorkspaceRule {
++                ax_subrole: Some("AXDialog".into()),
++                title_regex: Some(".".into()),
++                manage: Some(true),
++                floating: Some(true),
++                ..Default::default()
++            }],
++            ..Default::default()
++        };
++        let mut reactor = test_reactor_with_workspace_settings(&cfg);
++        let mut apps = Apps::new();
++        let mut dialog = make_window(2);
++        dialog.ax_role = Some("AXWindow".into());
++        dialog.ax_subrole = Some("AXDialog".into());
++        dialog.is_standard = false;
++        dialog.is_root = root;
++        dialog.title = title.into();
++        reactor.transient_focus.native(WindowServerId::new(10002), 1, space, true);
++        apps.make_app_and_settle_on_screen(
++            &mut reactor,
++            screen,
++            space,
++            1,
++            vec![make_window(1), dialog],
++        );
++        reactor.handle_event(Event::ApplicationGloballyActivated(1));
++        let wid = WindowId::new(1, 2);
++        let case = format!("root = {root}, title = {title:?}");
++        assert_eq!(reactor.windows.is_admitted(wid), admitted, "{case}");
++        assert_eq!(
++            reactor.test_active_workspace_windows(space).contains(&wid),
++            admitted,
++            "{case}"
++        );
++        assert_eq!(
++            reactor.layout_manager.layout_engine.is_window_floating(wid),
++            admitted,
++            "{case}"
++        );
++        assert_eq!(reactor.transient_blocks_mouse_focus(), !admitted, "{case}");
++        let id = reactor.test_window_server_id(wid);
++        assert_eq!(reactor.is_unmanaged_transient(id), !admitted, "{case}");
++    }
++}
++
+ #[test]
+ fn only_current_actor_exit_clears_native_blockers() {
+     let (_, mut reactor, space, main, info) = pending_activation_context();
+diff --git a/src/model/reactor.rs b/src/model/reactor.rs
+index 4ae5f35..7bd9abc 100644
+--- a/src/model/reactor.rs
++++ b/src/model/reactor.rs
+@@ -121,12 +121,13 @@ impl WindowState {
+     pub(super) fn allows_management(&self, manage_override: Option<bool>) -> bool {
+         // A rule that explicitly manages a window outranks the AX role
+         // heuristics when the only transient marker is the `AXDialog` subrole,
+-        // which some apps use for a real main window. Native transient
+-        // attachments and other AX chrome stay vetoed.
++        // which some apps use for a real main window. A standalone modal
++        // dialog, such as Qt's settings windows, is covered too. Native
++        // transient attachments and other AX chrome stay vetoed.
+         let overrides_dialog_veto = manage_override == Some(true)
+             && self.info.ax_role.as_deref() == Some("AXWindow")
+             && self.info.ax_subrole.as_deref() == Some("AXDialog");
+-        !self.native_transient
++        (!self.native_transient || overrides_dialog_veto && self.info.is_root)
+             && (overrides_dialog_veto || !crate::sys::app::is_ax_transient(&self.info))
+             && manage_override != Some(false)
+     }

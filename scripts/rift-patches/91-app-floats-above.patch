@@ -1,0 +1,302 @@
+Keeps a floating window above the hovered tile of its own app.
+
+Such a tile no longer takes focus from the mouse where it would cover the window. The
+mouse is also ignored until the app that came forward shows a window, two seconds at
+most: a new window opened behind the tile.
+
+Patch 99 replaces the first part: the tile takes focus again, without covering anything.
+
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 728fd42..0c982fd 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -84,6 +84,10 @@ type Receiver = actor::Receiver<Event>;
+ /// own. Some never get one: menu bar agents, or windows Accessibility does not report.
+ const MOUSE_FOCUS_LAUNCH_HOLD: Duration = Duration::from_secs(5);
+ 
++/// How long an app that came forward with no window on screen holds off the pointer: twice what a
++/// cold launch took to show one. It must end, as clicking the desktop never shows any.
++const MOUSE_FOCUS_WINDOW_HOLD: Duration = Duration::from_secs(2);
++
+ pub use query::ReactorQueryHandle;
+ 
+ pub(crate) use crate::model::reactor::{AppState, WindowState};
+@@ -2376,7 +2380,12 @@ impl Reactor {
+                     })
+                 });
+                 let window = window.unwrap();
+-                if !self.should_raise_on_mouse_over(window, active_space) {
++                // A window the app just opened can have focus before Rift knows it. Raising a
++                // sibling would hide it.
++                if self.main_window().is_some_and(|main| {
++                    main.pid == window.pid && !self.windows.contains_window(main)
++                }) || !self.should_raise_on_mouse_over(window, active_space)
++                {
+                     return Ok(());
+                 }
+                 let is_main = self.main_window() == Some(window)
+@@ -5121,9 +5130,22 @@ impl Reactor {
+                     || (recent || self.window_inventory_manager.in_flight.contains_key(&pid))
+                         && self.windows.has_pending_window_for_pid(pid)
+             })
++            || self.frontmost_app_awaits_window()
+             || self.windows.suppresses_focus_follows_mouse(self.main_window())
+     }
+ 
++    fn frontmost_app_awaits_window(&self) -> bool {
++        let tracker = &self.main_window_tracker;
++        let workspaces = self.layout_manager.layout_engine.workspaces();
++        tracker.frontmost_since.is_some_and(|at| at.elapsed() < MOUSE_FOCUS_WINDOW_HOLD)
++            && tracker.global_frontmost().is_some_and(|pid| {
++                !self.iter_active_spaces().any(|space| {
++                    let windows = workspaces.windows_in_active_workspace(&self.windows, space);
++                    windows.iter().any(|w| w.pid == pid && self.windows.is_visible_admitted(*w))
++                })
++            })
++    }
++
+     fn transient_blocks_mouse_focus(&self) -> bool {
+         self.transient_focus.windows.iter().any(|(id, t)| {
+             t.visible
+@@ -5184,13 +5206,28 @@ impl Reactor {
+             return true;
+         };
+ 
+-        // Native stacking order matters only if another tracked floating
+-        // window could be completely covered by this raise.
++        let engine = &self.layout_manager.layout_engine;
++        let floating = engine.is_window_floating(wid);
++        // A tile must not cover any part of a floating window or dialog. Floating
++        // windows may overlap each other, but never hide one completely.
++        let would_cover = |other: WindowId, state: &WindowState| {
++            let floats = engine.is_window_floating(other)
++                && engine.workspaces().is_window_in_active_workspace(&self.windows, space, other);
++            let dialog = state
++                .info
++                .sys_id
++                .and_then(|id| self.transient_focus.windows.get(&id))
++                .is_some_and(|dialog| dialog.visible);
++            (floats || dialog)
++                && if floating {
++                    candidate_frame.contains_rect(state.frame_monotonic)
++                } else {
++                    focus::overlaps(&candidate_frame, &state.frame_monotonic)
++                }
++        };
++        // Native stacking order matters only if this raise could cover one.
+         let could_occlude = self.windows.iter_windows().any(|(other, state)| {
+-            other != wid
+-                && state.info.sys_id.is_some()
+-                && self.layout_manager.layout_engine.is_window_floating(other)
+-                && candidate_frame.contains_rect(state.frame_monotonic)
++            other != wid && state.info.sys_id.is_some() && would_cover(other, state)
+         });
+         if !could_occlude {
+             return true;
+@@ -5223,15 +5260,7 @@ impl Reactor {
+                 continue;
+             };
+ 
+-            if !self.layout_manager.layout_engine.is_window_floating(above_wid) {
+-                continue;
+-            }
+-
+-            let Some(above_state) = self.windows.window(above_wid) else {
+-                continue;
+-            };
+-            let above_frame = above_state.frame_monotonic;
+-            if !candidate_frame.contains_rect(above_frame) {
++            if !self.windows.window(above_wid).is_some_and(|state| would_cover(above_wid, state)) {
+                 continue;
+             }
+ 
+diff --git a/src/actor/reactor/focus.rs b/src/actor/reactor/focus.rs
+index 0bb2434..52d0084 100644
+--- a/src/actor/reactor/focus.rs
++++ b/src/actor/reactor/focus.rs
+@@ -6,7 +6,7 @@ use std::sync::Arc;
+ use std::sync::atomic::{AtomicU8, Ordering};
+ use std::time::{Duration, Instant};
+ 
+-use objc2_core_foundation::CGPoint;
++use objc2_core_foundation::{CGPoint, CGRect};
+ use tracing::trace;
+ 
+ use super::{Event, Reactor};
+@@ -181,6 +181,12 @@ impl FocusState {
+     }
+ }
+ 
++/// Windows moved off the screen keep one point on it, which does not count.
++pub(super) fn overlaps(a: &CGRect, b: &CGRect) -> bool {
++    let overlap = a.intersection(b).size;
++    overlap.width > 1. && overlap.height > 1.
++}
++
+ impl Reactor {
+     pub(super) fn submit_focus(
+         &mut self,
+@@ -278,7 +284,8 @@ impl Reactor {
+         let engine = &self.layout_manager.layout_engine;
+         self.window_notify_tx.is_some()
+             && !engine.is_window_floating(window)
+-            && engine.has_other_active_floating_window(&self.windows, space, window)
++            && (engine.has_other_active_floating_window(&self.windows, space, window)
++                || self.transient_focus.windows.values().any(|t| t.visible && t.space == space))
+             && self.windows.window(window).is_some_and(|target| {
+                 !engine
+                     .workspaces()
+@@ -289,10 +296,7 @@ impl Reactor {
+                             && !engine.is_window_floating(other)
+                             && !self.windows.is_temporarily_unavailable(other)
+                             && self.windows.window(other).is_some_and(|other| {
+-                                // Columns scrolled off the screen keep one point on it.
+-                                let overlap =
+-                                    target.frame_monotonic.intersection(&other.frame_monotonic);
+-                                overlap.size.width > 1. && overlap.size.height > 1.
++                                overlaps(&target.frame_monotonic, &other.frame_monotonic)
+                             })
+                     })
+             })
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 4174e52..491da2e 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -7430,6 +7430,119 @@ fn hovering_a_tile_keeps_floating_windows_above_it() {
+     assert!(below_a_sibling.is_none());
+ }
+ 
++#[test]
++fn hovering_a_tile_never_covers_part_of_a_float_or_dialog_of_its_app() {
++    for (dialog, beside) in [(false, false), (true, false), (false, true), (true, true)] {
++        let (mut apps, mut reactor) = test_context();
++        let space = SpaceId::new(1);
++        let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(2));
++        let info = make_window_info(screen, Some(WindowServerId::new(20001)), "Other", None);
++        apps.make_app_and_settle(&mut reactor, 2, vec![info]);
++        let (tile, float, other) = (WindowId::new(1, 1), WindowId::new(1, 2), WindowId::new(2, 1));
++        if dialog {
++            // Rift tracks an AXDialog but never manages it.
++            let info = &mut reactor.windows.window_mut(float).unwrap().info;
++            info.ax_role = Some("AXWindow".into());
++            info.ax_subrole = Some("AXDialog".into());
++            let info = info.clone();
++            reactor.transient_focus.ax(info.sys_id.unwrap(), float.pid, &info, space);
++        } else {
++            reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, float));
++            reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
++        }
++        apps.simulate_until_quiet(&mut reactor);
++        let frame = reactor.windows.window(tile).unwrap().frame_monotonic;
++        let x = if beside { frame.max().x - 1. } else { frame.mid().x };
++        reactor.windows.window_mut(float).unwrap().frame_monotonic =
++            CGRect::new(CGPoint::new(x, frame.origin.y), frame.size);
++        reactor.handle_event(Event::ApplicationGloballyActivated(other.pid));
++        reactor.handle_event(Event::WindowServerFocusChanged(other, space, None));
++        apps.requests();
++        reactor.config.settings.focus_follows_mouse = true;
++
++        let ids = [float, tile].map(|wid| reactor.test_window_server_id(wid));
++        window_server::set_space_window_list_for_connection_override(Some(
++            ids.map(|id| id.as_u32()).to_vec(),
++        ));
++        window_server::set_window_spaces_override(ids[1], Some(vec![1]));
++        reactor.handle_event(Event::MouseMoved(ids[1]));
++        window_server::set_window_spaces_override(ids[1], None);
++        window_server::set_space_window_list_for_connection_override(None);
++        let focused = apps
++            .requests()
++            .iter()
++            .any(|request| matches!(request, Request::Focus(target, ..) if *target == tile));
++        assert_eq!(focused, beside, "dialog: {dialog}");
++    }
++}
++
++#[test]
++fn hovering_a_tile_does_not_cover_a_focused_window_not_discovered_yet() {
++    let (mut apps, mut reactor) = test_context();
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(2));
++    let (tile, opened) = (WindowId::new(1, 1), WindowId::new(1, 77));
++    reactor.config.settings.focus_follows_mouse = true;
++    reactor.handle_event(Event::ApplicationGloballyActivated(1));
++    let wsid = reactor.test_window_server_id(tile);
++    window_server::set_window_spaces_override(wsid, Some(vec![1]));
++    for (focused, hovered) in [(opened, false), (WindowId::new(1, 2), true)] {
++        reactor.handle_event(Event::WindowServerFocusChanged(focused, space, None));
++        apps.requests();
++        reactor.handle_event(Event::MouseMoved(wsid));
++        let focuses = apps
++            .requests()
++            .iter()
++            .any(|request| matches!(request, Request::Focus(target, ..) if *target == tile));
++        assert_eq!(focuses, hovered);
++    }
++    window_server::set_window_spaces_override(wsid, None);
++}
++
++#[test]
++fn hovering_a_tile_waits_briefly_for_the_first_window_of_the_frontmost_app() {
++    // (windows of the app, on another workspace, wait is over, the hover focuses the tile)
++    for (windows, parked, expired, hovered) in [
++        (0, false, false, false),
++        (0, false, true, true),
++        (1, false, false, true),
++        (1, true, false, false),
++        (1, true, true, true),
++    ] {
++        let (mut apps, mut reactor) = test_context();
++        let space = SpaceId::new(1);
++        let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
++        let info = make_window_info(screen, Some(WindowServerId::new(20001)), "Other", None);
++        apps.make_app_and_settle(&mut reactor, 2, vec![info; windows]);
++        if parked {
++            let other = reactor.test_workspace(space, 1);
++            assert!(reactor.assign_test_window_to_workspace(space, WindowId::new(2, 1), other));
++        }
++        reactor.config.settings.focus_follows_mouse = true;
++        reactor.handle_event(Event::ApplicationGloballyActivated(1));
++        reactor.handle_event(Event::ApplicationGloballyActivated(2));
++        if expired {
++            reactor.main_window_tracker.frontmost_since =
++                Instant::now().checked_sub(MOUSE_FOCUS_WINDOW_HOLD);
++        }
++        apps.requests();
++
++        let tile = WindowId::new(1, 1);
++        let wsid = reactor.test_window_server_id(tile);
++        window_server::set_window_spaces_override(wsid, Some(vec![1]));
++        reactor.handle_event(Event::MouseMoved(wsid));
++        window_server::set_window_spaces_override(wsid, None);
++        let focused = apps
++            .requests()
++            .iter()
++            .any(|request| matches!(request, Request::Focus(target, ..) if *target == tile));
++        assert_eq!(focused, hovered, "{windows}, {parked}, {expired}");
++    }
++}
++
+ #[test]
+ fn focus_follows_mouse_raise_is_quiet_so_stale_main_window_cannot_switch_workspace() {
+     let (mut apps, mut reactor) = test_context();
+@@ -15519,6 +15632,8 @@ fn ax_dialog_is_unmanaged_and_blocks_mouse_focus_until_hidden() {
+     overlay.ignores_mouse_events = true;
+     reactor.handle_event(Event::WindowCreated(created, overlay.clone(), None, None));
+     assert!(!reactor.windows.is_admitted(created));
++    // The app came forward long ago.
++    reactor.main_window_tracker.frontmost_since = None;
+     reactor.handle_event(Event::MouseMoved(reactor.test_window_server_id(target)));
+     let (_, plan) = raise_rx.try_recv().expect("click-through overlays must allow hover focus");
+     assert_eq!(plan.focus_window.map(|(window, _)| window), Some(target));
+@@ -15553,6 +15668,8 @@ fn native_only_transient_appearance_preserves_discovery_and_scopes_hover_cancell
+         if background {
+             info.pid += 1;
+         }
++        // The app came forward long ago.
++        reactor.main_window_tracker.frontmost_since = None;
+         reactor.submit_focus(
+             FocusPlan {
+                 focus_window: Some((main, None)),

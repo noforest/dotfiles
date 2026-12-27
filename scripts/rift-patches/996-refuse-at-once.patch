@@ -1,0 +1,713 @@
+Refuses an app that a rule sends to a hidden tag at once, and every time it asks.
+
+An app that came forward twice while starting was let in the second time, so its window
+showed on the current tag. A running one was refused only once it answered, up to a
+tenth of a second later. To use such an app, go to its tag.
+
+Also keeps focus on a window that has just replaced another, such as the main window
+after a splash screen, and moves it off a window whose close goes unreported.
+
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 4e0054e..07659f9 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -89,11 +89,11 @@ const MOUSE_FOCUS_LAUNCH_HOLD: Duration = Duration::from_secs(5);
+ /// cold launch took to show one. It must end, as clicking the desktop never shows any.
+ const MOUSE_FOCUS_WINDOW_HOLD: Duration = Duration::from_secs(2);
+ 
+-/// How long an app refused the keyboard may take to show its window, or the user to insist.
++/// How long an app refused the keyboard may take to show its window.
+ const REFUSAL_HOLD: Duration = Duration::from_secs(3);
+ 
+-/// An app can activate itself again while it opens its window; the user insists later than that.
+-const REFUSAL_REPEAT_DELAY: Duration = Duration::from_secs(1);
++/// How long after a window opens an older one that closes counts as replaced by it.
++const REPLACEMENT_HOLD: Duration = Duration::from_secs(3);
+ 
+ pub use query::ReactorQueryHandle;
+ 
+@@ -1723,6 +1723,20 @@ impl Reactor {
+                 if !self.is_login_window_pid(pid) {
+                     if let Some(app) = self.apps.get(&pid) {
+                         let _ = app.handle.send(Request::ApplicationGloballyActivated(pid));
++                        // A busy app answers late and would hold the keyboard until then. Its
++                        // answer settles what is unclear now: new or minimized windows. If the
++                        // focused window is gone, its close, still to come, picks the next one.
++                        let focused = self.layout_manager.layout_engine.focused_window();
++                        if self.focus.pending().is_none()
++                            && !focused.is_some_and(|wid| self.is_ordered_out(wid))
++                            && !self.windows.has_pending_window_for_pid(pid)
++                            && !self.windows.window_ids_for_pid(pid).any(|wid| {
++                                self.windows.window(wid).is_some_and(|w| w.info.is_minimized)
++                            })
++                        {
++                            let info = app.info.clone();
++                            self.refuse_activation_before_window(changes, pid, info);
++                        }
+                     } else if let Some(app) = NSRunningApplication::with_process_id(pid) {
+                         // A launching app can show its window before Rift attaches to it.
+                         self.refuse_activation_before_window(changes, pid, AppInfo::from(&*app));
+@@ -1801,8 +1815,10 @@ impl Reactor {
+                         && self.windows.window(closed).is_some_and(|w| !w.info.is_minimized)
+                         && !self.window_in_non_active_workspace(reported_space, closed)
+                         && self.is_ordered_out(closed)
+-                        && self.has_own_place(reported_space, window)
++                        && self.has_own_place(reported_space, window, closed)
+                     {
++                        // The close can go unreported: find out if the window is still there.
++                        self.request_window_inventory(closed.pid);
+                         return Ok(());
+                     }
+                 }
+@@ -4509,6 +4525,7 @@ impl Reactor {
+         for wid in retired {
+             self.retire_window(changes, wid);
+         }
++        let observed_at = Instant::now();
+         let mut new_window_ids = Vec::new();
+         let mut resumed = HashSet::default();
+         for (wid, info) in new {
+@@ -4518,7 +4535,7 @@ impl Reactor {
+             {
+                 self.transient_focus.ax(id, wid.pid, &info, space);
+             }
+-            let (new, returned) = self.observe_ax_window(changes, wid, info);
++            let (new, returned) = self.observe_ax_window(changes, wid, info, observed_at);
+             if new {
+                 new_window_ids.push(wid);
+             }
+@@ -5495,13 +5512,7 @@ impl Reactor {
+         pid: pid_t,
+         info: AppInfo,
+     ) {
+-        let refused_for =
+-            self.refused_apps.get(&pid).map(Instant::elapsed).filter(|&age| age < REFUSAL_HOLD);
+-        // Before Rift attaches to an app, its own activations look like the user's.
+-        let insists = self.apps.contains_key(&pid)
+-            && refused_for.is_some_and(|age| age >= REFUSAL_REPEAT_DELAY);
+-        if insists
+-            || self.config.settings.auto_switch_workspace_on_activation
++        if self.config.settings.auto_switch_workspace_on_activation
+             || !self.accepts_activation_request(pid, info.bundle_id.as_ref())
+             // The user opened a menu bar panel or a popover.
+             || self.transient_focus.windows.values().any(|t| t.pid == pid && t.native && t.visible)
+@@ -5514,11 +5525,14 @@ impl Reactor {
+         else {
+             return;
+         };
++        let main = self.main_window_tracker.app_main_window(pid);
+         let mut hidden = None;
+         for window in self.windows.window_ids_for_pid(pid) {
+             match self.assigned_space_for_window_id(window) {
+                 Some(space) if self.window_in_non_active_workspace(space, window) => {
+-                    hidden = Some(window);
++                    if hidden.is_none() || main == Some(window) {
++                        hidden = Some(window);
++                    }
+                 }
+                 None if self.is_ordered_out(window) => {}
+                 _ => return,
+@@ -5538,7 +5552,9 @@ impl Reactor {
+         debug!(pid, "Refusing the activation of an app bound for a hidden workspace");
+         if let Some(window) = hidden {
+             self.mark_urgent(changes, window);
+-        } else if refused_for.is_none() {
++            let focused = self.layout_manager.layout_engine.focused_window();
++            self.kept_focus = Some((pid, focused, Instant::now()));
++        } else {
+             self.refused_apps.insert(pid, Instant::now());
+         }
+     }
+@@ -5575,6 +5591,7 @@ impl Reactor {
+                 .is_window_floating(gone)
+                 .then(|| self.top_float(space, gone))
+                 .flatten()
++                .or_else(|| engine.tile_replacing(space, gone, |wid| self.is_ordered_out(wid)))
+                 .into_iter()
+                 .chain(engine.workspaces().windows_in_active_workspace(&self.windows, space))
+                 .find(|&wid| {
+@@ -6121,10 +6138,14 @@ impl Reactor {
+             && self.best_space_for_window_id(wid) == Some(space)
+     }
+ 
+-    /// Whether `window` is already shown on the active workspace, unlike a native tab about to
+-    /// replace another.
+-    fn has_own_place(&self, space: SpaceId, window: WindowId) -> bool {
+-        self.windows.is_visible_admitted(window)
++    /// Whether `window` is already shown on the active workspace, unlike a native tab or a window
++    /// just opened to replace `closed`, such as the main window after a splash screen.
++    fn has_own_place(&self, space: SpaceId, window: WindowId, closed: WindowId) -> bool {
++        let opened = self.windows.opened_at(window);
++        let replaces = opened > self.windows.opened_at(closed)
++            && opened.is_some_and(|at| at.elapsed() < REPLACEMENT_HOLD);
++        !replaces
++            && self.windows.is_visible_admitted(window)
+             && self.is_workspace_focus_candidate(space, window)
+             && self.layout_manager.layout_engine.space_with_window(window) == Some(space)
+     }
+@@ -6201,7 +6222,7 @@ impl Reactor {
+                     .unwrap_or(native);
+                 if successor != wid
+                     && !self.window_in_non_active_workspace(space, successor)
+-                    && !self.has_own_place(space, successor)
++                    && !self.has_own_place(space, successor, wid)
+                 {
+                     if !self.windows.contains_window(successor) {
+                         self.request_window_inventory(successor.pid);
+@@ -6424,6 +6445,12 @@ impl Reactor {
+         pid: pid_t,
+         spaces: &HashMap<WindowId, (Option<SpaceId>, Option<SpaceId>)>,
+     ) -> Option<(SpaceId, WindowId)> {
++        // Rift is moving focus: what macOS reports is out of date.
++        if self.focus.pending().is_some()
++            || matches!(self.refocus_state, RefocusState::Pending(..))
++        {
++            return None;
++        }
+         let window = self.main_window().filter(|window| window.pid == pid)?;
+         let &(authoritative, discovery) = spaces.get(&window)?;
+         let space = authoritative.or_else(|| {
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 41bcc69..ecc6819 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -6611,15 +6611,21 @@ fn refusing_an_app_bound_for_a_hidden_workspace_does_not_lock_it_out() {
+         reactor.focus.pending().is_some()
+     };
+ 
+-    // The user insists, unlike an app that activates itself again at once; not for ever.
++    // Nothing tells the user insisting from an app that activates itself again.
+     let (_apps, mut reactor) = setup(true);
+-    for (last_refusal, refused) in [(None, true), (Some(0), true), (Some(2), false), (Some(4), true)]
+-    {
++    for last_refusal in [None, Some(0), Some(2), Some(4)] {
+         if let Some(secs) = last_refusal {
+             reactor.refused_apps.insert(2, ago(secs));
+         }
+-        assert_eq!(refuses(&mut reactor), refused, "{last_refusal:?}");
++        assert!(refuses(&mut reactor), "{last_refusal:?}");
+     }
++    // Showing its workspace lets it in.
++    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
++    reactor.handle_event(Event::FocusInput);
++    reactor.handle_event(Event::ApplicationGloballyActivated(2));
++    reactor.handle_event(Event::ApplicationActivated(2, Quiet::No));
++    assert!(reactor.focus.pending().is_none());
++    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(0));
+ 
+     // A window opened long after the refusal has nothing to do with it.
+     reactor.refused_apps.insert(2, ago(4));
+@@ -6627,7 +6633,7 @@ fn refusing_an_app_bound_for_a_hidden_workspace_does_not_lock_it_out() {
+     open(&mut reactor);
+     assert!(reactor.urgent_windows.is_empty());
+ 
+-    // Coming forward with that window does not count as insisting.
++    // Coming forward with that window marks its workspace at once.
+     reactor.handle_event(Event::ApplicationMainWindowChanged(2, Some(opened), Quiet::No));
+     assert!(refuses(&mut reactor));
+     assert!(reactor.urgent_windows.remove(&opened));
+@@ -6666,11 +6672,120 @@ fn refusing_an_app_bound_for_a_hidden_workspace_does_not_lock_it_out() {
+     assert_eq!(reactor.focus.pending().map(|intent| intent.window), Some(current));
+     reactor.refused_apps.insert(2, ago(9));
+     reactor.handle_events(apps.make_app(2, vec![]));
++    // It activates itself again once attached, still without a window.
++    reactor.refused_apps.insert(2, ago(2));
++    come_forward(&mut reactor, space, current);
++    reactor.handle_event(Event::FocusInput);
++    reactor.handle_event(Event::ApplicationGloballyActivated(2));
++    assert_eq!(reactor.focus.pending().map(|intent| intent.window), Some(current));
+     open(&mut reactor);
+     assert!(reactor.urgent_windows.contains(&opened));
+     window_server::set_window_ordered_in_override(WindowServerId::new(10_001), None);
+ }
+ 
++#[test]
++fn running_app_bound_for_a_hidden_workspace_is_refused_before_it_answers() {
++    use crate::common::config::{AppWorkspaceRule, VirtualWorkspaceSettings};
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    let current = WindowId::new(1, 1);
++    let (hidden, second) = (WindowId::new(2, 1), WindowId::new(2, 2));
++    for (state, refused) in [
++        ("hidden", true),
++        ("one window here", false),
++        ("pending window", false),
++        ("minimized", false),
++        ("popover", false),
++        ("workspace switch", false),
++        ("focus on its way elsewhere", false),
++        // Rift is about to focus the app there.
++        ("workspace shown", false),
++    ] {
++        let mut apps = Apps::new();
++        let mut reactor = test_reactor_with_workspace_settings(&VirtualWorkspaceSettings {
++            app_rules: vec![AppWorkspaceRule {
++                app_id: Some("com.testapp2".into()),
++                workspace: Some(WorkspaceSelector::Index(1)),
++                ..Default::default()
++            }],
++            ..Default::default()
++        });
++        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
++        apps.make_app_and_settle(&mut reactor, 2, make_windows(2));
++        reactor.config.settings.auto_switch_workspace_on_activation = false;
++        let id = reactor.test_window_server_id(current);
++        window_server::set_window_ordered_in_override(id, Some(true));
++        reactor.handle_event(Event::ApplicationMainWindowChanged(2, Some(hidden), Quiet::No));
++        come_forward(&mut reactor, space, current);
++        apps.simulate_until_quiet(&mut reactor);
++        reactor.handle_event(Event::FocusInput);
++        assert!(reactor.urgent_windows.is_empty(), "{state}");
++        match state {
++            "one window here" => {
++                let shown = reactor.test_workspace(space, 0);
++                assert!(reactor.assign_test_window_to_workspace(space, second, shown));
++            }
++            "pending window" => {
++                let wsid = WindowServerId::new(20_003);
++                window_server_appeared(&mut reactor, wsid, space, SpaceEventKind::User);
++                reactor.commit_test(|reactor, changes| {
++                    reactor.update_partial_window_server_info(changes, vec![WindowServerInfo {
++                        id: wsid,
++                        pid: 2,
++                        layer: 0,
++                        frame: screen,
++                        min_frame: CGSize::ZERO,
++                        max_frame: CGSize::ZERO,
++                        attributes: Default::default(),
++                    }])
++                });
++                assert!(reactor.windows.has_pending_window_for_pid(2));
++            }
++            "minimized" => reactor.handle_event(Event::WindowMinimized(hidden)),
++            "popover" => {
++                reactor.transient_focus.native(WindowServerId::new(29_999), 2, space, true)
++            }
++            "workspace switch" => reactor
++                .workspace_switch_manager
++                .start_workspace_switch(space, WorkspaceSwitchOrigin::Manual),
++            "focus on its way elsewhere" => command(&mut reactor, current),
++            "workspace shown" => {
++                reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
++                assert_eq!(reactor.focus.pending().map(|intent| intent.window.pid), Some(2));
++            }
++            _ => {}
++        }
++        let before = reactor.focus.pending().map(|intent| intent.window);
++        apps.requests();
++
++        reactor.handle_event(Event::ApplicationGloballyActivated(2));
++        let pending = reactor.focus.pending().map(|intent| intent.window);
++        assert_eq!(pending, if refused { Some(current) } else { before }, "{state}");
++        assert_eq!(reactor.urgent_windows.contains(&hidden), refused, "{state}");
++        assert_eq!(focus_requests(&mut apps).len(), usize::from(refused), "{state}");
++
++        if refused {
++            assert!(reactor.kept_focus.is_some_and(|(pid, kept, _)| {
++                (pid, kept) == (2, Some(current))
++            }));
++            // The app answers before or after the keyboard is back.
++            reactor.handle_event(Event::ApplicationActivated(2, Quiet::No));
++            assert!(focus_requests(&mut apps).is_empty());
++            come_forward(&mut reactor, space, current);
++            reactor.handle_event(Event::FocusInput);
++            reactor.urgent_windows.clear();
++            reactor.handle_event(Event::ApplicationActivated(2, Quiet::No));
++            assert!(reactor.focus.pending().is_none());
++            assert!(focus_requests(&mut apps).is_empty());
++            assert!(reactor.urgent_windows.is_empty());
++            let engine = &reactor.layout_manager.layout_engine;
++            assert_eq!(engine.workspaces().active_workspace_idx(space), Some(0));
++            assert_eq!(engine.focused_window(), Some(current));
++        }
++        window_server::set_window_ordered_in_override(id, None);
++    }
++}
++
+ #[test]
+ fn window_opened_here_by_an_app_refused_for_its_hidden_one_takes_focus() {
+     let (hidden, current, opened, other) =
+@@ -11624,6 +11739,282 @@ fn closing_a_tile_focuses_the_one_that_takes_its_place() {
+     }
+ }
+ 
++#[test]
++fn closing_a_tile_focuses_the_one_that_takes_its_place_when_macos_picks_a_hidden_app() {
++    use crate::common::config::{AppWorkspaceRule, VirtualWorkspaceSettings};
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    let hidden = WindowId::new(5, 1);
++    for case in ["activated first", "answered first", "closed first"] {
++        for index in 0..4 {
++            let mut apps = Apps::new();
++            let mut reactor = test_reactor_with_workspace_settings(&VirtualWorkspaceSettings {
++                app_rules: vec![AppWorkspaceRule {
++                    app_id: Some("com.testapp5".into()),
++                    workspace: Some(WorkspaceSelector::Index(1)),
++                    ..Default::default()
++                }],
++                ..Default::default()
++            });
++            for pid in 1..=5 {
++                let id = WindowServerId::new(pid as u32 * 10_000 + 1);
++                let info = make_window_info(screen, Some(id), "Window", None);
++                apps.make_app_and_settle_on_screen(&mut reactor, screen, space, pid, vec![info]);
++                window_server::set_window_ordered_in_override(id, Some(true));
++            }
++            reactor.config.settings.auto_switch_workspace_on_activation = false;
++            reactor.handle_test_layout_command(LayoutCommand::SetWorkspaceLayout {
++                workspace: None,
++                mode: LayoutMode::MasterStack,
++            });
++            apps.simulate_until_quiet(&mut reactor);
++            let tiles = test_layout(&mut reactor, space, screen);
++            let mut tiles: Vec<_> = tiles.into_iter().map(|(wid, _)| wid).collect();
++            assert_eq!(tiles.len(), 4);
++            come_forward(&mut reactor, space, tiles[index]);
++            apps.simulate_until_quiet(&mut reactor);
++            reactor.handle_event(Event::FocusInput);
++
++            let closed = tiles.remove(index);
++            let expected = *tiles.get(index).unwrap_or(&tiles[tiles.len() - 1]);
++            let wsid = reactor.test_window_server_id(closed);
++            window_server::set_window_ordered_in_override(wsid, Some(false));
++            let activated = Event::ApplicationGloballyActivated(hidden.pid);
++            let answered = Event::ApplicationActivated(hidden.pid, Quiet::No);
++            reactor.handle_events(match case {
++                "activated first" => vec![activated, Event::WindowClosed(wsid), answered],
++                "answered first" => vec![activated, answered, Event::WindowClosed(wsid)],
++                _ => vec![Event::WindowClosed(wsid), activated, answered],
++            });
++
++            let context = format!("{case}, {index}");
++            let pending = reactor.focus.pending().map(|intent| intent.window);
++            assert_eq!(pending, Some(expected), "{context}");
++            let engine = &reactor.layout_manager.layout_engine;
++            assert_eq!(engine.focused_window(), Some(expected), "{context}");
++            for pid in 1..=5 {
++                let id = WindowServerId::new(pid * 10_000 + 1);
++                window_server::set_window_ordered_in_override(id, None);
++            }
++        }
++    }
++}
++
++#[test]
++fn closing_a_float_leaves_the_next_focus_to_its_close_when_macos_picks_a_hidden_app() {
++    use crate::common::config::{AppWorkspaceRule, VirtualWorkspaceSettings};
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    let (previous, closed, hidden) =
++        (WindowId::new(2, 1), WindowId::new(4, 1), WindowId::new(5, 1));
++    // The last used tile, or the neighbor in the floating layout, as for any other close.
++    for (mode, expected) in [
++        (LayoutMode::MasterStack, previous),
++        (LayoutMode::Floating, WindowId::new(3, 1)),
++    ] {
++        let mut apps = Apps::new();
++        let mut reactor = test_reactor_with_workspace_settings(&VirtualWorkspaceSettings {
++            app_rules: vec![AppWorkspaceRule {
++                app_id: Some("com.testapp5".into()),
++                workspace: Some(WorkspaceSelector::Index(1)),
++                ..Default::default()
++            }],
++            ..Default::default()
++        });
++        for pid in 1..=5 {
++            let id = WindowServerId::new(pid as u32 * 10_000 + 1);
++            let info = make_window_info(screen, Some(id), "Window", None);
++            apps.make_app_and_settle_on_screen(&mut reactor, screen, space, pid, vec![info]);
++            window_server::set_window_ordered_in_override(id, Some(true));
++        }
++        reactor.config.settings.auto_switch_workspace_on_activation = false;
++        reactor.handle_test_layout_command(LayoutCommand::SetWorkspaceLayout {
++            workspace: None,
++            mode,
++        });
++        if mode != LayoutMode::Floating {
++            reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, closed));
++            reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
++        }
++        apps.simulate_until_quiet(&mut reactor);
++        for window in [previous, closed] {
++            come_forward(&mut reactor, space, window);
++            apps.simulate_until_quiet(&mut reactor);
++            reactor.handle_event(Event::FocusInput);
++        }
++
++        let wsid = reactor.test_window_server_id(closed);
++        window_server::set_window_ordered_in_override(wsid, Some(false));
++        reactor.handle_event(Event::ApplicationGloballyActivated(hidden.pid));
++        reactor.handle_event(Event::WindowClosed(wsid));
++
++        let pending = reactor.focus.pending().map(|intent| intent.window);
++        assert_eq!(pending, Some(expected), "{mode:?}");
++        let engine = &reactor.layout_manager.layout_engine;
++        assert_eq!(engine.focused_window(), Some(expected), "{mode:?}");
++        for pid in 1..=5 {
++            let id = WindowServerId::new(pid * 10_000 + 1);
++            window_server::set_window_ordered_in_override(id, None);
++        }
++    }
++}
++
++#[test]
++fn window_replacing_the_one_that_opened_it_keeps_focus() {
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    let (old, new) = (WindowId::new(1, 1), WindowId::new(1, 2));
++    for others in 1..=3 {
++        for focused_first in [false, true] {
++            // A window opened long ago is a sibling like any other.
++            for just_opened in [true, false] {
++                let (mut apps, mut reactor) = test_context();
++                apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
++                apps.make_app_and_settle(&mut reactor, 2, make_windows(others));
++                reactor.handle_test_layout_command(LayoutCommand::SetWorkspaceLayout {
++                    workspace: None,
++                    mode: LayoutMode::MasterStack,
++                });
++                come_forward(&mut reactor, space, old);
++                apps.simulate_until_quiet(&mut reactor);
++                let id = WindowServerId::new(10_002);
++                window_server::set_window_ordered_in_override(id, Some(true));
++                window_server::set_window_spaces_override(id, Some(vec![space.get()]));
++                let info = make_window_info(screen, Some(id), "Main", None);
++                let native = WindowServerInfo {
++                    id,
++                    pid: 1,
++                    layer: 0,
++                    frame: screen,
++                    min_frame: CGSize::ZERO,
++                    max_frame: CGSize::ZERO,
++                    attributes: Default::default(),
++                };
++                reactor.handle_event(Event::WindowCreated(new, info, Some(native), None));
++                apps.simulate_until_quiet(&mut reactor);
++                assert!(reactor.has_own_place(space, new, new));
++                if !just_opened {
++                    let at = Instant::now().checked_sub(Duration::from_secs(9)).unwrap();
++                    reactor.windows.note_opened(new, at);
++                }
++                reactor.handle_event(Event::WindowServerFocusChanged(old, space, None));
++                reactor.handle_event(Event::FocusInput);
++                let mut tiles = test_layout(&mut reactor, space, screen);
++                let index = tiles.iter().position(|(wid, _)| *wid == old).unwrap();
++                tiles.remove(index);
++                let next = tiles.get(index).or(tiles.last()).map(|(wid, _)| *wid);
++
++                reactor.native_focus_for_removal = Some(WindowId::new(1, id.as_u32()));
++                let closed = Event::WindowClosed(reactor.test_window_server_id(old));
++                let focused = Event::WindowServerFocusChanged(new, space, None);
++                reactor.handle_events(if focused_first {
++                    vec![focused, closed]
++                } else {
++                    vec![closed, focused]
++                });
++                apps.simulate_until_quiet(&mut reactor);
++                let context = format!("{others}, {focused_first}, {just_opened}");
++                let expected = if just_opened { Some(new) } else { next };
++                let engine = &reactor.layout_manager.layout_engine;
++                assert_eq!(engine.focused_window(), expected, "{context}");
++                window_server::set_window_ordered_in_override(id, None);
++                window_server::set_window_spaces_override(id, None);
++            }
++        }
++    }
++}
++
++#[test]
++fn closing_windows_just_after_opening_them_keeps_macos_choice_only_if_it_is_newer() {
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    for newest_first in [true, false] {
++        let (mut apps, mut reactor) = test_context();
++        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(5));
++        reactor.handle_test_layout_command(LayoutCommand::SetWorkspaceLayout {
++            workspace: None,
++            mode: LayoutMode::MasterStack,
++        });
++        apps.simulate_until_quiet(&mut reactor);
++        reactor.handle_event(Event::ApplicationGloballyActivated(1));
++        let start = Instant::now().checked_sub(Duration::from_millis(100)).unwrap();
++        for idx in 1..=5 {
++            let at = start + Duration::from_millis(10 * u64::from(idx));
++            reactor.windows.note_opened(WindowId::new(1, idx), at);
++        }
++        for step in 0..4 {
++            let (closed, native) = if newest_first { (5 - step, 1) } else { (1 + step, 5) };
++            let (closed, native) = (WindowId::new(1, closed), WindowId::new(1, native));
++            reactor.handle_event(Event::WindowServerFocusChanged(closed, space, None));
++            apps.simulate_until_quiet(&mut reactor);
++            let mut tiles = test_layout(&mut reactor, space, screen);
++            let index = tiles.iter().position(|(wid, _)| *wid == closed).unwrap();
++            tiles.remove(index);
++            let next = tiles.get(index).or(tiles.last()).map(|(wid, _)| *wid);
++            let native_wsid = reactor.test_window_server_id(native).as_u32();
++            reactor.native_focus_for_removal = Some(WindowId::new(1, native_wsid));
++            reactor.handle_event(Event::WindowServerFocusChanged(native, space, None));
++            let wsid = reactor.test_window_server_id(closed);
++            reactor.handle_event(Event::WindowClosed(wsid));
++            apps.simulate_until_quiet(&mut reactor);
++            let expected = if newest_first { next } else { Some(native) };
++            let engine = &reactor.layout_manager.layout_engine;
++            assert_eq!(engine.focused_window(), expected, "{newest_first}, {step}");
++        }
++    }
++}
++
++#[test]
++fn focus_leaves_a_tile_whose_close_goes_unreported() {
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    // The app no longer has the window, still has it, or answers after its close was reported.
++    for case in ["retired", "ordered out", "late"] {
++        let (mut apps, mut reactor) = test_context();
++        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(3));
++        reactor.handle_test_layout_command(LayoutCommand::SetWorkspaceLayout {
++            workspace: None,
++            mode: LayoutMode::MasterStack,
++        });
++        apps.simulate_until_quiet(&mut reactor);
++        let tiles = test_layout(&mut reactor, space, screen);
++        let [(closed, _), (next, _), (native, _)] = tiles[..] else { panic!("{tiles:?}") };
++        come_forward(&mut reactor, space, closed);
++        apps.simulate_until_quiet(&mut reactor);
++        reactor.handle_event(Event::FocusInput);
++        let wsid = reactor.test_window_server_id(native).as_u32();
++        reactor.native_focus_for_removal = Some(WindowId::new(1, wsid));
++        apps.requests();
++
++        reactor.handle_event(Event::WindowServerFocusChanged(native, space, None));
++        assert_eq!(reactor.layout_manager.layout_engine.focused_window(), Some(closed), "{case}");
++        let token = apps.requests().into_iter().find_map(|request| match request {
++            Request::RefreshWindowInventory(token) => Some(token),
++            _ => None,
++        });
++        let mut known_visible = vec![next, native];
++        match case {
++            "ordered out" => known_visible.push(closed),
++            "late" => {
++                let wsid = reactor.test_window_server_id(closed);
++                reactor.handle_event(Event::WindowClosed(wsid));
++            }
++            _ => {}
++        }
++        reactor.handle_event(Event::WindowsDiscovered {
++            pid: 1,
++            token: token.expect("the app is asked for its windows"),
++            successful: true,
++            new: vec![],
++            known_visible,
++        });
++        apps.simulate_until_quiet(&mut reactor);
++        let expected = if case == "ordered out" { native } else { next };
++        let engine = &reactor.layout_manager.layout_engine;
++        assert_eq!(engine.focused_window(), Some(expected), "{case}");
++    }
++}
++
+ #[test]
+ fn minimizing_a_tile_keeps_the_focus_macos_chose() {
+     let (minimized, native) = (WindowId::new(1, 1), WindowId::new(1, 3));
+diff --git a/src/actor/reactor/window_lifecycle.rs b/src/actor/reactor/window_lifecycle.rs
+index 97b2f08..c86d1a6 100644
+--- a/src/actor/reactor/window_lifecycle.rs
++++ b/src/actor/reactor/window_lifecycle.rs
+@@ -1,3 +1,5 @@
++use std::time::Instant;
++
+ use tracing::{debug, warn};
+ 
+ use super::{Changes, Presentation, REFUSAL_HOLD, Reactor, RefocusState, utils};
+@@ -205,7 +207,7 @@ impl Reactor {
+         if let Some(native) = native {
+             self.windows.track_window_server_info(native);
+         }
+-        self.observe_ax_window(changes, wid, info);
++        self.observe_ax_window(changes, wid, info, Instant::now());
+         // Rift stops listening to a closed window, so its reopening goes unreported.
+         if let Some(native) = native.filter(|info| window_server::window_is_ordered_in(info.id)) {
+             self.windows.mark_window_visible(native.id);
+@@ -220,6 +222,7 @@ impl Reactor {
+         changes: &mut Changes,
+         wid: WindowId,
+         info: WindowInfo,
++        observed_at: Instant,
+     ) -> (bool, bool) {
+         if let Some(old) = self.windows.record(wid).and_then(|r| r.window_server_id())
+             && Some(old) != info.sys_id
+@@ -243,6 +246,7 @@ impl Reactor {
+             (false, restored, geometry_changed)
+         } else {
+             self.windows.insert_window(wid, info.into());
++            self.windows.note_opened(wid, observed_at);
+             (true, false, false)
+         };
+         if minimized || restored {
+diff --git a/src/layout_engine/engine.rs b/src/layout_engine/engine.rs
+index 1a96d8c..263a39a 100644
+--- a/src/layout_engine/engine.rs
++++ b/src/layout_engine/engine.rs
+@@ -3299,6 +3299,25 @@ impl LayoutEngine {
+         self.workspaces[ws_id].layout_system.selected_window(layout)
+     }
+ 
++    /// The tile selected once `window`, and any successor that is `gone` too, leaves the layout.
++    pub(crate) fn tile_replacing(
++        &self,
++        space: SpaceId,
++        mut window: WindowId,
++        gone: impl Fn(WindowId) -> bool,
++    ) -> Option<WindowId> {
++        let (workspace, layout) = self.workspaces.active_layout_for_space(space)?;
++        let mut system = self.workspaces[workspace].layout_system.preview_clone()?;
++        while system.contains_window(layout, window) {
++            system.update(WindowChange::Remove(window));
++            window = system.selected_window(layout)?;
++            if !gone(window) {
++                return Some(window);
++            }
++        }
++        None
++    }
++
+     pub(crate) fn handle_virtual_workspace_command<'a>(
+         &mut self,
+         window_store: &mut WindowStore,
+diff --git a/src/model/window_store.rs b/src/model/window_store.rs
+index 85885da..92bab4d 100644
+--- a/src/model/window_store.rs
++++ b/src/model/window_store.rs
+@@ -1,3 +1,5 @@
++use std::time::Instant;
++
+ use rift_protocol::WindowClaimFlags;
+ 
+ use crate::actor::app::WindowId;
+@@ -56,6 +58,8 @@ pub struct WindowRecord {
+     rule_suppresses_ffm: bool,
+     floating_display_geometry: Option<FloatingDisplayGeometry>,
+     claim: Option<WindowClaim>,
++    /// When Rift first saw it. Windows found together, as at launch, share it.
++    opened_at: Option<Instant>,
+ }
+ 
+ /// The Mach client port (session) holding external claims.
+@@ -1114,6 +1118,16 @@ impl WindowStore {
+         }
+     }
+ 
++    pub(crate) fn note_opened(&mut self, window: WindowId, at: Instant) {
++        if let Some(record) = self.windows.get_mut(&window) {
++            record.opened_at = Some(at);
++        }
++    }
++
++    pub(crate) fn opened_at(&self, window: WindowId) -> Option<Instant> {
++        self.record(window)?.opened_at
++    }
++
+     pub(crate) fn take_appeared_on(&mut self, window: WindowId) -> Option<VirtualWorkspaceId> {
+         let wsid = self.record(window)?.window_server_id?;
+         self.window_servers.get_mut(&wsid)?.appeared_on.take()

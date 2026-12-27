@@ -1,0 +1,136 @@
+Focuses a window opened here by an app that already has one on another tag.
+
+The app comes forward before the window exists, which looked like a request to go to
+the other tag, so the new window opened behind without focus. It gets focus within
+three seconds, unless you moved to another window meanwhile.
+
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 3f16945..4d7fba5 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -438,6 +438,8 @@ pub struct Reactor {
+     urgent_windows: HashSet<WindowId>,
+     /// Apps denied the keyboard before the window they came forward with exists.
+     refused_apps: HashMap<pid_t, Instant>,
++    /// The last app denied the keyboard for a hidden window, and the window that kept it.
++    kept_focus: Option<(pid_t, Option<WindowId>, Instant)>,
+     pending_space_change: Option<ForwardedSpaceState>,
+     transient_focus: transient_focus::TransientFocusGuard,
+     active_spaces: HashSet<SpaceId>,
+@@ -561,6 +563,7 @@ impl Reactor {
+             suppress_auto_workspace_switch_until_input: false,
+             urgent_windows: HashSet::default(),
+             refused_apps: HashMap::default(),
++            kept_focus: None,
+             pending_space_change: None,
+             spaces_tx: None,
+             topology_guard: Default::default(),
+@@ -5381,6 +5384,8 @@ impl Reactor {
+         if !self.config.settings.auto_switch_workspace_on_activation {
+             if self.keep_workspace_on_activation(changes, space) {
+                 self.mark_urgent(changes, window);
++                let focused = self.layout_manager.layout_engine.focused_window();
++                self.kept_focus = Some((pid, focused, Instant::now()));
+             }
+             return true;
+         }
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index a7913fe..fb42e2e 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -6623,6 +6623,12 @@ fn refusing_an_app_bound_for_a_hidden_workspace_does_not_lock_it_out() {
+     open(&mut reactor);
+     assert!(reactor.urgent_windows.is_empty());
+ 
++    // Coming forward with that window does not count as insisting.
++    reactor.handle_event(Event::ApplicationMainWindowChanged(2, Some(opened), Quiet::No));
++    assert!(refuses(&mut reactor));
++    assert!(reactor.urgent_windows.remove(&opened));
++    assert!(reactor.refused_apps.is_empty());
++
+     // An app that already has a window there: its workspace is marked at once.
+     reactor.handle_event(Event::WindowMinimized(opened));
+     assert!(refuses(&mut reactor));
+@@ -6661,6 +6667,49 @@ fn refusing_an_app_bound_for_a_hidden_workspace_does_not_lock_it_out() {
+     window_server::set_window_ordered_in_override(WindowServerId::new(10_001), None);
+ }
+ 
++#[test]
++fn window_opened_here_by_an_app_refused_for_its_hidden_one_takes_focus() {
++    let (hidden, current, opened, other) =
++        (WindowId::new(1, 1), WindowId::new(2, 1), WindowId::new(1, 2), WindowId::new(3, 1));
++    let id = WindowServerId::new(10_002);
++    // A window opened long after the refusal has nothing to do with it, and the user may have
++    // moved on.
++    for (secs, focused) in [(0, opened), (4, current), (2, other)] {
++        let (mut apps, mut reactor, _menu_rx, space) = urgent_context(1..=3, hidden, &[], current);
++        reactor.handle_event(Event::ApplicationGloballyActivated(hidden.pid));
++        reactor.handle_event(Event::ApplicationActivated(hidden.pid, Quiet::No));
++        // The keyboard is back before the window shows up.
++        apps.simulate_until_quiet(&mut reactor);
++        assert_eq!(reactor.main_window(), Some(current));
++        if let Some((_, _, refused_at)) = &mut reactor.kept_focus {
++            *refused_at = Instant::now().checked_sub(Duration::from_secs(secs)).unwrap();
++        }
++        if focused == other {
++            command(&mut reactor, other);
++            apps.simulate_until_quiet(&mut reactor);
++        }
++
++        window_server::set_window_spaces_override(id, Some(vec![space.get()]));
++        let frame = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++        let info = make_window_info(frame, Some(id), "Opened", None);
++        reactor.handle_event(Event::WindowCreated(opened, info, None, None));
++        window_server::set_window_spaces_override(id, None);
++        assert!(reactor.test_active_workspace_windows(space).contains(&opened));
++        let requested = focus_requests(&mut apps);
++        assert_eq!(!requested.is_empty(), focused == opened, "{secs}: {requested:?}");
++        for (window, _, mode) in requested {
++            assert_eq!(window, opened);
++            assert!(matches!(mode, focus::FocusMode::Raise), "it opened behind the others");
++        }
++        let engine = &reactor.layout_manager.layout_engine;
++        assert_eq!(engine.focused_window(), Some(focused), "{secs}");
++        for window in [hidden, current, other] {
++            let id = reactor.test_window_server_id(window);
++            window_server::set_window_ordered_in_override(id, None);
++        }
++    }
++}
++
+ #[test]
+ fn successor_of_a_gone_window_is_not_urgent() {
+     let (successor, gone, other) = (WindowId::new(1, 1), WindowId::new(2, 1), WindowId::new(3, 1));
+diff --git a/src/actor/reactor/window_lifecycle.rs b/src/actor/reactor/window_lifecycle.rs
+index b389dfb..97b2f08 100644
+--- a/src/actor/reactor/window_lifecycle.rs
++++ b/src/actor/reactor/window_lifecycle.rs
+@@ -1,7 +1,7 @@
+ use tracing::{debug, warn};
+ 
+ use super::{Changes, Presentation, REFUSAL_HOLD, Reactor, RefocusState, utils};
+-use crate::actor::app::{AppInfo, WindowId, WindowInfo, pid_t};
++use crate::actor::app::{AppInfo, Quiet, WindowId, WindowInfo, pid_t};
+ use crate::layout_engine::{LayoutCommand, LayoutEvent};
+ use crate::model::virtual_workspace::WorkspaceContext;
+ use crate::model::window_store::NativeFullscreenTransition;
+@@ -437,6 +437,19 @@ impl Reactor {
+         {
+             self.mark_urgent(changes, window);
+         }
++        // The app came forward to open this window, not for its hidden one, and the user has not
++        // moved on since.
++        if effects.source_workspace.is_none()
++            && self.window_is_standard(window)
++            && let Some(space) = self.assigned_space_for_window_id(window)
++            && !self.window_in_non_active_workspace(space, window)
++            && let Some((_, kept, at)) = self.kept_focus.take_if(|(pid, ..)| *pid == window.pid)
++            && at.elapsed() < REFUSAL_HOLD
++            && kept == self.layout_manager.layout_engine.focused_window()
++        {
++            self.reconcile_layout_event(changes, LayoutEvent::WindowFocused(space, window));
++            self.stage_layout_focus(changes, Vec::new(), window, Quiet::No);
++        }
+         if let Some(space) = self.assigned_space_for_window_id(window)
+             && effects.source_workspace.is_none()
+             && (!effects.names_workspace

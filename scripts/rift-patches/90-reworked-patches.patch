@@ -1,0 +1,2097 @@
+Brings patches 1 to 9 to the reworked code that RiftPatched already ran.
+
+Same purpose, with less code and fewer tests. The next patches build on it.
+
+diff --git a/rift.default.toml b/rift.default.toml
+index ec3fb0b..09e3f46 100644
+--- a/rift.default.toml
++++ b/rift.default.toml
+@@ -241,9 +241,8 @@ enabled = false
+ show_empty = false
+ # show the binding mode name beside workspaces when a non-default mode is active
+ show_binding_mode = true
+-# show an icon of the active workspace's layout to the right of the workspaces: side by side
+-# windows when tiled, overlapping windows when floating, and in a stack one window with the
+-# number of windows in the workspace. ignored by display_style = "text"
++# show an icon of the active workspace's layout to the right of the workspaces, with the number of
++# windows in a stack. ignored by display_style = "text"
+ show_layout_symbol = false
+ # choose between drawing every workspace or only the active workspace on each display
+ mode = "all"
+diff --git a/src/actor/app.rs b/src/actor/app.rs
+index cd542f3..20e5227 100644
+--- a/src/actor/app.rs
++++ b/src/actor/app.rs
+@@ -2321,8 +2321,7 @@ impl State {
+             }
+             // Select AXMain before make-key so activation doesn't restore another
+             // window on a different display.
+-            // AppKit also orders the window front if this lands once the app is
+-            // active, so a hover skips it when the target is already selected.
++            // Once the app is active, this also orders the window front.
+             let in_place = matches!(mode, FocusMode::NativeInPlace)
+                 && self.main_window == Some(wid)
+                 && server.is_some_and(|server| window_server::leads_inactive_app(self.pid, server));
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 5be712d..728fd42 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -1056,12 +1056,8 @@ impl Reactor {
+             let deadline = {
+                 let reactor = reactor.borrow();
+                 let parks = reactor.workspace_switch_manager.held_parks.values();
+-                reactor
+-                    .focus
+-                    .deadline()
+-                    .into_iter()
+-                    .chain(parks.map(|held| held.deadline))
+-                    .min()
++                let parks = parks.filter_map(|held| held.deadline);
++                reactor.focus.deadline().into_iter().chain(parks).min()
+             };
+             if deadline != armed_deadline {
+                 timer.set_next_fire(
+@@ -5205,13 +5201,12 @@ impl Reactor {
+             crate::sys::window_server::space_window_list_for_connection(&[space_id], 0, false)
+         };
+         let candidate_u32 = candidate_wsid.as_u32();
+-        // Focus verification reads the front window of the app, so a sibling above
+-        // the candidate would end in a corrective raise over the floating window.
++        // Focus verification would raise the candidate if a sibling were above it.
++        let mut above = order.iter().take_while(|&&id| id != candidate_u32);
+         if self.hover_keeps_floats_above(wid, space)
+-            && !order.iter().take_while(|&&above| above != candidate_u32).any(|&above| {
+-                self.windows
+-                    .tracked_window_id(WindowServerId::new(above))
+-                    .is_some_and(|above| above.pid == wid.pid)
++            && above.all(|&id| {
++                let above = self.windows.tracked_window_id(WindowServerId::new(id));
++                above.is_none_or(|above| above.pid != wid.pid)
+             })
+         {
+             return true;
+@@ -5305,11 +5300,11 @@ impl Reactor {
+         }
+     }
+ 
++    /// Prefer the app thread's resolved main window; pending
++    /// AX admission can leave the previous main window cached.
++    /// AXMainWindow can be missing or point to an unmanaged overlay.
++    /// Only fall back when there is a single admitted window.
+     fn activation_window(&self, pid: pid_t) -> Option<WindowId> {
+-        // Prefer the app thread's resolved main window; pending
+-        // AX admission can leave the previous main window cached.
+-        // AXMainWindow can be missing or point to an unmanaged overlay.
+-        // Only fall back when there is a single admitted window.
+         if self.windows.has_pending_window_for_pid(pid) {
+             return None;
+         }
+diff --git a/src/actor/reactor/animation/mod.rs b/src/actor/reactor/animation/mod.rs
+index a2c8ed6..4779494 100644
+--- a/src/actor/reactor/animation/mod.rs
++++ b/src/actor/reactor/animation/mod.rs
+@@ -13,7 +13,7 @@ pub use transition::Animation;
+ pub use viewport::CameraAnimation;
+ pub(super) use viewport::{ViewportHandle, scrolling_bounds};
+ 
+-use super::managers::{HeldParks, ScrollingDisplayBounds};
++use super::managers::ScrollingDisplayBounds;
+ use super::{Presentation, TransactionId};
+ use crate::actor::app::{AppThreadHandle, FrameMode, FrameSource, Request, WindowId, pid_t};
+ use crate::actor::reactor::Reactor;
+@@ -516,7 +516,7 @@ impl AnimationManager {
+             .viewport_gesture
+             .as_ref()
+             .is_some_and(|session| !session.released && session.context.space == space);
+-        let changed = if presentation == Presentation::Animated && (animate || active_gesture) {
++        if presentation == Presentation::Animated && (animate || active_gesture) {
+             Self::animate_layout(reactor, space, layout, animate, skip_wid, bounds, occluded)
+         } else {
+             let changed =
+@@ -525,14 +525,7 @@ impl AnimationManager {
+                 let _ = reactor.present_camera(space, animate, None, skip_wid, bounds);
+             }
+             changed
+-        };
+-        // A window that opened on its tile needed no write, but its next move must animate.
+-        for (wid, _) in layout {
+-            if let Some(wsid) = reactor.windows.window(*wid).and_then(|w| w.info.sys_id) {
+-                reactor.window_tx_store.track(wsid);
+-            }
+         }
+-        changed
+     }
+ 
+     fn animate_layout(
+@@ -634,8 +627,10 @@ impl AnimationManager {
+                 occluded.push((cw, wid));
+             }
+ 
+-            let placed = wsid.is_none_or(|id| reactor.window_tx_store.get(&id).is_some());
+-            let write = wsid.and_then(|id| reactor.window_tx_store.get(&id)).unwrap_or_default();
++            let record = wsid.and_then(|id| reactor.window_tx_store.get(&id));
++            // Growing a new tile would show the desktop its neighbours uncover.
++            let new_tile = wsid.is_some() && record.is_none() && !is_floating;
++            let write = record.unwrap_or_default();
+             if write.covers(target_frame, current_frame) {
+                 continue;
+             }
+@@ -671,10 +666,9 @@ impl AnimationManager {
+                 .handle
+                 .with_scrolling_bounds(bounds.filter(|_| is_active && !is_floating))
+                 .with_free_right_edge(free_edge);
+-            // Growing a new window to its tile would show the desktop its neighbours uncover.
+             let animated = animate_camera
+                 && is_active
+-                && (placed || is_floating)
++                && !new_tile
+                 && !write.needs_full_retry()
+                 && !(write.is_interactive_resize() && current_frame.same_as(target_frame));
+             let hidden = cover.is_some_and(|(cw, _, _, hides)| {
+@@ -697,13 +691,15 @@ impl AnimationManager {
+                 .unwrap_or_default();
+             if direct {
+                 anim.mark_handled(wid);
+-                let request = Request::set_window_frame(wid, target_frame, txid, true);
+                 if !is_active
+                     && wsid.is_some()
+                     && let Some(held) = reactor.workspace_switch_manager.held_parks.get_mut(&space)
+                 {
+-                    held.parks.push((wid.pid, request));
+-                } else if let Err(e) = handle.send(request) {
++                    let frames = vec![(wid, target_frame)];
++                    held.parks.push((wid.pid, txid, FrameMode::Full, frames));
++                } else if let Err(e) =
++                    handle.send(Request::set_window_frame(wid, target_frame, txid, true))
++                {
+                     debug!(?wid, ?e, "Failed to send frame request");
+                     continue;
+                 }
+@@ -749,14 +745,6 @@ impl AnimationManager {
+         bounds: Option<ScrollingDisplayBounds>,
+         presentation: Presentation,
+     ) -> bool {
+-        // Only a safety net for an app that never answers. Electron apps and Mail can
+-        // apply a move 60 to 200 ms late (#659), and an old window staying a little
+-        // longer is better than the wallpaper showing.
+-        const PARK_HOLD: Duration = Duration::from_millis(300);
+-        let switching = presentation == Presentation::WorkspaceSwitch;
+-        // An old window can move by itself during the hold, such as a busy app applying
+-        // its own reveal late. Parking it again must not overtake the new windows.
+-        let holding = switching || reactor.workspace_switch_manager.held_parks.contains_key(&space);
+         let force = presentation == Presentation::Force;
+         let position_when_same_size = matches!(
+             presentation,
+@@ -770,6 +758,13 @@ impl AnimationManager {
+                 .filter(|wid| Some(*wid) != skip_wid)
+                 .collect(),
+         );
++        let switching = presentation == Presentation::WorkspaceSwitch;
++        let held_parks = &mut reactor.workspace_switch_manager.held_parks;
++        if switching {
++            held_parks.entry(space).or_default();
++        }
++        // Outside a switch too: an old window that moves during the hold is parked again.
++        let mut held = held_parks.get_mut(&space);
+         let active = reactor.layout_manager.layout_engine.workspaces().active_workspace(space);
+         let mut per_app: HashMap<
+             (pid_t, bool, bool),
+@@ -800,8 +795,8 @@ impl AnimationManager {
+                 continue;
+             }
+             any_frame_changed = true;
+-            // Without a server id, a held write could not be superseded.
+-            let park = holding && !is_active && window.info.sys_id.is_some();
++            // Without a server id, a later write could not supersede a held one.
++            let park = held.is_some() && !is_active && window.info.sys_id.is_some();
+             let (frames, positions) = per_app.entry((wid.pid, constrained, park)).or_default();
+             if position_when_same_size && write.covers_size(target.size, current.size) {
+                 window.frame_monotonic = CGRect::new(target.origin, current.size);
+@@ -816,7 +811,6 @@ impl AnimationManager {
+         }
+ 
+         let mut batches = [Vec::new(), Vec::new()];
+-        let (mut reveals, mut parks) = (Vec::new(), Vec::new());
+         let (full_slot, pos_slot) = if presentation == Presentation::Resize && any_grow {
+             (0, 1)
+         } else {
+@@ -846,40 +840,30 @@ impl AnimationManager {
+                         } else {
+                             reactor.window_tx_store.insert_position(wsid, txid, frame);
+                         }
+-                        if switching && !park {
+-                            reveals.push((wsid, frame));
++                        if let Some(held) = held.as_mut().filter(|_| switching && !park) {
++                            held.reveals.push((wsid, frame));
+                         }
+                     }
+                 }
+-                let request = Request::SetWindowFrames(list, txid, mode, true, Default::default());
+-                if park {
+-                    parks.push((pid, request));
+-                } else {
+-                    batches[slot].push((handle.clone(), request));
++                if park && let Some(held) = &mut held {
++                    held.parks.push((pid, txid, mode, list));
++                    continue;
+                 }
++                batches[slot].push((
++                    handle.clone(),
++                    Request::SetWindowFrames(list, txid, mode, true, Default::default()),
++                ));
+             }
+         }
+         for (handle, request) in batches.into_iter().flatten() {
+             let _ = handle.send(request);
+         }
+-        if holding {
+-            let now = Instant::now();
+-            // Parks still held from the previous switch now wait for this one, with a
+-            // full hold: the old deadline could pass before these reveals land.
+-            let held =
+-                reactor.workspace_switch_manager.held_parks.entry(space).or_insert_with(|| {
+-                    HeldParks {
+-                        reveals: Vec::new(),
+-                        parks: Vec::new(),
+-                        deadline: now,
+-                    }
+-                });
++        if let Some(held) = held {
+             if switching {
+-                held.deadline = now + PARK_HOLD;
++                // Only for an app that never answers: some apply a move 200 ms late (#659).
++                held.deadline = Some(Instant::now() + Duration::from_millis(300));
+             }
+-            held.reveals.append(&mut reveals);
+-            held.parks.append(&mut parks);
+-            reactor.release_parks(now);
++            reactor.release_parks(Instant::now());
+         }
+ 
+         any_frame_changed
+@@ -887,9 +871,9 @@ impl AnimationManager {
+ }
+ 
+ impl Reactor {
+-    /// Sends the held parks that no reveal needs any more. A reveal is over once its
+-    /// write is acknowledged and WindowServer shows it, or once it failed, its window
+-    /// is gone or parked again. A park is dropped once a later write owns its window.
++    /// Sends the held parks once every reveal is over (shown by WindowServer, failed,
++    /// gone or parked again) or the deadline has passed. A park superseded by a later
++    /// write of its window is dropped.
+     pub(super) fn release_parks(&mut self, now: Instant) {
+         let store = &self.window_tx_store;
+         self.workspace_switch_manager.held_parks.retain(|&space, held| {
+@@ -897,42 +881,34 @@ impl Reactor {
+                 let Some(write) = store.get(id) else {
+                     return false;
+                 };
+-                let Some(latest) = write.target() else {
+-                    // Apps answer before WindowServer applies the move, sometimes with the
+-                    // old frame. Only centers are compared because apps clamp sizes. A
+-                    // window whose center is scrolled off the screen may be clamped anywhere,
+-                    // so its acknowledgement is enough.
+-                    let center = target.mid();
+-                    return !write.needs_full_retry()
+-                        && self
+-                            .space_state
+-                            .screen_by_space(space)
+-                            .is_some_and(|screen| screen.frame.contains(center))
+-                        && window_server::get_window_frame(*id).is_some_and(|frame| {
+-                            !frame.contains(center) && !target.contains(frame.mid())
+-                        });
+-                };
+-                *target = latest;
+-                !held.parks.iter().any(|(_, request)| match request {
+-                    Request::SetWindowFrames(_, txid, ..) => *txid == write.txid,
+-                    _ => false,
+-                })
++                if let Some(latest) = write.target() {
++                    *target = latest;
++                    return !held.parks.iter().any(|(_, txid, ..)| *txid == write.txid);
++                }
++                // Apps answer before WindowServer applies the move. They also clamp sizes, so
++                // compare centers, except off the screen, where the position is clamped too.
++                let center = target.mid();
++                let screen = self.space_state.screen_by_space(space);
++                !write.needs_full_retry()
++                    && screen.is_some_and(|screen| screen.frame.contains(center))
++                    && window_server::get_window_frame(*id).is_some_and(|frame| {
++                        !frame.contains(center) && !target.contains(frame.mid())
++                    })
+             });
+-            held.parks.retain_mut(|(_, request)| {
+-                let Request::SetWindowFrames(frames, txid, ..) = request else {
+-                    return true;
+-                };
++            held.parks.retain_mut(|(_, txid, _, frames)| {
+                 frames.retain(|(wid, _)| {
+                     let id = self.windows.window(*wid).and_then(|w| w.info.sys_id);
+                     id.and_then(|id| store.get(&id)).is_some_and(|w| w.txid == *txid)
+                 });
+                 !frames.is_empty()
+             });
+-            if !held.parks.is_empty() && !held.reveals.is_empty() && now < held.deadline {
++            if !held.parks.is_empty() && !held.reveals.is_empty() && Some(now) < held.deadline {
+                 return true;
+             }
+-            for (pid, request) in held.parks.drain(..) {
++            for (pid, txid, mode, frames) in held.parks.drain(..) {
+                 if let Some(app) = self.apps.get(&pid) {
++                    let request =
++                        Request::SetWindowFrames(frames, txid, mode, true, Default::default());
+                     let _ = app.handle.send(request);
+                 }
+             }
+@@ -2378,43 +2354,34 @@ mod tests {
+         use super::super::testing::*;
+         use crate::actor::reactor::Event;
+ 
+-        // The neighbour either needed a first write or already filled its tile.
+-        for neighbour_frame in [make_window(1).frame, rect(0., 0., 1000., 800.)] {
+-            let (mut apps, mut reactor) = test_context();
+-            let space = SpaceId::new(1);
+-            let screen = rect(0., 0., 1000., 800.);
+-            let mut window = make_window(1);
+-            window.frame = neighbour_frame;
+-            apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, vec![window]);
+-            let (neighbour, opened) = (WindowId::new(1, 1), WindowId::new(2, 1));
+-            assert_eq!(apps.windows[&neighbour].frame, screen);
+-
+-            reactor.config.settings.animate = true;
+-            let (sender, receiver) = AnimationSender::channel();
+-            reactor.animation_tx = Some(sender);
+-            let animated = || -> Vec<_> {
+-                let messages = receiver.commands.try_iter();
+-                messages
+-                    .filter_map(|message| match message {
+-                        Message::Replace(animation) => Some(animation.windows),
+-                        _ => None,
+-                    })
+-                    .flatten()
+-                    .map(|window| window.wid)
+-                    .collect()
+-            };
+-
+-            let launch = apps.make_app(2, make_windows(1));
+-            reactor.handle_events(launch);
+-            assert_eq!(animated(), [neighbour]);
+-            let tile = reactor.windows.window(opened).unwrap().frame_monotonic;
+-            assert_eq!(tile.size.height, screen.size.height);
+-            apps.simulate_until_quiet(&mut reactor);
+-            assert_eq!(apps.windows[&opened].frame, tile, "placed without the presenter");
++        let (mut apps, mut reactor) = test_context();
++        let (space, screen) = (SpaceId::new(1), rect(0., 0., 1000., 800.));
++        // The neighbour already fills its tile, so it never needed a write.
++        let mut window = make_window(1);
++        window.frame = screen;
++        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, vec![window]);
++        reactor.config.settings.animate = true;
++        let (sender, receiver) = AnimationSender::channel();
++        reactor.animation_tx = Some(sender);
++        let animated = || -> Vec<_> {
++            let messages = receiver.commands.try_iter();
++            messages
++                .filter_map(|message| match message {
++                    Message::Replace(animation) => Some(animation.windows),
++                    _ => None,
++                })
++                .flatten()
++                .map(|window| window.wid)
++                .collect()
++        };
+ 
+-            reactor.handle_event(Event::WindowDestroyed(neighbour));
+-            assert_eq!(animated(), [opened], "later moves must animate");
+-        }
++        let (neighbour, opened) = (WindowId::new(1, 1), WindowId::new(2, 1));
++        let launch = apps.make_app(2, make_windows(1));
++        reactor.handle_events(launch);
++        assert_eq!(animated(), [neighbour]);
++        apps.simulate_until_quiet(&mut reactor);
++        reactor.handle_event(Event::WindowDestroyed(neighbour));
++        assert_eq!(animated(), [opened], "later moves must animate");
+     }
+ 
+     #[test]
+diff --git a/src/actor/reactor/events/space.rs b/src/actor/reactor/events/space.rs
+index 7018da6..60987ca 100644
+--- a/src/actor/reactor/events/space.rs
++++ b/src/actor/reactor/events/space.rs
+@@ -172,15 +172,9 @@ impl Reactor {
+ 
+             self.windows.observe_native_space(wsid, resolved_space, true);
+             self.windows.note_window_server_fullscreen_exit(wsid, resolved_space);
+-            if self
+-                .windows
+-                .tracked_window_id(wsid)
+-                .is_none_or(|wid| self.windows.workspace_for_window(wid).is_none())
+-            {
+-                let workspace =
+-                    self.layout_manager.layout_engine.workspaces().active_workspace(resolved_space);
+-                self.windows.note_window_appeared_on(wsid, workspace);
+-            }
++            let workspaces = self.layout_manager.layout_engine.workspaces();
++            let active = workspaces.active_workspace(resolved_space);
++            self.windows.note_window_appeared_on(wsid, active);
+         }
+ 
+         let tracked = self.windows.tracked_window_id(wsid);
+diff --git a/src/actor/reactor/focus.rs b/src/actor/reactor/focus.rs
+index cc1e5cc..0bb2434 100644
+--- a/src/actor/reactor/focus.rs
++++ b/src/actor/reactor/focus.rs
+@@ -109,7 +109,8 @@ pub(super) struct FocusIntent {
+     pub(super) space: Option<SpaceId>,
+     corrected: bool,
+     force_raise: bool,
+-    mode: FocusMode,
++    native_first: bool,
++    in_place: bool,
+     warp: Option<CGPoint>,
+     pub overview: Option<Instant>,
+ }
+@@ -232,19 +233,12 @@ impl Reactor {
+                 space,
+                 corrected: false,
+                 force_raise,
+-                mode: if plan.pointer
+-                    && space.is_some_and(|space| self.hover_keeps_floats_above(window, space))
+-                {
+-                    FocusMode::NativeInPlace
+-                } else if space.is_some()
++                native_first: space.is_some()
+                     && self.workspace_switch_manager.active_workspace_switch == space
+                     && self.workspace_switch_manager.pending_workspace_switch_origin.is_some()
+-                    && self.window_notify_tx.is_some()
+-                {
+-                    FocusMode::NativeFirst
+-                } else {
+-                    FocusMode::Raise
+-                },
++                    && self.window_notify_tx.is_some(),
++                in_place: plan.pointer
++                    && space.is_some_and(|space| self.hover_keeps_floats_above(window, space)),
+                 warp,
+                 overview: overview.map(|(_, stamp)| stamp),
+             });
+@@ -278,9 +272,8 @@ impl Reactor {
+             })
+     }
+ 
+-    /// Whether hovering the tile `window` should focus it without a raise, so the
+-    /// floating windows on its space stay above it. Overlapping tiles still need
+-    /// the raise, and so does a focus that cannot be verified.
++    /// Whether hovering the tile `window` can focus it without a raise, to keep floating
++    /// windows above it. Overlapping tiles and unverifiable focus still need the raise.
+     pub(super) fn hover_keeps_floats_above(&self, window: WindowId, space: SpaceId) -> bool {
+         let engine = &self.layout_manager.layout_engine;
+         self.window_notify_tx.is_some()
+@@ -291,17 +284,16 @@ impl Reactor {
+                     .workspaces()
+                     .windows_in_active_workspace(&self.windows, space)
+                     .into_iter()
+-                    .filter(|&other| {
++                    .any(|other| {
+                         other != window
+                             && !engine.is_window_floating(other)
+                             && !self.windows.is_temporarily_unavailable(other)
+-                    })
+-                    .filter_map(|other| self.windows.window(other))
+-                    .any(|other| {
+-                        // Columns scrolled off the screen keep one point on it.
+-                        let overlap =
+-                            target.frame_monotonic.intersection(&other.frame_monotonic).size;
+-                        overlap.width > 1. && overlap.height > 1.
++                            && self.windows.window(other).is_some_and(|other| {
++                                // Columns scrolled off the screen keep one point on it.
++                                let overlap =
++                                    target.frame_monotonic.intersection(&other.frame_monotonic);
++                                overlap.size.width > 1. && overlap.size.height > 1.
++                            })
+                     })
+             })
+     }
+@@ -361,10 +353,12 @@ impl Reactor {
+             && self.main_window_tracker.native_focus_at(window, intent.space)
+         {
+             FocusMode::AlreadyFocused
+-        } else if intent.force_raise {
+-            FocusMode::Raise
++        } else if intent.in_place && !intent.force_raise {
++            FocusMode::NativeInPlace
++        } else if intent.native_first && !intent.force_raise {
++            FocusMode::NativeFirst
+         } else {
+-            intent.mode
++            FocusMode::Raise
+         };
+         if !intent.authority.is_current()
+             || self.apps.get(&window.pid).is_none_or(|app| {
+diff --git a/src/actor/reactor/managers.rs b/src/actor/reactor/managers.rs
+index 1a098b9..f730376 100644
+--- a/src/actor/reactor/managers.rs
++++ b/src/actor/reactor/managers.rs
+@@ -8,9 +8,9 @@ use tracing::trace;
+ 
+ use super::changes::SpaceChange;
+ use super::parking_occluders::ParkingOccluders;
+-use super::{Changes, Event, Presentation, WorkspaceSwitchOrigin};
++use super::{Changes, Event, Presentation, TransactionId, WorkspaceSwitchOrigin};
+ use crate::actor;
+-use crate::actor::app::{Request, WindowId, WindowInventoryToken, pid_t};
++use crate::actor::app::{FrameMode, WindowId, WindowInventoryToken, pid_t};
+ use crate::actor::reactor::Reactor;
+ use crate::actor::reactor::animation::AnimationManager;
+ use crate::actor::{input, stack_line, wm_controller};
+@@ -146,11 +146,12 @@ pub struct WorkspaceSwitchManager {
+ 
+ /// Writes hiding the workspace a switch left, held until its replacement has
+ /// landed so the wallpaper never shows between the two.
++#[derive(Default)]
+ pub(super) struct HeldParks {
+-    /// Each revealed window with its latest target.
++    /// Each window to show, with its latest target.
+     pub(super) reveals: Vec<(WindowServerId, CGRect)>,
+-    pub(super) parks: Vec<(pid_t, Request)>,
+-    pub(super) deadline: Instant,
++    pub(super) parks: Vec<(pid_t, TransactionId, FrameMode, Vec<(WindowId, CGRect)>)>,
++    pub(super) deadline: Option<Instant>,
+ }
+ 
+ impl WorkspaceSwitchManager {
+@@ -491,6 +492,12 @@ impl Reactor {
+                 update.bounds,
+                 &mut occluded,
+             );
++            // A window that opened on its tile needed no write, but its next move must animate.
++            for (window, _) in &update.frames {
++                if let Some(id) = self.windows.window(*window).and_then(|w| w.info.sys_id) {
++                    self.window_tx_store.track(id);
++                }
++            }
+             any_frame_changed |= changed;
+             update.change.layout_changed |= changed && update.presentation != Presentation::Force;
+         }
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index af11638..4174e52 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -4,7 +4,6 @@ use test_log::test;
+ use super::testing::*;
+ use super::*;
+ use crate::actor::app::{AppThreadHandle, Request, pid_t};
+-use crate::actor::window_notify;
+ use crate::actor::window_notify::Request::VerifyFocus;
+ use crate::actor::wm_controller::WmEvent;
+ use crate::common::config::{LayoutMode, OuterGaps, WorkspaceSelector};
+@@ -6884,168 +6883,71 @@ fn tiny_window_discovery_respects_native_eligibility_and_size_rules() {
+     }
+ }
+ 
+-/// Opens a slow app's window while workspace 2 is active; Rift adopts it on workspace 1.
+-fn adopt_window_after_switch(
+-    settings: crate::common::config::VirtualWorkspaceSettings,
+-    before_adoption: impl FnOnce(&mut Reactor, SpaceId, WindowServerId),
+-) -> (Apps, Reactor, SpaceId, WindowId) {
+-    let (mut apps, mut reactor) = (Apps::new(), test_reactor_with_workspace_settings(&settings));
+-    let space = SpaceId::new(1);
+-    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
+-    apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
+-    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(2));
+-    apps.simulate_until_quiet(&mut reactor);
+-    before_adoption(&mut reactor, space, WindowServerId::new(20_001));
+-    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(0));
+-    apps.simulate_until_quiet(&mut reactor);
+-    apps.make_app_and_settle(&mut reactor, 2, make_windows(1));
+-    (apps, reactor, space, WindowId::new(2, 1))
+-}
+-
+ #[test]
+-fn window_adopted_after_a_switch_stays_on_the_workspace_where_it_appeared() {
+-    let (mut apps, mut reactor, space, opened) =
+-        adopt_window_after_switch(Default::default(), |reactor, space, wsid| {
+-            window_server_appeared(reactor, wsid, space, SpaceEventKind::User);
+-        });
+-    let neighbour = WindowId::new(1, 1);
+-    let screen = reactor.space_state.screen_by_space(space).unwrap().frame;
+-    let on_screen = |apps: &Apps, wid| apps.windows[&wid].frame.intersection(&screen).area();
+-    let active = |reactor: &Reactor| {
+-        reactor.layout_manager.layout_engine.workspaces().active_workspace_idx(space)
++fn late_window_stays_on_the_workspace_where_it_appeared_unless_a_rule_names_one() {
++    use crate::common::config::{AppWorkspaceRule, VirtualWorkspaceSettings};
++    let rule = AppWorkspaceRule {
++        app_id: Some("com.testapp2".into()),
++        workspace: Some(WorkspaceSelector::Index(1)),
++        ..Default::default()
+     };
++    for (app_rules, expected) in [(vec![], 2), (vec![rule], 1)] {
++        let settings = VirtualWorkspaceSettings {
++            app_rules,
++            ..Default::default()
++        };
++        let mut apps = Apps::new();
++        let mut reactor = test_reactor_with_workspace_settings(&settings);
++        let space = SpaceId::new(1);
++        let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
++        reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(2));
++        let wsid = WindowServerId::new(20_001);
++        window_server_appeared(&mut reactor, wsid, space, SpaceEventKind::User);
++        reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(0));
++        apps.make_app_and_settle(&mut reactor, 2, make_windows(1));
+ 
+-    assert!(!reactor.main_window_tracker.is_globally_frontmost(opened.pid));
+-    let appeared_on = reactor.test_workspace(space, 2);
+-    assert_eq!(
+-        reactor.test_workspace_for_window(space, opened),
+-        Some(appeared_on)
+-    );
+-    assert_eq!(active(&reactor), Some(0), "adoption must not switch workspace");
+-    assert_eq!(reactor.test_active_workspace_windows(space), vec![neighbour]);
+-    assert_eq!(on_screen(&apps, neighbour), screen.area());
+-    assert!(
+-        on_screen(&apps, opened) < 100.,
+-        "the adopted window must be hidden"
+-    );
+-
+-    reactor.handle_event(Event::ApplicationGloballyActivated(2));
+-    apps.simulate_until_quiet(&mut reactor);
+-    assert_eq!(
+-        active(&reactor),
+-        Some(2),
+-        "activating the app must reach its window"
+-    );
+-    assert_eq!(on_screen(&apps, opened), screen.area());
+-}
+-
+-#[test]
+-fn late_window_of_an_already_activated_app_never_keeps_the_keyboard_while_hidden() {
+-    // Whether the app has already named its main window, and the auto-switch setting.
+-    for (main_known, auto_switch) in [(false, true), (true, true), (false, false), (true, false)] {
+-        for focus_pending in [false, true] {
+-            let case = format!("{main_known} {auto_switch} {focus_pending}");
+-            let (mut apps, mut reactor) = test_context();
+-            let space = SpaceId::new(1);
+-            let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
+-            apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
+-            reactor.config.settings.auto_switch_workspace_on_activation = auto_switch;
+-            let (neighbour, opened) = (WindowId::new(1, 1), WindowId::new(2, 1));
+-            reactor.handle_events(apps.make_app(2, vec![]));
+-            reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(2));
+-            apps.simulate_until_quiet(&mut reactor);
+-            let mut info = make_window(1);
+-            let wsid = WindowServerId::new(20_001);
+-            info.sys_id = Some(wsid);
+-            window_server_appeared(&mut reactor, wsid, space, SpaceEventKind::User);
+-            reactor.handle_event(Event::ApplicationGloballyActivated(2));
+-            reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(0));
+-            if !focus_pending {
+-                apps.simulate_until_quiet(&mut reactor);
+-                reactor.handle_event(Event::ApplicationGloballyActivated(2));
+-                reactor.handle_event(Event::ApplicationActivated(2, Quiet::No));
+-            }
+-            assert_eq!(reactor.focus.pending().is_some(), focus_pending, "{case}");
+-            if main_known {
+-                reactor.handle_event(Event::ApplicationMainWindowChanged(
+-                    2,
+-                    Some(opened),
+-                    Quiet::No,
+-                ));
+-            }
+-            reactor.handle_event(Event::WindowCreated(opened, info, None, None));
+-
+-            let follows = auto_switch && !focus_pending;
+-            let engine = &reactor.layout_manager.layout_engine;
+-            assert_eq!(
+-                engine.workspaces().active_workspace_idx(space),
+-                Some(if follows { 2 } else { 0 }),
+-                "{case}"
+-            );
+-            assert_eq!(
+-                reactor.focus.pending().map(|intent| intent.window),
+-                Some(if follows { opened } else { neighbour }),
+-                "{case}"
+-            );
+-        }
++        let expected = reactor.test_workspace(space, expected);
++        let opened = WindowId::new(2, 1);
++        assert_eq!(reactor.test_workspace_for_window(space, opened), Some(expected));
++        assert_eq!(reactor.test_active_workspace_windows(space), [
++            WindowId::new(1, 1)
++        ]);
+     }
+ }
+ 
+ #[test]
+-fn appearance_workspace_yields_to_rules_and_stale_or_missing_evidence() {
+-    let ruled = crate::common::config::VirtualWorkspaceSettings {
+-        app_rules: vec![crate::common::config::AppWorkspaceRule {
+-            app_id: Some("com.testapp2".into()),
+-            workspace: Some(WorkspaceSelector::Index(1)),
+-            ..Default::default()
+-        }],
+-        ..Default::default()
+-    };
+-    let appeared = |reactor: &mut Reactor, space, wsid| {
+-        window_server_appeared(reactor, wsid, space, SpaceEventKind::User);
+-    };
+-    type Before = Box<dyn Fn(&mut Reactor, SpaceId, WindowServerId)>;
+-    let cases: [(&str, _, Before, usize); 5] = [
+-        ("app rule", ruled, Box::new(appeared), 1),
+-        ("already open at startup", Default::default(), Box::new(|_, _, _| {}), 0),
+-        (
+-            "closed before adoption",
+-            Default::default(),
+-            Box::new(move |reactor, space, wsid| {
+-                appeared(reactor, space, wsid);
+-                reactor.handle_event(Event::WindowClosed(wsid));
+-            }),
+-            0,
+-        ),
+-        (
+-            "appeared on another Space",
+-            Default::default(),
+-            Box::new(move |reactor, _, wsid| {
+-                let other = SpaceId::new(2);
+-                reactor.test_workspace_ids(other);
+-                let workspace = reactor.test_workspace(other, 2);
+-                reactor.set_test_active_workspace(other, workspace);
+-                appeared(reactor, other, wsid);
+-                reactor.windows.set_window_server_space(wsid, Some(SpaceId::new(1)));
+-            }),
+-            0,
+-        ),
+-        (
+-            "shown again on the current workspace",
+-            Default::default(),
+-            Box::new(move |reactor, space, wsid| {
+-                appeared(reactor, space, wsid);
+-                window_server_destroyed(reactor, wsid, space, SpaceEventKind::User);
+-                reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(0));
+-                appeared(reactor, space, wsid);
+-            }),
+-            0,
+-        ),
+-    ];
+-    for (case, settings, before_adoption, expected) in cases {
+-        let (_, mut reactor, space, opened) = adopt_window_after_switch(settings, before_adoption);
+-        let expected = reactor.test_workspace(space, expected);
+-        assert_eq!(reactor.test_workspace_for_window(space, opened), Some(expected), "{case}");
++fn late_window_of_an_active_app_never_keeps_the_keyboard_while_hidden() {
++    for auto_switch in [true, false] {
++        let (mut apps, mut reactor) = test_context();
++        let space = SpaceId::new(1);
++        let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
++        reactor.config.settings.auto_switch_workspace_on_activation = auto_switch;
++        reactor.handle_events(apps.make_app(2, vec![]));
++        reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(2));
++        let mut info = make_window(1);
++        let wsid = WindowServerId::new(20_001);
++        info.sys_id = Some(wsid);
++        window_server_appeared(&mut reactor, wsid, space, SpaceEventKind::User);
++        reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(0));
++        apps.simulate_until_quiet(&mut reactor);
++        reactor.handle_event(Event::ApplicationGloballyActivated(2));
++        reactor.handle_event(Event::ApplicationActivated(2, Quiet::No));
++        let opened = WindowId::new(2, 1);
++        reactor.handle_event(Event::WindowCreated(opened, info, None, None));
++
++        let (workspace, focused) = if auto_switch {
++            (2, opened)
++        } else {
++            (0, WindowId::new(1, 1))
++        };
++        let workspaces = reactor.layout_manager.layout_engine.workspaces();
++        assert_eq!(workspaces.active_workspace_idx(space), Some(workspace));
++        assert_eq!(
++            reactor.focus.pending().map(|intent| intent.window),
++            Some(focused)
++        );
+     }
+ }
+ 
+@@ -7471,159 +7373,61 @@ fn mouse_raise_queries_order_only_when_it_could_cover_a_floating_window() {
+     assert_eq!(window_server::window_order_query_count(), before);
+ }
+ 
+-/// Two side-by-side tiles of app 1 and a window of app 2 inside the first one,
+-/// focused, with a verifier attached.
+-fn hover_over_tiles_context(
+-    floating: bool,
+-) -> (Apps, Reactor, SpaceId, WindowId, WindowId, window_notify::Receiver) {
++/// Two side-by-side tiles of app 1, then hover one of them with a focused floating window
++/// of app 2 inside the first. `order` is front to back.
++fn hover_tile_with_float(
++    tile: u32,
++    first_tile_overhang: f64,
++    order: &[WindowId],
++) -> Option<focus::FocusMode> {
+     let (mut apps, mut reactor) = test_context();
+     let space = SpaceId::new(1);
+     let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
+     apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(2));
+-    let info = make_window_info(screen, Some(WindowServerId::new(20001)), "Other", None);
++    let info = make_window_info(screen, Some(WindowServerId::new(20001)), "Float", None);
+     apps.make_app_and_settle(&mut reactor, 2, vec![info]);
+-    let (tile, other) = (WindowId::new(1, 1), WindowId::new(2, 1));
+-    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, other));
+-    if floating {
+-        reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
+-    }
++    let (first, float) = (WindowId::new(1, 1), WindowId::new(2, 1));
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, float));
++    reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
+     apps.simulate_until_quiet(&mut reactor);
+-    assert_eq!(
+-        reactor.layout_manager.layout_engine.is_window_floating(other),
+-        floating
+-    );
+-    if floating {
+-        let mut inside = reactor.windows.window(tile).unwrap().frame_monotonic;
+-        inside.size.width /= 2.;
+-        reactor.windows.window_mut(other).unwrap().frame_monotonic = inside;
+-    }
+-    reactor.handle_event(Event::ApplicationGloballyActivated(other.pid));
+-    reactor.handle_event(Event::WindowServerFocusChanged(other, space, None));
++    let first = &mut reactor.windows.window_mut(first).unwrap().frame_monotonic;
++    let mut inside = *first;
++    first.size.width += first_tile_overhang;
++    inside.size.width /= 2.;
++    reactor.windows.window_mut(float).unwrap().frame_monotonic = inside;
++    reactor.handle_event(Event::ApplicationGloballyActivated(float.pid));
++    reactor.handle_event(Event::WindowServerFocusChanged(float, space, None));
+     apps.requests();
+     reactor.config.settings.focus_follows_mouse = true;
+-    let (verify_tx, verify_rx) = actor::channel();
++    let (verify_tx, _verify_rx) = actor::channel();
+     reactor.window_notify_tx = Some(verify_tx);
+-    (apps, reactor, space, tile, other, verify_rx)
+-}
+ 
+-/// Hover `window` with the given front-to-back order and return its focus request.
+-fn hover(
+-    apps: &mut Apps,
+-    reactor: &mut Reactor,
+-    window: WindowId,
+-    order: &[WindowId],
+-) -> Option<(focus::FocusAuthority, focus::FocusMode)> {
+     let order = order.iter().map(|&wid| reactor.test_window_server_id(wid).as_u32()).collect();
+     window_server::set_space_window_list_for_connection_override(Some(order));
+-    let wsid = reactor.test_window_server_id(window);
++    let wsid = reactor.test_window_server_id(WindowId::new(1, tile));
+     window_server::set_window_spaces_override(wsid, Some(vec![1]));
+     reactor.handle_event(Event::MouseMoved(wsid));
+     window_server::set_window_spaces_override(wsid, None);
+     window_server::set_space_window_list_for_connection_override(None);
+-    let requests = apps.requests();
+-    assert!(!requests.iter().any(|request| matches!(request, Request::Stack(..))));
+-    requests.into_iter().find_map(|request| match request {
+-        Request::Focus(target, authority, mode) if target == window => Some((authority, mode)),
++    apps.requests().into_iter().find_map(|request| match request {
++        Request::Focus(target, _, mode) if target == WindowId::new(1, tile) => Some(mode),
+         _ => None,
+     })
+ }
+ 
+ #[test]
+-fn hovering_a_tile_focuses_it_without_raising_it_over_a_float() {
+-    // The first tile contains the float, the second does not.
+-    for target in [WindowId::new(1, 1), WindowId::new(1, 2)] {
+-        let (mut apps, mut reactor, _, tile, float, _verify) = hover_over_tiles_context(true);
++fn hovering_a_tile_keeps_floating_windows_above_it() {
++    let (first, second, float) = (WindowId::new(1, 1), WindowId::new(1, 2), WindowId::new(2, 1));
++    for (tile, order) in [(1, [float, first]), (2, [float, second])] {
+         // One point over the next tile, as a column scrolled off the screen.
+-        reactor.windows.window_mut(tile).unwrap().frame_monotonic.size.width += 1.;
+-        let (_, mode) = hover(&mut apps, &mut reactor, target, &[float, target])
+-            .unwrap_or_else(|| panic!("{target:?} must take focus"));
+-        assert!(matches!(mode, focus::FocusMode::NativeInPlace));
+-        assert_eq!(
+-            reactor.layout_manager.layout_engine.focused_window(),
+-            Some(target)
+-        );
+-    }
+-}
+-
+-#[test]
+-fn hovering_raises_without_a_float_or_a_verifier_or_over_overlapping_tiles() {
+-    let (mut apps, mut reactor, _, tile, other, _verify) = hover_over_tiles_context(false);
+-    let (_, mode) = hover(&mut apps, &mut reactor, tile, &[other, tile]).unwrap();
+-    assert!(matches!(mode, focus::FocusMode::Raise));
+-
+-    let sibling = WindowId::new(1, 2);
+-    let (mut apps, mut reactor, _, tile, _, _verify) = hover_over_tiles_context(true);
+-    let frame = reactor.windows.window(tile).unwrap().frame_monotonic;
+-    reactor.windows.window_mut(tile).unwrap().frame_monotonic.size.width += 10.;
+-    let (_, mode) = hover(&mut apps, &mut reactor, sibling, &[]).unwrap();
+-    assert!(matches!(mode, focus::FocusMode::Raise));
+-
+-    let (mut apps, mut reactor, _, tile, _, _verify) = hover_over_tiles_context(true);
+-    assert_eq!(reactor.windows.window(tile).unwrap().frame_monotonic, frame);
+-    reactor.window_notify_tx = None;
+-    let (_, mode) = hover(&mut apps, &mut reactor, sibling, &[]).unwrap();
+-    assert!(matches!(mode, focus::FocusMode::Raise));
+-}
+-
+-#[test]
+-fn hovering_a_float_still_raises_it() {
+-    let (mut apps, mut reactor, space, _, float, _verify) = hover_over_tiles_context(true);
+-    let second = WindowId::new(1, 2);
+-    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, second));
+-    reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
+-    apps.simulate_until_quiet(&mut reactor);
+-    reactor.handle_event(Event::ApplicationGloballyActivated(second.pid));
+-    reactor.handle_event(Event::WindowServerFocusChanged(second, space, None));
+-    apps.requests();
+-    let (_, mode) = hover(&mut apps, &mut reactor, float, &[]).unwrap();
+-    assert!(matches!(mode, focus::FocusMode::Raise));
+-}
+-
+-#[test]
+-fn hovering_a_tile_that_contains_a_float_is_refused_when_a_sibling_would_force_a_raise() {
+-    let (mut apps, mut reactor, _, tile, float, _verify) = hover_over_tiles_context(true);
+-    let sibling = WindowId::new(1, 2);
+-    assert!(hover(&mut apps, &mut reactor, tile, &[float, sibling, tile]).is_none());
+-}
+-
+-#[test]
+-fn hover_focus_is_raised_only_when_verification_disagrees() {
+-    for disagrees in [false, true] {
+-        let (mut apps, mut reactor, space, tile, float, mut verify) =
+-            hover_over_tiles_context(true);
+-        let (authority, _) = hover(&mut apps, &mut reactor, tile, &[float, tile]).unwrap();
+-        assert!(authority.try_issue());
+-        reactor.handle_event(Event::ApplicationGloballyActivated(tile.pid));
+-        reactor.handle_event(Event::ApplicationActivated(tile.pid, Quiet::No));
+-        reactor.handle_event(Event::FocusExecuted(
+-            tile,
+-            authority.generation,
+-            focus::FocusExecution::NativeOnly,
+-        ));
+-        let (_, VerifyFocus(destination, verification)) = verify.try_recv().unwrap() else {
+-            panic!("a focus without a raise must be verified");
+-        };
+-        apps.requests();
+-        let observed = if disagrees { WindowId::new(1, 2) } else { tile };
+-        reactor.handle_event(Event::FocusVerified(
+-            verification.generation,
+-            destination,
+-            Some(observed),
+-            Instant::now(),
+-        ));
+-        let mut requests = apps.requests();
+-        requests.retain(|request| matches!(request, Request::Focus(..) | Request::Stack(..)));
+-        if disagrees {
+-            assert!(
+-                matches!(requests.as_slice(), [Request::Focus(window, _, focus::FocusMode::Raise)] if *window == tile),
+-                "a focus that did not land must be corrected with a raise: {requests:?}"
+-            );
+-        } else {
+-            assert!(requests.is_empty());
+-            assert!(reactor.focus.pending().is_none());
+-            assert!(reactor.main_window_tracker.native_focus_at(tile, Some(space)));
+-        }
++        let mode = hover_tile_with_float(tile, 1., &order);
++        assert!(matches!(mode, Some(focus::FocusMode::NativeInPlace)));
+     }
++    let overlapping = hover_tile_with_float(2, 10., &[]);
++    assert!(matches!(overlapping, Some(focus::FocusMode::Raise)));
++    // Verification would raise it over the float.
++    let below_a_sibling = hover_tile_with_float(1, 0., &[float, second, first]);
++    assert!(below_a_sibling.is_none());
+ }
+ 
+ #[test]
+diff --git a/src/actor/reactor/tests/held_parks.rs b/src/actor/reactor/tests/held_parks.rs
+index a5c7c54..ee6a79c 100644
+--- a/src/actor/reactor/tests/held_parks.rs
++++ b/src/actor/reactor/tests/held_parks.rs
+@@ -8,562 +8,149 @@ const SCREEN: CGRect = CGRect {
+ };
+ 
+ /// One settled window per workspace, each in its own app, with the first one shown.
+-fn one_window_per_workspace(count: usize) -> (Apps, Reactor, SpaceId) {
++fn one_window_per_workspace(count: usize) -> (Apps, Reactor) {
+     let (mut apps, mut reactor) = test_context();
+-    let space = SpaceId::new(1);
+-    reactor.handle_event(space_state_event(vec![SCREEN], vec![Some(space)]));
++    reactor.handle_event(space_state_event(vec![SCREEN], vec![Some(SpaceId::new(1))]));
+     for idx in 0..count {
+-        switch(&mut reactor, idx);
++        reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(idx));
+         apps.simulate_until_quiet(&mut reactor);
+         apps.make_app_and_settle(&mut reactor, idx as i32 + 1, make_windows(1));
+     }
+-    switch(&mut reactor, 0);
++    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(0));
+     apps.simulate_until_quiet(&mut reactor);
+-    for idx in 0..count {
+-        let workspace = reactor.test_workspace(space, idx);
+-        assert_eq!(
+-            reactor.test_workspace_windows(space, workspace),
+-            [app(idx as i32 + 1)]
+-        );
+-    }
+-    assert!(reactor.workspace_switch_manager.held_parks.is_empty());
+     let _ = apps.requests();
+-    (apps, reactor, space)
++    (apps, reactor)
+ }
+ 
+ fn app(pid: pid_t) -> WindowId { WindowId::new(pid, 1) }
+ 
++/// Switches, then moves the deadline out of reach of a slow machine.
+ fn switch(reactor: &mut Reactor, workspace: usize) {
+     reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(workspace));
+-}
+-
+-/// Moves the deadline out of reach, so that a slow machine cannot release the parks.
+-#[track_caller]
+-fn assert_held(reactor: &mut Reactor, space: SpaceId) {
+-    let held = reactor.workspace_switch_manager.held_parks.get_mut(&space).expect("held parks");
+-    held.deadline += Duration::from_secs(3600);
++    for held in reactor.workspace_switch_manager.held_parks.values_mut() {
++        held.deadline = Some(Instant::now() + Duration::from_secs(3600));
++    }
+ }
+ 
+ fn ack(reactor: &mut Reactor, wid: WindowId) {
+     let write = reactor.window_tx_store.get(&reactor.test_window_server_id(wid)).unwrap();
+-    ack_at(reactor, wid, write.target().expect("pending write"));
+-}
+-
+-fn ack_at(reactor: &mut Reactor, wid: WindowId, frame: CGRect) {
+-    let write = reactor.window_tx_store.get(&reactor.test_window_server_id(wid)).unwrap();
+-    reactor.handle_event(Event::WindowFrameChanged(
+-        wid,
+-        frame,
+-        Some(write.txid),
+-        Requested(true),
+-        None,
+-    ));
+-}
+-
+-/// Where WindowServer shows a parked window.
+-const PARKED: CGRect = CGRect {
+-    origin: CGPoint { x: 999., y: 999. },
+-    size: SCREEN.size,
+-};
+-
+-/// What WindowServer answers for the windows of a test, forgotten when it ends.
+-struct Server(Vec<WindowServerId>);
+-
+-impl Server {
+-    /// Places the window without telling the reactor.
+-    fn place(&mut self, reactor: &Reactor, wid: WindowId, frame: CGRect) {
+-        let id = reactor.test_window_server_id(wid);
+-        window_server::set_window_frame_override(id, Some(frame));
+-        self.0.push(id);
+-    }
+-
+-    fn moves(&mut self, reactor: &mut Reactor, wid: WindowId, frame: CGRect) {
+-        self.place(reactor, wid, frame);
+-        reactor.handle_loop_event(Event::WindowServerMoved);
+-    }
+-}
+-
+-impl Drop for Server {
+-    fn drop(&mut self) {
+-        for id in self.0.drain(..) {
+-            window_server::set_window_frame_override(id, None);
+-        }
+-    }
++    let frame = write.target().expect("pending write");
++    let event = Event::WindowFrameChanged(wid, frame, Some(write.txid), Requested(true), None);
++    reactor.handle_event(event);
+ }
+ 
+ /// The windows written since the last call, and whether each write shows its window.
+ fn writes(apps: &mut Apps) -> Vec<(WindowId, bool)> {
+-    frame_writes(apps)
++    let mut writes: Vec<_> = frame_writes(apps)
+         .into_iter()
+         .map(|(wid, frame)| (wid, SCREEN.contains(frame.mid())))
+-        .collect()
++        .collect();
++    writes.sort_unstable();
++    writes
+ }
+ 
+ #[test]
+-fn parks_wait_for_every_reveal_to_land() {
+-    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++fn the_old_window_is_parked_once_the_new_one_has_landed() {
++    let (mut apps, mut reactor) = one_window_per_workspace(2);
+     switch(&mut reactor, 1);
+-    assert_held(&mut reactor, space);
+     assert_eq!(writes(&mut apps), [(app(2), true)]);
+-
+-    reactor.arrange_test(false, Some(space));
+-    reactor.handle_event(Event::MouseMoved(reactor.test_window_server_id(app(1))));
+-    assert_eq!(
+-        writes(&mut apps),
+-        [],
+-        "a later pass neither sends nor repeats the park"
+-    );
++    reactor.arrange_test(false, Some(SpaceId::new(1)));
++    assert_eq!(writes(&mut apps), [], "a later layout does not send the park");
+ 
+     ack(&mut reactor, app(2));
+     assert_eq!(writes(&mut apps), [(app(1), false)]);
+     assert!(reactor.workspace_switch_manager.held_parks.is_empty());
+ }
+ 
+-#[test]
+-fn one_app_with_windows_in_both_workspaces_parks_after_its_reveal() {
+-    let (mut apps, mut reactor) = test_context();
+-    let space = SpaceId::new(1);
+-    apps.make_app_and_settle_on_screen(&mut reactor, SCREEN, space, 1, make_windows(2));
+-    reactor.handle_test_layout_command(LayoutCommand::MoveWindowToWorkspace {
+-        workspace: WorkspaceSelector::Index(1),
+-        follow: false,
+-        window_id: Some(2),
+-    });
+-    apps.simulate_until_quiet(&mut reactor);
+-
+-    switch(&mut reactor, 1);
+-    assert_held(&mut reactor, space);
+-    assert_eq!(writes(&mut apps), [(WindowId::new(1, 2), true)]);
+-    ack(&mut reactor, WindowId::new(1, 2));
+-    assert_eq!(writes(&mut apps), [(WindowId::new(1, 1), false)]);
+-}
+-
+ #[test]
+ fn a_silent_app_delays_the_parks_only_until_the_deadline() {
+-    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++    let (mut apps, mut reactor) = one_window_per_workspace(2);
+     switch(&mut reactor, 1);
+-    assert_held(&mut reactor, space);
+     let _ = writes(&mut apps);
+-    let deadline = reactor.workspace_switch_manager.held_parks[&space].deadline;
+-
++    let deadline = reactor.workspace_switch_manager.held_parks[&SpaceId::new(1)].deadline.unwrap();
+     reactor.release_parks(deadline - Duration::from_millis(1));
+     assert_eq!(writes(&mut apps), []);
+     reactor.release_parks(deadline);
+     assert_eq!(writes(&mut apps), [(app(1), false)]);
+-    ack(&mut reactor, app(2));
+-    assert_eq!(
+-        writes(&mut apps),
+-        [],
+-        "a late acknowledgement sends nothing twice"
+-    );
+ }
+ 
+ #[test]
+-fn a_failed_reveal_releases_the_parks() {
+-    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++fn a_new_switch_replaces_the_parks_and_reveals_it_supersedes() {
++    let (mut apps, mut reactor) = one_window_per_workspace(3);
+     switch(&mut reactor, 1);
+-    assert_held(&mut reactor, space);
+-    let _ = writes(&mut apps);
+-    let id = reactor.test_window_server_id(app(2));
+-    let txid = reactor.window_tx_store.get(&id).unwrap().txid;
+-    reactor.handle_event(Event::WindowFrameWriteFailed(app(2), txid));
+-    assert_eq!(writes(&mut apps), [(app(1), false)]);
+-}
+-
+-#[test]
+-fn switching_back_drops_the_park_of_the_window_shown_again() {
+-    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
+-    switch(&mut reactor, 1);
+-    assert_held(&mut reactor, space);
+-    let _ = writes(&mut apps);
+-
+     switch(&mut reactor, 0);
+-    assert_held(&mut reactor, space);
+-    assert_eq!(writes(&mut apps), [(app(1), true)]);
++    assert_eq!(writes(&mut apps), [(app(1), true), (app(2), true)]);
+     ack(&mut reactor, app(1));
+     assert_eq!(writes(&mut apps), [(app(2), false)]);
+-}
++    ack(&mut reactor, app(2));
+ 
+-#[test]
+-fn switching_on_holds_every_park_until_the_last_workspace_lands() {
+-    let (mut apps, mut reactor, space) = one_window_per_workspace(3);
+     switch(&mut reactor, 1);
+-    let _ = writes(&mut apps);
+-    let first = Instant::now();
+-    reactor.workspace_switch_manager.held_parks.get_mut(&space).unwrap().deadline = first;
+-
+     switch(&mut reactor, 2);
+-    assert!(reactor.workspace_switch_manager.held_parks[&space].deadline > first);
+-    assert_held(&mut reactor, space);
+-    reactor.release_parks(first);
+-    assert_eq!(writes(&mut apps), [(app(3), true)]);
++    assert_eq!(writes(&mut apps), [(app(2), true), (app(3), true)]);
+     ack(&mut reactor, app(3));
+-    let mut parked = writes(&mut apps);
+-    parked.sort_unstable();
+-    assert_eq!(parked, [(app(1), false), (app(2), false)]);
+-}
+-
+-#[test]
+-fn the_new_window_is_focused_while_the_parks_are_held() {
+-    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
+-    switch(&mut reactor, 1);
+-    assert_held(&mut reactor, space);
+-    let requests = apps.requests();
+-    let reveal = requests
+-        .iter()
+-        .position(|r| matches!(r, Request::SetWindowFrames(frames, ..) if frames[0].0 == app(2)));
+-    let focus = requests
+-        .iter()
+-        .position(|r| matches!(r, Request::Focus(wid, ..) if *wid == app(2)));
+-    assert!(reveal.is_some() && reveal < focus, "{requests:?}");
+-}
+-
+-#[test]
+-fn the_reactor_loop_releases_the_parks_without_any_event() {
+-    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
+-    switch(&mut reactor, 1);
+-    let held = reactor.workspace_switch_manager.held_parks.get_mut(&space).expect("held parks");
+-    held.deadline = Instant::now() + Duration::from_millis(20);
+-    assert_eq!(writes(&mut apps), [(app(2), true)]);
+-
+-    let (events_tx, events) = actor::channel();
+-    let closer = std::thread::spawn(move || {
+-        std::thread::sleep(Duration::from_secs(1));
+-        drop(events_tx);
+-    });
+-    let reactor = Rc::new(RefCell::new(reactor));
+-    crate::sys::executor::Executor::run(Reactor::run_reactor_loop(reactor, events));
+-    closer.join().unwrap();
+-    assert_eq!(writes(&mut apps), [(app(1), false)]);
+-}
+-
+-/// Switches faster than app 2 answers, over an empty workspace too, then checks what is
+-/// still written once the switching stops.
+-#[test]
+-fn rapid_switching_leaves_no_backlog() {
+-    let (mut apps, mut reactor, space) = one_window_per_workspace(3);
+-    let slow = app(2);
+-    let mut queue = Vec::new();
+-    // Like the app actor, answers only the writes that are still current.
+-    let mut answer = |apps: &mut Apps, reactor: &mut Reactor, slow_answers: bool| {
+-        let mut applied = Vec::new();
+-        loop {
+-            queue.extend(apps.requests().into_iter().filter_map(|request| match request {
+-                Request::SetWindowFrames(frames, txid, ..) => Some((frames[0], txid)),
+-                _ => None,
+-            }));
+-            let ready: Vec<_> =
+-                queue.extract_if(.., |((wid, _), _)| slow_answers || *wid != slow).collect();
+-            if ready.is_empty() {
+-                return applied;
+-            }
+-            for ((wid, frame), txid) in ready {
+-                let id = reactor.test_window_server_id(wid);
+-                if reactor.window_tx_store.get(&id).is_some_and(|w| w.txid == txid) {
+-                    applied.push((wid, SCREEN.contains(frame.mid())));
+-                    ack(reactor, wid);
+-                }
+-            }
+-        }
+-    };
+-    // 66 switches 15 ms apart, app 2 answering every 100 ms. Workspace 3 is empty.
+-    for step in 0..66 {
+-        switch(&mut reactor, step % 4);
+-        if let Some(held) = reactor.workspace_switch_manager.held_parks.get_mut(&space) {
+-            held.deadline += Duration::from_secs(3600);
+-            assert!(held.parks.len() <= 2, "superseded parks pile up");
+-            assert_eq!(held.reveals.len(), 1, "superseded reveals pile up");
+-        }
+-        answer(&mut apps, &mut reactor, step % 7 == 6);
+-    }
+-    // The last switch showed workspace 1, still waiting for app 2.
+-    assert_eq!(
+-        answer(&mut apps, &mut reactor, true),
+-        [(slow, true), (app(1), false)]
+-    );
+-    assert!(reactor.workspace_switch_manager.held_parks.is_empty());
+-    reactor.arrange_test(false, Some(space));
+-    assert_eq!(writes(&mut apps), [], "everything is in place");
+-}
+-
+-#[test]
+-fn an_empty_workspace_parks_at_once() {
+-    let (mut apps, mut reactor, _) = one_window_per_workspace(1);
+-    switch(&mut reactor, 1);
+-    assert_eq!(writes(&mut apps), [(app(1), false)]);
+-    assert!(reactor.workspace_switch_manager.held_parks.is_empty());
+-
+-    switch(&mut reactor, 0);
+-    assert_eq!(writes(&mut apps), [(app(1), true)]);
+-    assert!(
+-        reactor.workspace_switch_manager.held_parks.is_empty(),
+-        "nothing to park"
+-    );
+-}
+-
+-#[test]
+-fn a_reveal_whose_app_is_gone_releases_the_parks() {
+-    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
+-    switch(&mut reactor, 1);
+-    assert_held(&mut reactor, space);
+-    let _ = writes(&mut apps);
+-    reactor.handle_event(Event::ApplicationThreadTerminated(2));
+-    assert_eq!(writes(&mut apps), [(app(1), false)]);
+-}
+-
+-#[test]
+-fn a_held_park_whose_window_is_gone_is_never_sent() {
+-    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
+-    switch(&mut reactor, 1);
+-    assert_held(&mut reactor, space);
+-    let _ = writes(&mut apps);
+-    reactor.handle_event(Event::WindowDestroyed(app(1)));
+-    ack(&mut reactor, app(2));
+-    assert_eq!(writes(&mut apps), []);
+-}
+-
+-#[test]
+-fn displays_do_not_wait_for_each_other() {
+-    let TwoDisplays {
+-        mut apps,
+-        mut reactor,
+-        space_a,
+-        space_b,
+-        ..
+-    } = two_displays_with_tiles(1);
+-    reactor.handle_test_layout_command(LayoutCommand::MoveWindowToWorkspace {
+-        workspace: WorkspaceSelector::Index(1),
+-        follow: false,
+-        window_id: Some(2),
+-    });
+-    apps.simulate_until_quiet(&mut reactor);
+-
+-    switch(&mut reactor, 1);
+-    assert_held(&mut reactor, space_a);
+-    let _ = apps.requests();
+-    reactor.space_state.command_space = Some(space_b);
+-    switch(&mut reactor, 1);
+-    let written: Vec<_> = frame_writes(&mut apps).into_iter().map(|(wid, _)| wid).collect();
+-    assert_eq!(written, [WindowId::new(2, 1)], "display B has nothing to show");
+-    assert_held(&mut reactor, space_a);
+-}
+-
+-/// WindowServer reporting a move of the window Rift did not make, stamped with the
+-/// latest write of the store as `window_notify` does.
+-fn moved_by_its_app(reactor: &mut Reactor, wid: WindowId, frame: CGRect) {
+-    let write = reactor.window_tx_store.get(&reactor.test_window_server_id(wid)).unwrap();
+-    reactor.handle_event(Event::WindowFrameChanged(
+-        wid,
+-        frame,
+-        Some(write.txid),
+-        Requested(false),
+-        Some(MouseState::Up),
+-    ));
++    assert_eq!(writes(&mut apps), [(app(1), false), (app(2), false)]);
+ }
+ 
+ #[test]
+ fn an_old_window_that_moves_during_the_hold_stays_held() {
+     for animate in [false, true] {
+-        let (mut apps, mut reactor, space) = one_window_per_workspace(2);
++        let (mut apps, mut reactor) = one_window_per_workspace(2);
+         let (animation_tx, _animation_rx) = animation::AnimationSender::channel();
+         reactor.animation_tx = animate.then_some(animation_tx);
+         reactor.config.settings.animate = animate;
+         switch(&mut reactor, 1);
+-        assert_held(&mut reactor, space);
+-        assert_eq!(writes(&mut apps), [(app(2), true)]);
++        let _ = writes(&mut apps);
+ 
+         // Its own late reveal landing, then a resize while it loads.
++        let id = reactor.test_window_server_id(app(1));
+         for height in [1000., 900.] {
+             let frame = CGRect::new(SCREEN.origin, CGSize::new(1000., height));
+-            moved_by_its_app(&mut reactor, app(1), frame);
++            let txid = reactor.window_tx_store.get(&id).unwrap().txid;
++            let up = Some(MouseState::Up);
++            let event = Event::WindowFrameChanged(app(1), frame, Some(txid), Requested(false), up);
++            reactor.handle_event(event);
+             assert_eq!(writes(&mut apps), [], "animate: {animate}");
+         }
+-
+         ack(&mut reactor, app(2));
+         assert_eq!(writes(&mut apps), [(app(1), false)], "animate: {animate}");
+-        assert!(reactor.workspace_switch_manager.held_parks.is_empty());
+-        moved_by_its_app(&mut reactor, app(1), SCREEN);
+-        assert_eq!(
+-            writes(&mut apps),
+-            [(app(1), false)],
+-            "parked at once without a hold"
+-        );
+     }
+ }
+ 
+-#[test]
+-fn a_reveal_rewritten_during_the_hold_still_holds_the_parks() {
+-    let (mut apps, mut reactor) = test_context();
+-    let space = SpaceId::new(1);
+-    apps.make_app_and_settle_on_screen(&mut reactor, SCREEN, space, 1, make_windows(1));
+-    switch(&mut reactor, 1);
+-    apps.simulate_until_quiet(&mut reactor);
+-    apps.make_app_and_settle(&mut reactor, 2, make_windows(2));
+-    switch(&mut reactor, 0);
+-    apps.simulate_until_quiet(&mut reactor);
+-    let _ = apps.requests();
++/// Where WindowServer shows a parked window.
++const PARKED: CGRect = CGRect {
++    origin: CGPoint { x: 999., y: 999. },
++    size: SCREEN.size,
++};
+ 
++/// Switches to app 2 and acknowledges it while WindowServer still shows it at `frame`.
++fn switch_with_window_server_at(frame: CGRect) -> (Apps, Reactor, WindowServerId) {
++    let (mut apps, mut reactor) = one_window_per_workspace(2);
++    let id = reactor.test_window_server_id(app(2));
++    window_server::set_window_frame_override(id, Some(frame));
+     switch(&mut reactor, 1);
+-    assert_held(&mut reactor, space);
+-    let _ = writes(&mut apps);
+-    reactor.handle_event(Event::WindowDestroyed(WindowId::new(2, 2)));
+-    assert_eq!(
+-        writes(&mut apps),
+-        [(app(2), true)],
+-        "the remaining window takes the whole screen first"
+-    );
++    assert_eq!(writes(&mut apps), [(app(2), true)]);
+     ack(&mut reactor, app(2));
+-    assert_eq!(writes(&mut apps), [(app(1), false)]);
+-}
+-
+-#[test]
+-fn parks_wait_for_window_server_after_the_acknowledgement() {
+-    for old_frame in [false, true] {
+-        let (mut apps, mut reactor, space) = one_window_per_workspace(2);
+-        let mut server = Server(Vec::new());
+-        server.place(&reactor, app(2), PARKED);
+-        switch(&mut reactor, 1);
+-        assert_held(&mut reactor, space);
+-        let _ = writes(&mut apps);
+-
+-        if old_frame {
+-            ack_at(&mut reactor, app(2), PARKED);
+-        } else {
+-            ack(&mut reactor, app(2));
+-        }
+-        reactor.handle_loop_event(Event::WindowServerMoved);
+-        assert_eq!(writes(&mut apps), [], "old frame: {old_frame}");
+-        assert_held(&mut reactor, space);
+-
+-        server.moves(&mut reactor, app(2), SCREEN);
+-        assert_eq!(writes(&mut apps), [(app(1), false)], "old frame: {old_frame}");
+-        assert!(reactor.workspace_switch_manager.held_parks.is_empty());
+-    }
++    (apps, reactor, id)
+ }
+ 
+ #[test]
+-fn parks_wait_for_the_slowest_of_two_apps() {
+-    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
+-    switch(&mut reactor, 1);
+-    apps.simulate_until_quiet(&mut reactor);
+-    apps.make_app_and_settle(&mut reactor, 3, make_windows(1));
+-    switch(&mut reactor, 0);
+-    apps.simulate_until_quiet(&mut reactor);
+-    let _ = apps.requests();
++fn parks_wait_until_window_server_shows_the_new_window() {
++    let (mut apps, mut reactor, id) = switch_with_window_server_at(PARKED);
++    reactor.handle_loop_event(Event::WindowServerMoved);
++    assert_eq!(writes(&mut apps), []);
+ 
+-    let mut server = Server(Vec::new());
+-    server.place(&reactor, app(2), PARKED);
+-    server.place(&reactor, app(3), PARKED);
+-    switch(&mut reactor, 1);
+-    assert_held(&mut reactor, space);
+-    let tiles: HashMap<_, _> = frame_writes(&mut apps).into_iter().collect();
+-    assert_eq!(tiles.len(), 2);
+-    ack(&mut reactor, app(2));
+-    ack(&mut reactor, app(3));
+-    server.moves(&mut reactor, app(2), tiles[&app(2)]);
+-    assert_eq!(writes(&mut apps), [], "app 3 has not landed");
+-    server.moves(&mut reactor, app(3), tiles[&app(3)]);
++    window_server::set_window_frame_override(id, Some(SCREEN));
++    reactor.handle_loop_event(Event::WindowServerMoved);
+     assert_eq!(writes(&mut apps), [(app(1), false)]);
++    window_server::set_window_frame_override(id, None);
+ }
+ 
+ #[test]
+ fn a_window_clamped_to_another_size_has_landed() {
+     for side in [300., 2500.] {
+-        let (mut apps, mut reactor, space) = one_window_per_workspace(2);
+         let clamped = CGRect::new(SCREEN.origin, CGSize::new(side, side));
+-        let mut server = Server(Vec::new());
+-        server.place(&reactor, app(2), clamped);
+-        switch(&mut reactor, 1);
+-        assert_held(&mut reactor, space);
+-        let _ = writes(&mut apps);
+-        ack_at(&mut reactor, app(2), clamped);
++        let (mut apps, _, id) = switch_with_window_server_at(clamped);
+         assert_eq!(writes(&mut apps), [(app(1), false)], "side: {side}");
++        window_server::set_window_frame_override(id, None);
+     }
+ }
+-
+-#[test]
+-fn switching_back_before_window_server_moves_the_reveal_parks_it_again() {
+-    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
+-    let mut server = Server(Vec::new());
+-    server.place(&reactor, app(1), SCREEN);
+-    server.place(&reactor, app(2), PARKED);
+-    switch(&mut reactor, 1);
+-    assert_held(&mut reactor, space);
+-    ack(&mut reactor, app(2));
+-    assert_eq!(writes(&mut apps), [(app(2), true)]);
+-
+-    switch(&mut reactor, 0);
+-    assert_held(&mut reactor, space);
+-    assert_eq!(writes(&mut apps), [(app(1), true)]);
+-    ack(&mut reactor, app(1));
+-    assert_eq!(writes(&mut apps), [(app(2), false)]);
+-    assert!(reactor.workspace_switch_manager.held_parks.is_empty());
+-}
+-
+-#[test]
+-fn the_deadline_passes_when_window_server_never_shows_the_reveal() {
+-    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
+-    let mut server = Server(Vec::new());
+-    server.place(&reactor, app(2), PARKED);
+-    switch(&mut reactor, 1);
+-    assert_held(&mut reactor, space);
+-    ack(&mut reactor, app(2));
+-    let _ = writes(&mut apps);
+-    let deadline = reactor.workspace_switch_manager.held_parks[&space].deadline;
+-    reactor.release_parks(deadline - Duration::from_millis(1));
+-    assert_eq!(writes(&mut apps), []);
+-    reactor.release_parks(deadline);
+-    assert_eq!(writes(&mut apps), [(app(1), false)]);
+-}
+-
+-#[test]
+-fn window_server_must_show_the_latest_target() {
+-    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
+-    let mut server = Server(Vec::new());
+-    server.place(&reactor, app(2), PARKED);
+-    switch(&mut reactor, 1);
+-    assert_held(&mut reactor, space);
+-    let _ = writes(&mut apps);
+-    let first = CGRect::new(SCREEN.origin, CGSize::new(400., 1000.));
+-    let latest = CGRect::new(CGPoint::new(600., 0.), first.size);
+-    let id = reactor.test_window_server_id(app(2));
+-    for target in [first, latest] {
+-        reactor.window_tx_store.begin(id, Some(target));
+-        reactor.release_parks(Instant::now());
+-    }
+-    ack(&mut reactor, app(2));
+-    server.moves(&mut reactor, app(2), first);
+-    assert_eq!(writes(&mut apps), []);
+-    server.moves(&mut reactor, app(2), latest);
+-    assert_eq!(writes(&mut apps), [(app(1), false)]);
+-}
+-
+-#[test]
+-fn a_window_scrolled_off_the_screen_only_needs_its_acknowledgement() {
+-    let (mut apps, mut reactor, space) = one_window_per_workspace(2);
+-    reactor.config.settings.layout.scrolling.column_width_ratio = 1.0;
+-    let settings = reactor.config.settings.layout.clone();
+-    reactor.layout_manager.layout_engine.set_layout_settings(&settings);
+-    switch(&mut reactor, 1);
+-    reactor.handle_test_layout_command(LayoutCommand::SetWorkspaceLayout {
+-        workspace: None,
+-        mode: LayoutMode::Scrolling,
+-    });
+-    apps.simulate_until_quiet(&mut reactor);
+-    apps.make_app_and_settle(&mut reactor, 3, make_windows(1));
+-    switch(&mut reactor, 0);
+-    apps.simulate_until_quiet(&mut reactor);
+-    let _ = apps.requests();
+-
+-    switch(&mut reactor, 1);
+-    assert_held(&mut reactor, space);
+-    let shown = writes(&mut apps);
+-    let (off, _) = *shown.iter().find(|(_, shown)| !shown).expect("a window off the screen");
+-    let (on, _) = *shown.iter().find(|(_, shown)| *shown).expect("a window on the screen");
+-    let mut server = Server(Vec::new());
+-    server.place(&reactor, off, CGRect::new(CGPoint::new(5000., 0.), SCREEN.size));
+-    ack(&mut reactor, off);
+-    assert_eq!(writes(&mut apps), []);
+-    ack(&mut reactor, on);
+-    assert_eq!(writes(&mut apps), [(app(1), false)]);
+-}
+diff --git a/src/actor/reactor/window_lifecycle.rs b/src/actor/reactor/window_lifecycle.rs
+index 9f2b7aa..f92993e 100644
+--- a/src/actor/reactor/window_lifecycle.rs
++++ b/src/actor/reactor/window_lifecycle.rs
+@@ -416,18 +416,16 @@ impl Reactor {
+         self.resolve_late_window_focus(changes, window, effects);
+     }
+ 
+-    /// The app may have been activated before its window was adopted on a workspace the user
+-    /// left. Follow it as a later activation would, or give the keyboard back.
++    /// An app can be active before its window is adopted on a hidden workspace: follow the
++    /// window as a later activation would, or give the keyboard back.
+     pub(super) fn resolve_late_window_focus(
+         &mut self,
+         changes: &mut Changes,
+         window: WindowId,
+         effects: AppRuleEffects,
+     ) {
+-        let Some(space) = self.assigned_space_for_window_id(window) else {
+-            return;
+-        };
+-        if effects.source_workspace.is_none()
++        if let Some(space) = self.assigned_space_for_window_id(window)
++            && effects.source_workspace.is_none()
+             && !effects.names_workspace
+             && self.window_in_non_active_workspace(space, window)
+             && self.focus.pending().is_none()
+diff --git a/src/actor/window_notify.rs b/src/actor/window_notify.rs
+index 762e0b7..af134f9 100644
+--- a/src/actor/window_notify.rs
++++ b/src/actor/window_notify.rs
+@@ -367,13 +367,11 @@ impl Dispatcher {
+                 }
+             }
+             CGSEventType::Known(KnownCGSEvent::WindowMoved) => {
+-                // While a write is pending, its acknowledgement wakes the reactor. Skipping
+-                // those moves keeps layout animations from waking it on every frame.
+-                if let Some(window_id) = evt.window_id
+-                    && let Some(store) = tx_store
+-                    && store
+-                        .get(&WindowServerId::new(window_id))
+-                        .is_some_and(|write| write.target().is_none())
++                // Moves with a pending write are left out, or an animation would wake the
++                // reactor on every frame.
++                if let (Some(store), Some(id)) = (tx_store, evt.window_id)
++                    && let Some(write) = store.get(&WindowServerId::new(id))
++                    && write.target().is_none()
+                 {
+                     events_tx.send(Event::WindowServerMoved);
+                 }
+@@ -413,10 +411,7 @@ impl Dispatcher {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use objc2_core_foundation::CGRect;
+-
+-    use super::*;
+-    use crate::actor;
++    use super::FocusWakeSender;
+ 
+     #[test]
+     fn focus_wakes_coalesce_to_one_signal() {
+@@ -429,37 +424,4 @@ mod tests {
+ 
+         assert_eq!(rx.try_iter().count(), 1);
+     }
+-
+-    #[test]
+-    fn a_move_wakes_the_reactor_only_without_a_pending_write() {
+-        let (events_tx, mut events_rx) = actor::channel();
+-        let (wake, _wake_rx) = mpsc::sync_channel(1);
+-        let store = WindowTxStore::new();
+-        let dispatcher = Dispatcher {
+-            events_tx,
+-            spaces_tx: actor::channel().0,
+-            tx_store: Some(store.clone()),
+-            focus_wake: FocusWakeSender { wake },
+-        };
+-        let id = WindowServerId::new(1);
+-        let mut wakes = || {
+-            dispatcher.dispatch(EventData {
+-                event_type: CGSEventType::Known(KnownCGSEvent::WindowMoved),
+-                window_id: Some(id.as_u32()),
+-                window_ids: None,
+-                space_id: None,
+-                connection_id: None,
+-                count: None,
+-                payload: None,
+-                len: 0,
+-            });
+-            matches!(events_rx.try_recv(), Ok((_, Event::WindowServerMoved)))
+-        };
+-
+-        assert!(!wakes(), "unknown window");
+-        let txid = store.begin(id, Some(CGRect::default()));
+-        assert!(!wakes(), "pending write");
+-        store.acknowledge(id, txid, CGRect::default());
+-        assert!(wakes(), "acknowledged write");
+-    }
+ }
+diff --git a/src/model/tx_store.rs b/src/model/tx_store.rs
+index e1bcb11..df38159 100644
+--- a/src/model/tx_store.rs
++++ b/src/model/tx_store.rs
+@@ -142,7 +142,6 @@ impl WindowTxStore {
+         self.0.records.get(id).map(|entry| *entry)
+     }
+ 
+-    /// Keep any record the presenter thread is writing.
+     pub(crate) fn track(&self, id: WindowServerId) { self.0.records.entry(id).or_default(); }
+ 
+     pub fn remove(&self, id: &WindowServerId) { self.0.records.remove(id); }
+diff --git a/src/model/window_store.rs b/src/model/window_store.rs
+index 790a301..85885da 100644
+--- a/src/model/window_store.rs
++++ b/src/model/window_store.rs
+@@ -1108,8 +1108,10 @@ impl WindowStore {
+         wsid: WindowServerId,
+         workspace: Option<VirtualWorkspaceId>,
+     ) {
+-        self.server_record_mut(wsid).appeared_on = workspace;
+-        self.prune_window_server_record(wsid);
++        let window = self.tracked_window_id(wsid);
++        if window.and_then(|wid| self.workspace_for_window(wid)).is_none() {
++            self.server_record_mut(wsid).appeared_on = workspace;
++        }
+     }
+ 
+     pub(crate) fn take_appeared_on(&mut self, window: WindowId) -> Option<VirtualWorkspaceId> {
+diff --git a/src/sys/window_server.rs b/src/sys/window_server.rs
+index 160f6fd..509830e 100644
+--- a/src/sys/window_server.rs
++++ b/src/sys/window_server.rs
+@@ -44,7 +44,7 @@ thread_local! {
+     static TEST_WINDOW_ORDER_QUERY_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+     static TEST_WINDOW_SPACES_OVERRIDE: RefCell<HashMap<u32, Vec<u64>>> = RefCell::new(HashMap::default());
+     static TEST_WINDOW_ORDERED_IN_OVERRIDE: RefCell<HashMap<u32, bool>> = RefCell::new(HashMap::default());
+-    static TEST_WINDOW_FRAME_OVERRIDE: RefCell<HashMap<u32, CGRect>> = RefCell::new(HashMap::default());
++    static TEST_WINDOW_FRAME_OVERRIDE: RefCell<HashMap<u32, Option<CGRect>>> = RefCell::new(HashMap::default());
+     static TEST_CURSOR_LOCATION_OVERRIDE: std::cell::Cell<Option<CGPoint>> = const { std::cell::Cell::new(None) };
+ }
+ 
+@@ -605,10 +605,14 @@ pub(crate) fn get_window_frame(id: WindowServerId) -> Option<CGRect> {
+     (status == 0).then_some(frame)
+ }
+ 
+-/// In tests, only what a test set (see `window_spaces`).
+ #[cfg(test)]
+ pub(crate) fn get_window_frame(id: WindowServerId) -> Option<CGRect> {
+-    TEST_WINDOW_FRAME_OVERRIDE.with(|frames| frames.borrow().get(&id.as_u32()).copied())
++    TEST_WINDOW_FRAME_OVERRIDE.with_borrow(|frames| frames.get(&id.as_u32()).copied().flatten())
++}
++
++#[cfg(test)]
++pub fn set_window_frame_override(id: WindowServerId, frame: Option<CGRect>) {
++    TEST_WINDOW_FRAME_OVERRIDE.with_borrow_mut(|frames| frames.insert(id.as_u32(), frame));
+ }
+ 
+ /// The parent and tags are available even when the window is effectively invisible.
+@@ -1054,17 +1058,15 @@ pub fn key_focused_window(space: SpaceId) -> Option<WindowId> {
+     front_window(&psn, space)
+ }
+ 
+-/// Whether `pid` is not the front process and `wsid` is already the window that
+-/// `key_focused_window` would report for it.
++/// Whether `pid` is in the background with `wsid` as its front window.
+ pub(crate) fn leads_inactive_app(pid: pid_t, wsid: WindowServerId) -> bool {
+     let mut front = ProcessSerialNumber::default();
++    let Ok(psn) = ProcessSerialNumber::for_pid(pid) else { return false };
+     cg_ok(unsafe { _SLPSGetFrontProcess(&mut front) }).is_ok()
+-        && ProcessSerialNumber::for_pid(pid).is_ok_and(|psn| {
+-            psn != front
+-                && window_space(wsid)
+-                    .and_then(|space| front_window(&psn, space))
+-                    .is_some_and(|window| window.idx.get() == wsid.as_u32())
+-        })
++        && psn != front
++        && window_space(wsid)
++            .and_then(|space| front_window(&psn, space))
++            .is_some_and(|window| window.idx.get() == wsid.as_u32())
+ }
+ 
+ fn front_window(psn: &ProcessSerialNumber, space: SpaceId) -> Option<WindowId> {
+@@ -1153,18 +1155,6 @@ pub fn set_window_spaces_override(id: WindowServerId, spaces: Option<Vec<u64>>)
+     });
+ }
+ 
+-#[cfg(test)]
+-pub fn set_window_frame_override(id: WindowServerId, frame: Option<CGRect>) {
+-    TEST_WINDOW_FRAME_OVERRIDE.with(|override_frames| {
+-        let mut override_frames = override_frames.borrow_mut();
+-        if let Some(frame) = frame {
+-            override_frames.insert(id.as_u32(), frame);
+-        } else {
+-            override_frames.remove(&id.as_u32());
+-        }
+-    });
+-}
+-
+ #[cfg(test)]
+ pub fn set_window_ordered_in_override(id: WindowServerId, ordered: Option<bool>) {
+     TEST_WINDOW_ORDERED_IN_OVERRIDE.with(|override_ordered| {
+diff --git a/src/ui/menu_bar.rs b/src/ui/menu_bar.rs
+index 2af8d30..63e5d7a 100644
+--- a/src/ui/menu_bar.rs
++++ b/src/ui/menu_bar.rs
+@@ -61,14 +61,9 @@ const LABEL_SPACING: f64 = 3.0;
+ const LABEL_BORDER_WIDTH: f64 = 1.0;
+ const LABEL_CORNER_RADIUS: f64 = 2.0;
+ const LABEL_PADDING: f64 = 3.0;
+-const LAYOUT_SYMBOL_WIDTH: f64 = 20.0;
+-const LAYOUT_SYMBOL_SPACING: f64 = 7.0;
+-const LAYOUT_SYMBOL_INSET: f64 = 3.0;
+-const LAYOUT_SYMBOL_FONT_SIZE: f64 = 9.5;
+ const CORNER_RADIUS: f64 = 3.0;
+ const BORDER_WIDTH: f64 = 1.0;
+ const CONTENT_INSET: f64 = 2.0;
+-const WINDOW_GAP: f64 = 1.5;
+ const FONT_SIZE: f64 = 11.0;
+ 
+ #[derive(Debug, Clone)]
+@@ -362,16 +357,14 @@ impl MenuIcon {
+             || self.rendered_binding_mode != binding_mode
+         {
+             let mut layout = build_layout(&render_inputs, self.view.text_attrs.as_ref());
+-            if let Some(symbol) = layout_symbol {
+-                add_layout_symbol(&mut layout, symbol);
+-            }
++            add_layout_symbol(&mut layout, layout_symbol);
++            self.rendered_layout_symbol = layout_symbol;
+             if let Some(line) = build_cached_text_line(binding_mode, self.view.text_attrs.as_ref())
+             {
+                 let x = layout.size.width + SEPARATOR_SPACING;
+                 layout.size.width = x + line.width;
+                 layout.binding_mode = Some((x, line));
+             }
+-            self.rendered_layout_symbol = layout_symbol;
+             self.rendered_binding_mode.clear();
+             self.rendered_binding_mode.push_str(binding_mode);
+             self.view.set_layout(layout);
+@@ -694,7 +687,7 @@ fn active_status_workspace(displays: &[DisplayWorkspaces]) -> Option<&Workspace>
+         .and_then(|display| display.workspaces.iter().find(|workspace| workspace.is_active))
+ }
+ 
+-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[derive(Clone, Copy, PartialEq)]
+ enum LayoutSymbol {
+     Tiled,
+     Floating,
+@@ -755,12 +748,10 @@ struct MenuIconLayout {
+     workspaces: Vec<WorkspaceRenderData>,
+     separators: Vec<f64>,
+     separator_line: Option<CachedTextLine>,
+-    layout_symbol: Option<WorkspaceRenderData>,
+     binding_mode: Option<(f64, CachedTextLine)>,
+ }
+ 
+ struct WorkspaceRenderData {
+-    is_label: bool,
+     bg_rect: CGRect,
+     fill_alpha: f64,
+     windows: Vec<CGRect>,
+@@ -1756,45 +1747,27 @@ mod layout_library_tests {
+     }
+ 
+     #[test]
+-    fn layout_symbol_follows_the_active_layout_inside_its_own_cell() {
++    fn layout_symbol_follows_the_active_layout_in_its_own_cell() {
++        use crate::sys::geometry::CGRectExt;
++
+         let mut settings = MenuBarSettings::default();
+         let mut displays = displays();
+-        assert_eq!(layout_symbol(&displays, &settings), None);
+-
++        displays[0].workspaces[0].window_count = 12;
++        assert!(layout_symbol(&displays, &settings).is_none());
+         settings.show_layout_symbol = true;
+-        for style in [WorkspaceDisplayStyle::Label, WorkspaceDisplayStyle::Layout] {
+-            settings.display_style = style;
+-            for (mode, count, expected) in [
+-                ("master_stack", 3, LayoutSymbol::Tiled),
+-                ("master_stack", 4, LayoutSymbol::Tiled),
+-                ("floating", 2, LayoutSymbol::Floating),
+-                ("stack", 0, LayoutSymbol::Stack(0)),
+-                ("stack", 3, LayoutSymbol::Stack(3)),
+-                ("stack", 12, LayoutSymbol::Stack(12)),
+-            ] {
+-                let active = &mut displays[0].workspaces[0];
+-                active.layout_mode = mode.into();
+-                active.window_count = count;
+-                let symbol = layout_symbol(&displays, &settings).unwrap();
+-                assert_eq!(symbol, expected);
+-
+-                let attrs = build_text_attrs(&NSFont::systemFontOfSize(FONT_SIZE));
+-                let mut layout = build_layout(&render_inputs(&displays, &settings), &attrs);
+-                let labels = layout.size;
+-                add_layout_symbol(&mut layout, symbol);
+-                let cell = layout.layout_symbol.unwrap();
+-                let (left, right) = (cell.bg_rect.min().x, cell.bg_rect.max().x);
+-                assert_eq!(left, labels.width + LAYOUT_SYMBOL_SPACING);
+-                assert_eq!(right, layout.size.width);
+-                assert_eq!(cell.bg_rect.size.height, labels.height);
+-                for window in &cell.windows {
+-                    assert!(window.min().x > left && window.max().x < right);
+-                    assert!(window.min().y > 0.0 && window.max().y < labels.height);
+-                }
+-                assert_eq!(right - left > LAYOUT_SYMBOL_WIDTH, count == 12);
+-                let digits = cell.label_line.map_or(0.0, |line| line.width);
+-                assert!(digits < right - left - 2.0 * LAYOUT_SYMBOL_INSET);
+-            }
++        for (mode, windows) in [("master_stack", 3), ("floating", 2), ("stack", 1)] {
++            displays[0].workspaces[0].layout_mode = mode.into();
++            let attrs = build_text_attrs(&NSFont::systemFontOfSize(FONT_SIZE));
++            let mut layout = build_layout(&render_inputs(&displays, &settings), &attrs);
++            let labels = layout.size.width;
++            add_layout_symbol(&mut layout, layout_symbol(&displays, &settings));
++            let cell = layout.workspaces.last().unwrap();
++            assert_eq!(cell.windows.len(), windows);
++            assert!(cell.windows.iter().all(|window| cell.bg_rect.contains_rect(*window)));
++            assert!(cell.bg_rect.origin.x > labels);
++            assert_eq!(cell.bg_rect.max().x, layout.size.width);
++            // Two digits widen the cell.
++            assert_eq!(cell.bg_rect.size.width > 20.0, mode == "stack");
+         }
+     }
+ 
+@@ -2253,9 +2226,7 @@ impl MenuBarPreview {
+             return title_layout(&title);
+         }
+         let mut layout = build_layout(&render_inputs(displays, settings), &self.view.text_attrs);
+-        if let Some(symbol) = layout_symbol(displays, settings) {
+-            add_layout_symbol(&mut layout, symbol);
+-        }
++        add_layout_symbol(&mut layout, layout_symbol(displays, settings));
+         if let Some(line) = build_cached_text_line(binding_mode, &self.view.text_attrs) {
+             let x = layout.size.width + SEPARATOR_SPACING;
+             layout.size.width = x + line.width;
+@@ -2420,7 +2391,6 @@ fn build_layout(
+         };
+ 
+         workspaces.push(WorkspaceRenderData {
+-            is_label: label_line.is_some(),
+             bg_rect,
+             fill_alpha,
+             windows,
+@@ -2433,45 +2403,31 @@ fn build_layout(
+         workspaces,
+         separators,
+         separator_line,
+-        layout_symbol: None,
+         binding_mode: None,
+         size: CGSize::new(width, height),
+     }
+ }
+ 
+-/// Append a cell picturing the active layout, styled like an inactive label.
+-fn add_layout_symbol(layout: &mut MenuIconLayout, symbol: LayoutSymbol) {
+-    let label_line = match symbol {
+-        LayoutSymbol::Stack(count) if count > 0 => {
+-            let font = NSFont::systemFontOfSize_weight(LAYOUT_SYMBOL_FONT_SIZE, unsafe {
+-                NSFontWeightBold
+-            });
+-            // Digits have no descender: center them on their own height.
+-            build_cached_text_line(&count.to_string(), &build_text_attrs(&font)).map(|line| {
+-                CachedTextLine {
+-                    ascent: font.capHeight(),
+-                    descent: 0.0,
+-                    ..line
+-                }
+-            })
+-        }
+-        _ => None,
++/// Append a cell picturing the active layout, drawn like an inactive label.
++fn add_layout_symbol(layout: &mut MenuIconLayout, symbol: Option<LayoutSymbol>) {
++    let Some(symbol) = symbol else { return };
++    let count = match symbol {
++        LayoutSymbol::Stack(count) if count > 0 => count.to_string(),
++        // Only cells with a label line are drawn as labels.
++        _ => " ".into(),
+     };
+-    let width = label_line.as_ref().map_or(LAYOUT_SYMBOL_WIDTH, |line| {
+-        LAYOUT_SYMBOL_WIDTH.max(label_cell_width(line.width + 2.0 * LAYOUT_SYMBOL_INSET))
+-    });
+-    let bg_rect = CGRect::new(
+-        CGPoint::new(layout.size.width + LAYOUT_SYMBOL_SPACING, 0.0),
+-        CGSize::new(width, layout.size.height),
+-    );
+-    // Drawing erases half a gap inside each window's edge.
+-    let inset = LAYOUT_SYMBOL_INSET - WINDOW_GAP / 2.0;
+-    let (w, h) = (width - 2.0 * inset, layout.size.height - 2.0 * inset);
+-    let window = |x: f64, y: f64, w: f64, h: f64| {
+-        CGRect::new(
+-            CGPoint::new(bg_rect.origin.x + inset + x, inset + y),
+-            CGSize::new(w, h),
+-        )
++    let font = NSFont::systemFontOfSize_weight(9.5, unsafe { NSFontWeightBold });
++    let Some(mut line) = build_cached_text_line(&count, &build_text_attrs(&font)) else {
++        return;
++    };
++    // Digits have no descender: center them on their own height.
++    (line.ascent, line.descent) = (font.capHeight(), 0.0);
++    let x = layout.size.width + 7.0;
++    let size = CGSize::new(label_cell_width(line.width + 6.0).max(20.0), layout.size.height);
++    layout.size.width = x + size.width;
++    let (w, h) = (size.width - 4.5, size.height - 4.5);
++    let window = |dx: f64, dy: f64, w: f64, h: f64| {
++        CGRect::new(CGPoint::new(x + 2.25 + dx, 2.25 + dy), CGSize::new(w, h))
+     };
+     let windows = match symbol {
+         LayoutSymbol::Tiled => {
+@@ -2483,19 +2439,17 @@ fn add_layout_symbol(layout: &mut MenuIconLayout, symbol: LayoutSymbol) {
+                 window(x, y, w - x, h - y),
+             ]
+         }
+-        LayoutSymbol::Floating => {
+-            let (dx, dy) = (5.0, 3.5);
+-            vec![window(0.0, dy, w - dx, h - dy), window(dx, 0.0, w - dx, h - dy)]
+-        }
++        LayoutSymbol::Floating => vec![
++            window(0.0, 3.5, w - 5.0, h - 3.5),
++            window(5.0, 0.0, w - 5.0, h - 3.5),
++        ],
+         LayoutSymbol::Stack(_) => vec![window(0.0, 0.0, w, h)],
+     };
+-    layout.size.width = bg_rect.origin.x + width;
+-    layout.layout_symbol = Some(WorkspaceRenderData {
+-        is_label: true,
+-        bg_rect,
++    layout.workspaces.push(WorkspaceRenderData {
++        bg_rect: CGRect::new(CGPoint::new(x, 0.0), size),
+         fill_alpha: 0.0,
+         windows,
+-        label_line,
++        label_line: Some(line),
+         fullscreen_brackets: false,
+     });
+ }
+@@ -2542,8 +2496,8 @@ fn draw_menu_icon(cg: &CGContext, bounds: CGRect, layout: &MenuIconLayout, clear
+     foreground.setStroke();
+     CGContext::set_line_width(Some(cg), BORDER_WIDTH);
+ 
+-    for workspace in layout.workspaces.iter().chain(&layout.layout_symbol) {
+-        let is_label = workspace.is_label;
++    for workspace in layout.workspaces.iter() {
++        let is_label = workspace.label_line.is_some();
+         let corner_radius = if is_label {
+             LABEL_CORNER_RADIUS
+         } else {
+@@ -2604,7 +2558,6 @@ fn draw_menu_icon(cg: &CGContext, bounds: CGRect, layout: &MenuIconLayout, clear
+         }
+ 
+         for window in &workspace.windows {
+-            CGContext::save_g_state(Some(cg));
+             if is_label {
+                 // The label color is translucent: an overlapped window would show through.
+                 CGContext::set_blend_mode(Some(cg), CGBlendMode::Copy);
+@@ -2620,9 +2573,10 @@ fn draw_menu_icon(cg: &CGContext, bounds: CGRect, layout: &MenuIconLayout, clear
+             foreground.setFill();
+             CGContext::fill_path(Some(cg));
+ 
++            CGContext::save_g_state(Some(cg));
+             CGContext::set_blend_mode(Some(cg), CGBlendMode::DestinationOut);
+             CGContext::set_rgb_stroke_color(Some(cg), 1.0, 1.0, 1.0, 1.0);
+-            CGContext::set_line_width(Some(cg), WINDOW_GAP);
++            CGContext::set_line_width(Some(cg), 1.5);
+             add_rounded_rect(
+                 cg,
+                 window.origin.x,

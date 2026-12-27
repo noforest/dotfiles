@@ -1,0 +1,156 @@
+Follows the window that has the keyboard, not only the main window of its app.
+
+A dialog of a Qt app such as Okular takes the keyboard but never becomes the main window. When the
+pointer went from one to the other, Rift deactivated the wrong window: sometimes the focus did not
+move, though Rift believed it had, and the buttons of the dialog stayed grey.
+
+diff --git a/src/actor/app.rs b/src/actor/app.rs
+index 9f3cb2c..d6f9812 100644
+--- a/src/actor/app.rs
++++ b/src/actor/app.rs
+@@ -42,6 +42,7 @@ const kAXApplicationDeactivatedNotification: &str = "AXApplicationDeactivated";
+ const kAXApplicationHiddenNotification: &str = "AXApplicationHidden";
+ const kAXApplicationShownNotification: &str = "AXApplicationShown";
+ const kAXMainWindowChangedNotification: &str = "AXMainWindowChanged";
++const kAXFocusedWindowChangedNotification: &str = "AXFocusedWindowChanged";
+ const kAXWindowCreatedNotification: &str = "AXWindowCreated";
+ const kAXMenuOpenedNotification: &str = "AXMenuOpened";
+ const kAXMenuClosedNotification: &str = "AXMenuClosed";
+@@ -68,6 +69,7 @@ enum AxNotificationKind {
+     WindowMiniaturized,
+     WindowDeminiaturized,
+     TitleChanged,
++    FocusedWindowChanged,
+ }
+ 
+ const APP_NOTIFICATIONS: &[(AxNotificationKind, &str)] = &[
+@@ -91,6 +93,10 @@ const APP_NOTIFICATIONS: &[(AxNotificationKind, &str)] = &[
+         AxNotificationKind::MainWindowChanged,
+         kAXMainWindowChangedNotification,
+     ),
++    (
++        AxNotificationKind::FocusedWindowChanged,
++        kAXFocusedWindowChangedNotification,
++    ),
+     (AxNotificationKind::WindowCreated, kAXWindowCreatedNotification),
+     (AxNotificationKind::MenuOpened, kAXMenuOpenedNotification),
+     (AxNotificationKind::MenuClosed, kAXMenuClosedNotification),
+@@ -245,6 +251,7 @@ impl AxNotificationKind {
+             12 => Self::WindowMiniaturized,
+             13 => Self::WindowDeminiaturized,
+             14 => Self::TitleChanged,
++            15 => Self::FocusedWindowChanged,
+             _ => return None,
+         })
+     }
+@@ -265,6 +272,7 @@ impl AxNotificationKind {
+             Self::WindowMiniaturized => kAXWindowMiniaturizedNotification,
+             Self::WindowDeminiaturized => kAXWindowDeminiaturizedNotification,
+             Self::TitleChanged => kAXTitleChangedNotification,
++            Self::FocusedWindowChanged => kAXFocusedWindowChangedNotification,
+         }
+     }
+ }
+@@ -1747,7 +1755,7 @@ impl State {
+             }
+         }
+ 
+-        self.main_window = self.app.main_window().ok().and_then(|w| self.id(&w).ok());
++        self.main_window = self.active_window().ok().and_then(|w| self.id(&w).ok());
+         self.is_frontmost = self.app.frontmost().unwrap_or(false);
+ 
+         self.events_tx.send(Event::ApplicationLaunched {
+@@ -2082,7 +2090,7 @@ impl State {
+             AxNotificationKind::ApplicationShown => self.on_application_shown(),
+             AxNotificationKind::ApplicationActivated
+             | AxNotificationKind::ApplicationDeactivated => _ = self.on_ax_activation_changed(),
+-            AxNotificationKind::MainWindowChanged => {
++            AxNotificationKind::MainWindowChanged | AxNotificationKind::FocusedWindowChanged => {
+                 // `AXWindows` is filtered to the current macOS space, so using it as
+                 // a membership list here will incorrectly "destroy" windows that
+                 // merely live on another space. This fallback therefore only prunes
+@@ -2396,12 +2404,22 @@ impl State {
+         }
+     }
+ 
++    /// The known window with the keyboard, else the main window. Some dialogs, as those of Qt,
++    /// take the keyboard but never become the main window.
++    fn active_window(&self) -> Result<AXUIElement, AxError> {
++        self.app
++            .focused_window()
++            .ok()
++            .filter(|elem| self.id(elem).is_ok())
++            .map_or_else(|| self.app.main_window(), Ok)
++    }
++
+     fn on_main_window_changed(
+         &mut self,
+         quiet_if: Option<WindowId>,
+         allow_register: bool,
+     ) -> Option<WindowId> {
+-        let elem = match trace("main_window", &self.app, || self.app.main_window()) {
++        let elem = match trace("main_window", &self.app, || self.active_window()) {
+             Ok(elem) => elem,
+             Err(e) => {
+                 if self.windows.is_empty() {
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 08f96e7..3c6974b 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -1664,6 +1664,13 @@ impl Reactor {
+         {
+             event = Event::WindowServerFocusChanged(window, space, at);
+         }
++        // A panel Rift does not manage has the keyboard: its app keeps its window.
++        if let Event::ApplicationMainWindowChanged(_, Some(window), _) = event
++            && self.windows.contains_window(window)
++            && !self.windows.is_admitted(window)
++        {
++            return Ok(());
++        }
+         self.main_window_tracker.resolve_in_place(&mut event, self.focus.target());
+         let previous_native_focus = self.main_window_tracker.window_server_focus();
+         let raised_window = self.main_window_tracker.handle_event(&event);
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index b230e15..334196b 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -8294,6 +8294,20 @@ fn a_window_focused_in_place_stays_main_when_its_app_confirms_it() {
+     }
+ }
+ 
++#[test]
++fn a_panel_rift_does_not_manage_leaves_its_app_its_window() {
++    let (behind, front) = (WindowId::new(1, 1), WindowId::new(1, 2));
++    let (_apps, mut reactor, _space) = overlapping_siblings(false);
++    let main = |reactor: &Reactor| reactor.main_window_tracker.app_main_window(1);
++    reactor.handle_event(Event::ApplicationMainWindowChanged(1, Some(behind), Quiet::No));
++    assert_eq!(main(&reactor), Some(behind));
++
++    reactor.windows.window_mut(front).unwrap().is_manageable = false;
++    assert!(!reactor.windows.is_admitted(front));
++    reactor.handle_event(Event::ApplicationMainWindowChanged(1, Some(front), Quiet::No));
++    assert_eq!(main(&reactor), Some(behind));
++}
++
+ #[test]
+ fn explicit_actions_raise_a_float_that_a_hover_already_focused() {
+     let (behind, front) = (WindowId::new(1, 1), WindowId::new(1, 2));
+diff --git a/src/sys/axuielement.rs b/src/sys/axuielement.rs
+index f4efdd0..cac220e 100644
+--- a/src/sys/axuielement.rs
++++ b/src/sys/axuielement.rs
+@@ -293,6 +293,13 @@ impl AXUIElement {
+         Ok(AXUIElement::new(element))
+     }
+ 
++    /// The window with the keyboard, which can be a dialog in front of the main window.
++    pub fn focused_window(&self) -> Result<AXUIElement> {
++        let value = self.copy_required_attribute("AXFocusedWindow")?;
++        let element = self.downcast::<RawAXUIElement>(value)?;
++        Ok(AXUIElement::new(element))
++    }
++
+     /// Whether this element is the "main" window (AXMain).
+     ///
+     /// This is primarily used by developer tooling and may not be supported by all elements.

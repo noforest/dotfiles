@@ -1,0 +1,313 @@
+Keeps the other floating windows in front when one closes.
+
+Closing a floating window gave focus to a tile, which could then cover the floating
+windows left. The frontmost of them takes focus instead.
+
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 691ee37..8b4382d 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -1727,15 +1727,26 @@ impl Reactor {
+                     // changes still wait for the app thread's resolved activation.
+                     // Leaving a window that is gone (closed, minimized) is macOS
+                     // picking a successor, not the user asking to go there.
+-                    if previous_native_focus.is_some_and(|previous| {
+-                        previous.pid == window.pid
+-                            && previous != window
++                    let previous = previous_native_focus.filter(|&previous| {
++                        previous != window
+                             && self.windows.contains_window(previous)
+                             && !self.windows.is_temporarily_unavailable(previous)
+-                    }) {
+-                        if self.auto_switch_to_window_workspace(changes, Some(window)) {
+-                            return Ok(());
+-                        }
++                    });
++                    if previous.is_some_and(|previous| previous.pid == window.pid)
++                        && self.auto_switch_to_window_workspace(changes, Some(window))
++                    {
++                        return Ok(());
++                    }
++                    // macOS can focus a tile before Rift hears that the float it left closed.
++                    let engine = &self.layout_manager.layout_engine;
++                    if let Some(previous) = previous
++                        && engine.is_window_floating(previous)
++                        && !engine.is_window_floating(window)
++                        && self.is_ordered_out(previous)
++                        && let Some(float) = self.top_float(reported_space, previous)
++                    {
++                        self.refocus_state = RefocusState::Pending(reported_space, Some(float));
++                        return Ok(());
+                     }
+                 }
+                 if self.layout_manager.layout_engine.focused_window() == Some(window) {
+@@ -5461,6 +5472,13 @@ impl Reactor {
+         true
+     }
+ 
++    fn is_ordered_out(&self, window: WindowId) -> bool {
++        self.windows
++            .window(window)
++            .and_then(|state| state.info.sys_id)
++            .is_none_or(|id| window_server::window_ordered_in(id) == Some(false))
++    }
++
+     fn capture_auto_switch_rollback(
+         &self,
+         space: SpaceId,
+@@ -5718,11 +5736,11 @@ impl Reactor {
+             if let Some((space, window)) = changes.fallback_focus {
+                 self.refocus_state = RefocusState::None;
+                 (space, window, true)
+-            } else if let RefocusState::Pending(space) = self.refocus_state {
++            } else if let RefocusState::Pending(space, window) = self.refocus_state {
+                 self.refocus_state = RefocusState::None;
+                 (
+                     space,
+-                    self.layout_manager.layout_engine.selected_window(space),
++                    window.or_else(|| self.layout_manager.layout_engine.selected_window(space)),
+                     false,
+                 )
+             } else {
+@@ -5753,13 +5771,11 @@ impl Reactor {
+             }
+         }
+         if let Some(window) = window {
+-            if workspace_switch {
+-                self.layout_manager.layout_engine.commit_workspace_focus(
+-                    &mut self.windows,
+-                    space,
+-                    Some(window),
+-                );
+-            }
++            self.layout_manager.layout_engine.commit_workspace_focus(
++                &mut self.windows,
++                space,
++                Some(window),
++            );
+             if !workspace_switch || self.main_window() != Some(window) {
+                 self.stage_layout_focus(changes, Vec::new(), window, Quiet::Yes);
+             }
+@@ -5980,7 +5996,7 @@ impl Reactor {
+             || self.layout_manager.layout_engine.focused_window() == Some(window_id))
+             && self.window_in_non_active_workspace(space, window_id)
+         {
+-            self.refocus_state = RefocusState::Pending(space);
++            self.refocus_state = RefocusState::Pending(space, None);
+         }
+     }
+ 
+@@ -5998,23 +6014,25 @@ impl Reactor {
+     }
+ 
+     fn prepare_refocus_before_removal(&mut self, event: &LayoutEvent) {
+-        if !matches!(event, LayoutEvent::AppClosed(_) | LayoutEvent::WindowRemoved(_)) {
+-            return;
+-        }
+-        let focused = self.layout_manager.layout_engine.focused_window().or_else(|| {
++        let departs = |wid: &WindowId| match event {
++            LayoutEvent::AppClosed(pid) => wid.pid == *pid,
++            LayoutEvent::WindowRemoved(removed) => wid == removed,
++            _ => false,
++        };
++        let engine = &self.layout_manager.layout_engine;
++        let focused = engine.focused_window().or_else(|| {
+             // AX suspension clears current focus before authoritative removal arrives.
+             // Use workspace history without visibility filtering: the departing window
+             // may already be ordered out or absent from the window store.
++            // It can miss floats, so check the last focused float first.
++            if let Some(float) = engine.last_floating_focus().filter(departs) {
++                return Some(float);
++            }
+             let space = self.workspace_command_space()?;
+-            let workspaces = self.layout_manager.layout_engine.workspaces();
++            let workspaces = engine.workspaces();
+             workspaces.last_focused_window(space, workspaces.active_workspace(space)?)
+         });
+-        let removed_focus = match event {
+-            LayoutEvent::AppClosed(pid) => focused.filter(|wid| wid.pid == *pid),
+-            LayoutEvent::WindowRemoved(wid) if focused == Some(*wid) => focused,
+-            _ => None,
+-        };
+-        if let Some(wid) = removed_focus
++        if let Some(wid) = focused.filter(departs)
+             && let Some(space) = self
+                 .layout_manager
+                 .layout_engine
+@@ -6048,10 +6066,29 @@ impl Reactor {
+                     return;
+                 }
+             }
+-            self.refocus_state = RefocusState::Pending(space);
++            // Focusing a tile can raise it over the other floating windows.
++            let next_float = engine.is_window_floating(wid).then(|| self.top_float(space, wid));
++            self.refocus_state = RefocusState::Pending(space, next_float.flatten());
+         }
+     }
+ 
++    /// The frontmost floating window of the active workspace, other than `except`.
++    fn top_float(&self, space: SpaceId, except: WindowId) -> Option<WindowId> {
++        let engine = &self.layout_manager.layout_engine;
++        if engine.active_layout_mode_at(space) == crate::common::config::LayoutMode::Floating {
++            return None;
++        }
++        window_server::space_window_list_for_connection(&[space.get()], 0, false)
++            .into_iter()
++            .filter_map(|id| self.windows.tracked_window_id(WindowServerId::new(id)))
++            .find(|&wid| {
++                wid != except
++                    && engine.is_window_floating(wid)
++                    && self.windows.can_place_window(wid)
++                    && self.is_workspace_focus_candidate(space, wid)
++            })
++    }
++
+     #[instrument(skip(self))]
+     fn clear_menu_state_for_pid(&mut self, pid: pid_t) {
+         if matches!(self.menu_state, MenuState::Open(owner) if owner == pid) {
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index b8a221f..e6ddd0f 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -5933,7 +5933,7 @@ fn pending_removal_refocus_during_auto_switch_uses_workspace_selection() {
+     reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, window));
+     let (raise_tx, mut raise_rx) = actor::channel();
+     reactor.focus_plans = Some(raise_tx);
+-    reactor.refocus_state = RefocusState::Pending(space);
++    reactor.refocus_state = RefocusState::Pending(space, None);
+     reactor
+         .workspace_switch_manager
+         .start_workspace_switch(space, WorkspaceSwitchOrigin::Auto);
+@@ -7476,6 +7476,83 @@ fn focusing_a_tile_keeps_floating_windows_above_it() {
+     assert!(below_a_sibling.is_none());
+ }
+ 
++#[test]
++fn closing_a_focused_float_focuses_the_next_float_instead_of_a_tile() {
++    let (tile, next, closed) = (WindowId::new(1, 1), WindowId::new(2, 1), WindowId::new(3, 1));
++    for case in [
++        "destroyed",
++        "suspended first",
++        "app quit",
++        "tile app activated first",
++        "tile focused first",
++        "tile clicked",
++    ] {
++        for floating in [true, false] {
++            let (mut apps, mut reactor) = test_context();
++            let space = SpaceId::new(1);
++            let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++            apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
++            for window in [next, closed] {
++                let id = WindowServerId::new(window.pid as u32 * 10_000 + 1);
++                let info = make_window_info(screen, Some(id), "Other", None);
++                apps.make_app_and_settle(&mut reactor, window.pid, vec![info]);
++                reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, window));
++                if floating || window == next {
++                    reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
++                }
++            }
++            apps.simulate_until_quiet(&mut reactor);
++            reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, tile));
++            reactor.handle_event(Event::ApplicationGloballyActivated(closed.pid));
++            reactor.handle_event(Event::WindowServerFocusChanged(closed, space, None));
++            let (raise_tx, mut raise_rx) = actor::channel();
++            reactor.focus_plans = Some(raise_tx);
++
++            let order = [closed, tile, next].map(|wid| reactor.test_window_server_id(wid).as_u32());
++            window_server::set_space_window_list_for_connection_override(Some(order.to_vec()));
++            match case {
++                "destroyed" => reactor.handle_event(Event::WindowDestroyed(closed)),
++                "suspended first" => {
++                    let wsid = reactor.test_window_server_id(closed);
++                    reactor.handle_event(Event::WindowInvalidated(
++                        closed,
++                        super::WindowInvalidationSource::AxDestroyedNotification,
++                    ));
++                    reactor.handle_event(Event::WindowClosed(wsid));
++                }
++                "tile focused first" | "tile clicked" => {
++                    let id = reactor.test_window_server_id(closed);
++                    let clicked = case == "tile clicked";
++                    window_server::set_window_ordered_in_override(id, Some(clicked));
++                    reactor.handle_event(Event::ApplicationGloballyActivated(tile.pid));
++                    reactor.handle_event(Event::WindowServerFocusChanged(tile, space, None));
++                    window_server::set_window_ordered_in_override(id, None);
++                    if !clicked {
++                        reactor.handle_event(Event::ApplicationThreadTerminated(closed.pid));
++                    }
++                }
++                _ => {
++                    if case != "app quit" {
++                        reactor.handle_event(Event::ApplicationGloballyActivated(tile.pid));
++                    }
++                    reactor.handle_event(Event::ApplicationThreadTerminated(closed.pid));
++                }
++            }
++            window_server::set_space_window_list_for_connection_override(None);
++
++            let focused: Vec<_> = std::iter::from_fn(|| raise_rx.try_recv().ok())
++                .filter_map(|(_, plan)| Some(plan.focus_window?.0))
++                .collect();
++            let expected = match case {
++                "tile clicked" => vec![],
++                "tile focused first" if !floating => vec![],
++                _ => vec![if floating { next } else { tile }],
++            };
++            assert_eq!(focused, expected, "{case}, floating: {floating}");
++        }
++    }
++}
++
+ #[test]
+ fn hovering_a_tile_never_covers_part_of_a_float_or_dialog_of_its_app() {
+     for (dialog, beside) in [(false, false), (true, false), (false, true), (true, true)] {
+diff --git a/src/actor/reactor/window_lifecycle.rs b/src/actor/reactor/window_lifecycle.rs
+index f92993e..5f016d2 100644
+--- a/src/actor/reactor/window_lifecycle.rs
++++ b/src/actor/reactor/window_lifecycle.rs
+@@ -433,7 +433,7 @@ impl Reactor {
+             && self.activation_window(window.pid) == Some(window)
+             && !self.auto_switch_to_window_workspace(changes, Some(window))
+         {
+-            self.refocus_state = RefocusState::Pending(space);
++            self.refocus_state = RefocusState::Pending(space, None);
+         }
+     }
+ 
+@@ -510,7 +510,7 @@ impl Reactor {
+         // Rejoin the tree even while the owner is dormant; arrange only a visible one.
+         self.reconcile_window_membership(changes, window, Some(target));
+         if available {
+-            self.refocus_state = RefocusState::Pending(target);
++            self.refocus_state = RefocusState::Pending(target, None);
+             changes.arrange(Some(target), Presentation::Animated);
+             changes.refresh_ffm = true;
+         }
+diff --git a/src/layout_engine/engine.rs b/src/layout_engine/engine.rs
+index d9ba2c4..c80e409 100644
+--- a/src/layout_engine/engine.rs
++++ b/src/layout_engine/engine.rs
+@@ -303,6 +303,8 @@ pub(crate) struct WorkspaceLayoutQuerySnapshot {
+ impl LayoutEngine {
+     pub fn focused_window(&self) -> Option<WindowId> { self.focused_window }
+ 
++    pub(crate) fn last_floating_focus(&self) -> Option<WindowId> { self.floating.last_focus() }
++
+     pub(crate) fn apply_window_drop(
+         &mut self,
+         request: crate::layout_engine::WindowDropRequest,
+diff --git a/src/model/reactor.rs b/src/model/reactor.rs
+index 36474c5..4ae5f35 100644
+--- a/src/model/reactor.rs
++++ b/src/model/reactor.rs
+@@ -55,7 +55,8 @@ pub enum StaleCleanupState {
+ #[derive(Debug, Clone, PartialEq)]
+ pub enum RefocusState {
+     None,
+-    Pending(SpaceId),
++    /// The space, and the window to prefer over its selected tile.
++    Pending(SpaceId, Option<WindowId>),
+ }
+ 
+ #[derive(Debug)]

@@ -1,0 +1,391 @@
+Keeps floating windows floating, and in front of the tiles.
+
+- Going to the floating layout and back tiled every window, even those a rule floats. They
+  now float again and come back in front.
+- A tile opened on an empty workspace, right after a floating window, stayed in front of it.
+
+diff --git a/src/actor/reactor/events/command.rs b/src/actor/reactor/events/command.rs
+index 3d6f051..2551708 100644
+--- a/src/actor/reactor/events/command.rs
++++ b/src/actor/reactor/events/command.rs
+@@ -65,10 +65,15 @@ impl Reactor {
+             _ => command_space,
+         };
+         let workspace_layout = matches!(cmd, LayoutCommand::SetWorkspaceLayout { .. });
+-        let to_floating_layout = matches!(
+-            cmd,
+-            LayoutCommand::SetWorkspaceLayout { mode: LayoutMode::Floating, .. }
+-        );
++        let from_floating_layout = workspace_layout
++            && command_space.is_some_and(|space| {
++                self.layout_manager.layout_engine.active_layout_mode_at(space)
++                    == LayoutMode::Floating
++            });
++        let new_layout = match cmd {
++            LayoutCommand::SetWorkspaceLayout { mode, .. } => Some(mode),
++            _ => None,
++        };
+         let workspace_create = matches!(cmd, LayoutCommand::CreateWorkspace);
+         info!(?cmd);
+         let moves_workspace_membership = matches!(cmd, LayoutCommand::MoveWindowToWorkspace { .. });
+@@ -283,9 +288,17 @@ impl Reactor {
+             self.refocus_state = RefocusState::Pending(space, next_float.flatten());
+         }
+         self.reconcile_layout_response(changes, response, fallback);
+-        if to_floating_layout && let Some(plan) = &mut changes.focus {
++        if new_layout == Some(LayoutMode::Floating)
++            && let Some(plan) = &mut changes.focus
++        {
+             // Its windows overlap: only the user reorders them.
+             plan.in_place = true;
++        } else if from_floating_layout
++            && let Some(space) = command_space
++            && let Some(plan) = &mut changes.focus
++        {
++            // Tiles could be in front of the floats there.
++            self.plan_floats_in_front(plan, space, new_layout == Some(LayoutMode::Stack));
+         }
+         if is_move_node {
+             changes.post_arrange_mouse_warp = post_arrange_mouse_warp;
+diff --git a/src/actor/reactor/focus.rs b/src/actor/reactor/focus.rs
+index 2f3300b..aa142ec 100644
+--- a/src/actor/reactor/focus.rs
++++ b/src/actor/reactor/focus.rs
+@@ -639,6 +639,33 @@ impl Reactor {
+         );
+     }
+ 
++    /// Have `plan` bring all floats in front in their order, and the tile it focuses below them
++    /// if `raise_tile`.
++    pub(super) fn plan_floats_in_front(
++        &mut self,
++        plan: &mut FocusPlan,
++        space: SpaceId,
++        raise_tile: bool,
++    ) {
++        let Some((window, _)) = plan.focus_window else { return };
++        let mut order: Vec<_> = self.floats(space).collect();
++        if order.is_empty() {
++            return;
++        }
++        order.reverse();
++        self.focus.restack = order.clone();
++        // Focusing a window for nothing would make some apps raise it again.
++        let focused = self.focus.pending().is_none() && self.main_window() == Some(window);
++        if focused && !order.iter().any(|&float| float != window && float.pid == window.pid) {
++            plan.focus_window = None;
++        }
++        if raise_tile && !order.contains(&window) {
++            order.insert(0, window);
++        }
++        plan.raise_windows = order.chunk_by(|a, b| a.pid == b.pid).map(<[_]>::to_vec).collect();
++        plan.in_place = true;
++    }
++
+     /// Whether raising `window` would cover another window, or put a tile above a float.
+     fn is_behind_another(&self, window: WindowId, space: SpaceId) -> bool {
+         let engine = &self.layout_manager.layout_engine;
+diff --git a/src/actor/reactor/tests/focus_sequences.rs b/src/actor/reactor/tests/focus_sequences.rs
+index b815f19..c043562 100644
+--- a/src/actor/reactor/tests/focus_sequences.rs
++++ b/src/actor/reactor/tests/focus_sequences.rs
+@@ -2,7 +2,7 @@
+ //! report late and in any order, then checks what the user sees: focus, order, places.
+ //! `RIFT_SEQUENCES=<seeds>` plays more of them.
+ 
+-use std::collections::BTreeMap;
++use std::collections::{BTreeMap, BTreeSet};
+ use std::panic::{AssertUnwindSafe, catch_unwind};
+ 
+ use test_log::test;
+@@ -95,6 +95,10 @@ struct Sim {
+     raising: Option<WindowId>,
+     raised: Option<WindowId>,
+     workspace: BTreeMap<WindowId, usize>,
++    /// Whether each window floats when its workspace tiles the others.
++    floating: BTreeMap<WindowId, bool>,
++    /// Windows a rule floats: made tiled by hand, they can float again when it is applied again.
++    ruled: BTreeSet<WindowId>,
+     active: usize,
+     left: BTreeMap<usize, Left>,
+     settled: bool,
+@@ -143,6 +147,8 @@ impl Sim {
+             raising: None,
+             raised: None,
+             workspace: BTreeMap::new(),
++            floating: BTreeMap::new(),
++            ruled: BTreeSet::new(),
+             active: 0,
+             left: BTreeMap::new(),
+             settled: true,
+@@ -419,6 +425,10 @@ impl Sim {
+         window_server::set_window_ordered_in_override(id, Some(true));
+         self.frames.windows.insert(window, TestWindowState { frame, ..Default::default() });
+         self.workspace.insert(window, self.active);
++        self.floating.insert(window, floating);
++        if floating {
++            self.ruled.insert(window);
++        }
+         // Before the app reports it, or the made-up owner in tests would refuse the window.
+         window_server_appeared(&mut self.reactor, id, SpaceId::new(1), SpaceEventKind::User);
+         if new {
+@@ -507,6 +517,11 @@ impl Sim {
+                 target = self.reactor.layout_manager.layout_engine.focused_window();
+             }
+             ToggleFloat => {
++                let engine = &self.reactor.layout_manager.layout_engine;
++                if engine.active_layout_mode_at(SpaceId::new(1)) != LayoutMode::Floating {
++                    let window = focused.unwrap();
++                    self.floating.insert(window, !self.floats(window));
++                }
+                 self.command(LayoutCommand::ToggleWindowFloating);
+                 target = focused;
+             }
+@@ -618,6 +633,14 @@ impl Sim {
+                 return Err(format!("R4 {window:?} visible: {visible}, {:?}", self.frame(window)));
+             }
+         }
++        let floating_layout = engine.active_layout_mode_at(space) == LayoutMode::Floating;
++        for &window in &shown {
++            let floats = self.floats(window);
++            let expected = floating_layout || self.floating[&window];
++            if floats != expected && !(floats && self.ruled.contains(&window)) {
++                return Err(format!("R7 {window:?} floats: {floats}"));
++            }
++        }
+         if !shown.is_empty() {
+             let (rift, main) = (engine.focused_window(), self.reactor.main_window());
+             let right = target.map_or_else(
+@@ -635,7 +658,6 @@ impl Sim {
+         if self.raised.is_some() && !(settled && matches!(action, Hover(_))) {
+             return Ok(());
+         }
+-        let floating_layout = engine.active_layout_mode_at(space) == LayoutMode::Floating;
+         let chosen = match action {
+             // Every window floats there already: the command does nothing.
+             ToggleFloat if floating_layout => None,
+@@ -672,9 +694,11 @@ impl Sim {
+             _ if !settled => return Ok(()),
+             _ => before,
+         };
+-        // A new tile puts the floats back above every tile, even one clicked over them.
++        // A new tile puts the floats back above every tile, even one clicked over them. So does
++        // leaving the floating layout, where they were all alike.
+         let new_tile = matches!(action, Open(..) | ToggleFloat)
+-            && target.is_some_and(|target| !self.floats(target));
++            && target.is_some_and(|target| !self.floats(target))
++            || matches!(action, Layout(_)) && !floating_layout;
+         let place = |window| expected.iter().position(|&w| w == window && chosen != Some(w));
+         for &window in &shown {
+             for front in self.above(window) {
+@@ -772,6 +796,46 @@ fn a_new_tile_stays_in_front_while_a_menu_is_open_or_once_another_window_has_foc
+     }
+ }
+ 
++#[test]
++fn a_float_opened_with_two_tiles_on_an_empty_workspace_stays_above_them() {
++    // Its app loses the focus before it reports its window, so Rift knows of no focus yet.
++    for salt in 1..40 {
++        // Other windows are on another workspace. The second app would raise its own.
++        let mut sim = play(1, &[Open(false, 0), Open(false, 0), Switch(1)]);
++        sim.rng = Rng(salt);
++        let float = sim.open(true, 0);
++        let tiles = [sim.open(false, 0), sim.open(false, 0)];
++        sim.settle().unwrap();
++        window_server::set_space_window_list_for_connection_override(None);
++        assert_eq!(sim.shown(), [float, tiles[1], tiles[0]], "salt {salt}");
++        assert_eq!(sim.key, Some(tiles[1]), "salt {salt}");
++    }
++}
++
++#[test]
++fn floats_stay_floats_and_in_front_after_the_floating_layout() {
++    let (float, tile) = (Open(true, 0), Open(false, 0));
++    let (floating, tiled) = (Layout(LayoutMode::Floating), Layout(LayoutMode::MasterStack));
++    for actions in [
++        // By a rule, then by hand.
++        &[float, tile, floating, tiled][..],
++        &[tile, tile, ToggleFloat, floating, tiled],
++        // Opened there, or made floating again by hand after that.
++        &[floating, float, tile, tiled],
++        &[float, floating, tiled, ToggleFloat, floating, tiled],
++        // Moved to a workspace that tiles, and to one that does not.
++        &[tile, floating, float, Move(1), Switch(1)],
++        &[Switch(1), floating, Switch(0), tile, float, Move(1), Switch(1), tiled],
++        // A tile was clicked over the float.
++        &[float, tile, floating, Click(1), Click(1), tiled],
++    ] {
++        let sim = play(1, actions);
++        let shown = sim.shown();
++        let first_tile = shown.iter().position(|w| !sim.floating[w]).unwrap_or(shown.len());
++        assert!(shown[first_tile..].iter().all(|w| !sim.floating[w]), "{actions:?}: {shown:?}");
++    }
++}
++
+ #[test]
+ fn a_hovered_tile_made_floating_comes_in_front() {
+     // The salt sets the order in which the threads report.
+diff --git a/src/actor/reactor/window_lifecycle.rs b/src/actor/reactor/window_lifecycle.rs
+index 80054fd..1014dac 100644
+--- a/src/actor/reactor/window_lifecycle.rs
++++ b/src/actor/reactor/window_lifecycle.rs
+@@ -463,10 +463,8 @@ impl Reactor {
+         {
+             self.mark_urgent(changes, window);
+         }
+-        // Without any focus, Rift is starting and only finds the window.
+         let engine = &self.layout_manager.layout_engine;
+         if effects.source_workspace.is_none()
+-            && engine.focused_window().is_some()
+             && let Some(space) = self.assigned_space_for_window_id(window)
+             && !self.window_in_non_active_workspace(space, window)
+         {
+diff --git a/src/layout_engine/engine.rs b/src/layout_engine/engine.rs
+index 51d026d..f7c3a4d 100644
+--- a/src/layout_engine/engine.rs
++++ b/src/layout_engine/engine.rs
+@@ -658,8 +658,20 @@ impl LayoutEngine {
+ 
+         if current_mode == LayoutMode::Floating || mode == LayoutMode::Floating {
+             for &wid in &window_order {
+-                self.floating.remove_floating(wid);
+                 self.floating_positions.remove_window(wid);
++                if mode == LayoutMode::Floating {
++                    self.floating.set_aside(wid);
++                } else if self.floating.floats_outside_layout(wid) {
++                    // It stays where it is.
++                    if let LayoutSystemKind::Floating(system) =
++                        &self.workspaces[workspace_id].layout_system
++                        && let Some(frame) = system.frame(wid)
++                    {
++                        self.floating_positions.store(workspace_id, wid, frame);
++                    }
++                    self.floating.add_floating(wid);
++                    self.floating.add_active(space, wid.pid, wid);
++                }
+             }
+         }
+         window_order.retain(|wid| !self.floating.is_floating(*wid));
+@@ -1687,7 +1699,7 @@ impl LayoutEngine {
+             self.workspaces[assigned_workspace].layout_system,
+             LayoutSystemKind::Floating(_)
+         ) {
+-            self.floating.remove_floating(wid);
++            self.floating.set_aside(wid);
+         }
+         let should_be_floating = self.floating.is_floating(wid);
+         let resumed = self.workspaces[assigned_workspace]
+@@ -2179,7 +2191,7 @@ impl LayoutEngine {
+                     self.workspaces[target_workspace].layout_system,
+                     LayoutSystemKind::Floating(_)
+                 ) {
+-                    self.floating.remove_floating(wid);
++                    self.floating.set_aside(wid);
+                 }
+                 let should_float = self.floating.is_floating(wid);
+                 let relocated = source_workspace
+@@ -3863,9 +3875,9 @@ impl LayoutEngine {
+         window: WindowId,
+         policy: WindowRelocation,
+     ) -> bool {
+-        let Some(source_workspace) = self.workspaces.workspaces.get(source) else {
++        if !self.workspaces.workspaces.contains_key(source) {
+             return false;
+-        };
++        }
+         let Some(target_workspace) = self.workspaces.workspaces.get(destination) else {
+             return false;
+         };
+@@ -3880,8 +3892,6 @@ impl LayoutEngine {
+             return false;
+         }
+ 
+-        let source_floating_layout =
+-            matches!(source_workspace.layout_system, LayoutSystemKind::Floating(_));
+         let target_floating_layout =
+             matches!(target_workspace.layout_system, LayoutSystemKind::Floating(_));
+         let directional = match policy {
+@@ -3891,9 +3901,10 @@ impl LayoutEngine {
+         let preserve_floating = observed || matches!(policy, WindowRelocation::Drop(_));
+         let was_floating = if preserve_floating {
+             self.is_window_floating(window)
+-        } else {
++        } else if directional.is_some() {
+             self.floating.is_floating(window)
+-                && (directional.is_some() || !(source_floating_layout || target_floating_layout))
++        } else {
++            self.floating.floats_outside_layout(window) && !target_floating_layout
+         };
+         let target_layout = self.workspaces.active_layout(space, destination);
+         if (directional.is_some() && target_layout.is_none())
+@@ -3924,6 +3935,8 @@ impl LayoutEngine {
+                     }
+                     self.workspaces[destination].layout_system.update(WindowChange::Remove(window));
+                 }
++            } else if target_floating_layout {
++                self.floating.set_aside(window);
+             } else {
+                 self.floating.remove_floating(window);
+             }
+diff --git a/src/layout_engine/floating.rs b/src/layout_engine/floating.rs
+index c25e350..89d5ffa 100644
+--- a/src/layout_engine/floating.rs
++++ b/src/layout_engine/floating.rs
+@@ -13,6 +13,9 @@ pub(crate) enum FloatingFullscreenKind {
+ #[derive(Serialize, Deserialize, Default)]
+ pub(crate) struct FloatingManager {
+     floating_windows: BTreeSet<WindowId>,
++    /// Windows of the floating layout, where all float, that float in the other layouts too.
++    #[serde(skip)]
++    set_aside: HashSet<WindowId>,
+     #[serde(skip)]
+     active_floating_windows: HashMap<SpaceId, HashMap<pid_t, HashSet<WindowId>>>,
+     last_floating_focus: Option<WindowId>,
+@@ -46,11 +49,26 @@ impl FloatingManager {
+     }
+ 
+     pub(crate) fn add_floating(&mut self, window_id: WindowId) {
++        self.set_aside.remove(&window_id);
+         self.floating_windows.insert(window_id);
+     }
+ 
++    /// The floating layout takes over `window_id`, which floats again once it leaves that layout.
++    pub(crate) fn set_aside(&mut self, window_id: WindowId) {
++        if self.floats_outside_layout(window_id) {
++            self.remove_floating(window_id);
++            self.set_aside.insert(window_id);
++        }
++    }
++
++    /// Whether `window_id` floats in the layouts that tile the others.
++    pub(crate) fn floats_outside_layout(&self, window_id: WindowId) -> bool {
++        self.is_floating(window_id) || self.set_aside.contains(&window_id)
++    }
++
+     pub(crate) fn remove_floating(&mut self, window_id: WindowId) {
+         self.floating_windows.remove(&window_id);
++        self.set_aside.remove(&window_id);
+         self.fullscreen_windows.remove(&window_id);
+         self.remove_active_entries(window_id);
+         if self.last_floating_focus == Some(window_id) {
+@@ -115,6 +133,12 @@ impl FloatingManager {
+             self.floating_windows.insert(to);
+         }
+ 
++        let was_aside = self.set_aside.remove(&from);
++        self.set_aside.remove(&to);
++        if was_aside {
++            self.set_aside.insert(to);
++        }
++
+         let fullscreen = self.fullscreen_windows.remove(&from);
+         self.fullscreen_windows.remove(&to);
+         if let Some(k) = fullscreen {
+@@ -163,6 +187,7 @@ impl FloatingManager {
+ 
+     pub(crate) fn remove_all_for_pid(&mut self, pid: pid_t) {
+         let _ = self.floating_windows.remove_all_for_pid(pid);
++        self.set_aside.retain(|w| w.pid != pid);
+ 
+         self.fullscreen_windows.retain(|w, _| w.pid != pid);
+ 

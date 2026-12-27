@@ -1,0 +1,563 @@
+Highlights the tag of an app that comes forward from another tag, as dwm does.
+
+With auto_switch_workspace_on_activation = false, opening an app that already runs
+stays on the current tag, which keeps the keyboard. The tag of the app is highlighted
+in the menu bar until it is shown.
+
+diff --git a/rift.default.toml b/rift.default.toml
+index 09e3f46..583a21e 100644
+--- a/rift.default.toml
++++ b/rift.default.toml
+@@ -40,7 +40,8 @@ mouse_hides_on_focus = true
+ #focus_follows_mouse_disable_hotkey = "Fn"
+ 
+ # Follow app activation and same-app window focus to another workspace.
+-# Disable this to keep the current workspace when focus changes.
++# Disable this to keep the current workspace and focus, and highlight the other
++# workspace in the menu bar instead.
+ auto_switch_workspace_on_activation = true
+ 
+ # Prevent certain apps from stealing focus/causing workspace switches
+diff --git a/src/actor/menu_bar.rs b/src/actor/menu_bar.rs
+index a0e8211..1708f59 100644
+--- a/src/actor/menu_bar.rs
++++ b/src/actor/menu_bar.rs
+@@ -27,6 +27,7 @@ pub struct Workspace {
+     pub name: String,
+     pub layout_mode: String,
+     pub is_active: bool,
++    pub is_urgent: bool,
+     pub window_count: usize,
+     pub windows: Vec<CGRect>,
+     pub has_fullscreen: bool,
+@@ -428,6 +429,7 @@ pub(crate) fn sig(update: &Update) -> u64 {
+             workspace.name.hash(&mut hash);
+             workspace.layout_mode.hash(&mut hash);
+             workspace.is_active.hash(&mut hash);
++            workspace.is_urgent.hash(&mut hash);
+             workspace.window_count.hash(&mut hash);
+             workspace.has_fullscreen.hash(&mut hash);
+             workspace.windows.len().hash(&mut hash);
+@@ -457,6 +459,7 @@ mod tests {
+             name: "main".to_string(),
+             layout_mode: layout_mode.to_string(),
+             is_active: true,
++            is_urgent: false,
+             window_count: 1,
+             windows: Vec::new(),
+             has_fullscreen: false,
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 8b4382d..d384165 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -427,6 +427,8 @@ pub struct Reactor {
+     stale_cleanup_state: StaleCleanupState,
+     refocus_state: RefocusState,
+     suppress_auto_workspace_switch_until_input: bool,
++    /// Windows that came forward on a hidden workspace, until it is shown.
++    urgent_windows: HashSet<WindowId>,
+     pending_space_change: Option<ForwardedSpaceState>,
+     transient_focus: transient_focus::TransientFocusGuard,
+     active_spaces: HashSet<SpaceId>,
+@@ -548,6 +550,7 @@ impl Reactor {
+             stale_cleanup_state: StaleCleanupState::Enabled,
+             refocus_state: RefocusState::None,
+             suppress_auto_workspace_switch_until_input: false,
++            urgent_windows: HashSet::default(),
+             pending_space_change: None,
+             spaces_tx: None,
+             topology_guard: Default::default(),
+@@ -3034,6 +3037,16 @@ impl Reactor {
+                 changes.arrange(space, policy).layout_changed |= changed;
+             }
+         }
++        let marked = self.urgent_windows.len();
++        let workspaces = self.layout_manager.layout_engine.workspaces();
++        self.urgent_windows.retain(|&window| {
++            self.windows.workspace_for_window(window).is_some_and(|id| {
++                workspaces
++                    .workspace_space(id)
++                    .is_some_and(|space| workspaces.active_workspace(space) != Some(id))
++            })
++        });
++        changes.refresh_menu |= self.urgent_windows.len() != marked;
+         let arrange = !blocked && changes.has_layouts();
+         let layout_changed = arrange && self.commit_layouts(&mut changes);
+         if arrange && dragging {
+@@ -5363,14 +5376,13 @@ impl Reactor {
+         windows.next().is_none().then_some(window)
+     }
+ 
++    /// Follow `window` to its hidden workspace or, with the setting off, mark that
++    /// workspace urgent and give the keyboard back.
+     fn auto_switch_to_window_workspace(
+         &mut self,
+         changes: &mut Changes,
+         window: Option<WindowId>,
+     ) -> bool {
+-        if !self.config.settings.auto_switch_workspace_on_activation {
+-            return false;
+-        }
+         let Some(window) = window.filter(|wid| self.window_is_standard(*wid)) else {
+             return false;
+         };
+@@ -5450,6 +5462,10 @@ impl Reactor {
+             return false;
+         }
+ 
++        if !self.config.settings.auto_switch_workspace_on_activation {
++            self.keep_workspace_on_activation(changes, window, space);
++            return true;
++        }
+         debug!(?workspace, pid, "Auto-switching to focused window's workspace");
+         let rollback = self.capture_auto_switch_rollback(space, workspace, window);
+         self.store_current_floating_positions(space);
+@@ -5472,6 +5488,45 @@ impl Reactor {
+         true
+     }
+ 
++    /// Give the keyboard back instead of following `window`, and mark it urgent unless
++    /// macOS chose it because the focused window went away.
++    fn keep_workspace_on_activation(
++        &mut self,
++        changes: &mut Changes,
++        window: WindowId,
++        space: SpaceId,
++    ) {
++        let space = self.workspace_command_space().unwrap_or(space);
++        let engine = &self.layout_manager.layout_engine;
++        let focused = engine.focused_window();
++        if let Some(gone) = focused.filter(|&wid| self.is_ordered_out(wid)) {
++            let next = engine
++                .is_window_floating(gone)
++                .then(|| self.top_float(space, gone))
++                .flatten()
++                .into_iter()
++                .chain(engine.workspaces().windows_in_active_workspace(&self.windows, space))
++                .find(|&wid| {
++                    self.windows.can_place_window(wid)
++                        && self.is_workspace_focus_candidate(space, wid)
++                        && !self.is_ordered_out(wid)
++                });
++            // With no other window, the departure itself focuses the desktop.
++            changes.fallback_focus = next.map(|next| (space, Some(next)));
++            return;
++        }
++        let occupied = engine
++            .workspaces()
++            .active_workspace(space)
++            .is_some_and(|id| self.windows.workspace_has_active_window(id));
++        if focused.is_some() || !occupied {
++            debug!(?window, "Marking the workspace of an activated window urgent");
++            self.urgent_windows.insert(window);
++            changes.refresh_menu = true;
++        }
++        changes.fallback_focus = Some((space, focused));
++    }
++
+     fn is_ordered_out(&self, window: WindowId) -> bool {
+         self.windows
+             .window(window)
+diff --git a/src/actor/reactor/query.rs b/src/actor/reactor/query.rs
+index 8d606cc..435141e 100644
+--- a/src/actor/reactor/query.rs
++++ b/src/actor/reactor/query.rs
+@@ -355,6 +355,10 @@ impl Reactor {
+             .map(|(index, id)| {
+                 let workspace = &store[id];
+                 let is_active = store.active_workspace(space) == Some(id);
++                let is_urgent = self
++                    .urgent_windows
++                    .iter()
++                    .any(|&window| self.windows.workspace_for_window(window) == Some(id));
+                 let mut windows = Vec::new();
+                 if !show_text || (show_fullscreen && is_active) {
+                     windows = self.windows.workspace_windows(id);
+@@ -366,7 +370,7 @@ impl Reactor {
+                 let window_count = windows.len();
+                 let has_fullscreen = engine.workspace_has_fullscreen(space, id, &windows);
+                 let mut frames = Vec::new();
+-                if show_layout && (!active_only || is_active) && !windows.is_empty() {
++                if show_layout && (!active_only || is_active || is_urgent) && !windows.is_empty() {
+                     let target = WorkspaceTarget { id, space };
+                     let positions = self.logical_window_positions(target);
+                     windows.sort_by_key(|wid| {
+@@ -395,6 +399,7 @@ impl Reactor {
+                     index,
+                     name: workspace.name.clone(),
+                     is_active,
++                    is_urgent,
+                     window_count,
+                     windows: frames,
+                     has_fullscreen,
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index e6ddd0f..3eec493 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -6204,7 +6204,6 @@ fn same_app_native_focus_follows_window_to_workspace() {
+ fn same_app_native_focus_respects_auto_switch_guards() {
+     for guard in [
+         "blacklist",
+-        "setting_off",
+         "wake",
+         "manual",
+         "auto",
+@@ -6230,7 +6229,6 @@ fn same_app_native_focus_respects_auto_switch_guards() {
+         assert!(reactor.assign_test_window_to_workspace(space, hidden, workspace));
+         match guard {
+             "blacklist" => reactor.config.settings.auto_focus_blacklist.push("com.testapp2".into()),
+-            "setting_off" => reactor.config.settings.auto_switch_workspace_on_activation = false,
+             "wake" => reactor.handle_event(Event::SystemWoke),
+             "manual" | "auto" => {
+                 reactor.workspace_switch_manager.start_workspace_switch(
+@@ -6298,6 +6296,156 @@ fn same_app_native_focus_respects_auto_switch_guards() {
+     }
+ }
+ 
++/// One window per app with automatic switching off, all ordered in: `hidden` on a hidden
++/// workspace and the others on the shown one, where `focused` has the keyboard.
++fn urgent_context(
++    pids: std::ops::RangeInclusive<i32>,
++    hidden: WindowId,
++    floating: &[WindowId],
++    focused: WindowId,
++) -> (Apps, Reactor, menu_bar::Receiver, SpaceId) {
++    let (mut apps, mut reactor) = test_context_with_workspace_count(2);
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    for pid in pids.clone() {
++        let window = WindowId::new(pid, 1);
++        let id = WindowServerId::new(pid as u32 * 10_000 + 1);
++        let info = make_window_info(screen, Some(id), "Window", None);
++        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, pid, vec![info]);
++        window_server::set_window_ordered_in_override(id, Some(true));
++        reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, window));
++        if floating.contains(&window) {
++            reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
++        }
++        if window == hidden {
++            reactor.handle_test_layout_command(LayoutCommand::MoveWindowToWorkspace {
++                workspace: WorkspaceSelector::Index(1),
++                follow: false,
++                window_id: None,
++            });
++        }
++        apps.simulate_until_quiet(&mut reactor);
++    }
++    reactor.config.settings.auto_switch_workspace_on_activation = false;
++    // Workspace history only knows tiles: leave the last one there, not `focused`.
++    for window in pids.map(|pid| WindowId::new(pid, 1)).filter(|&w| w != hidden) {
++        reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, window));
++    }
++    come_forward(&mut reactor, space, focused);
++    apps.simulate_until_quiet(&mut reactor);
++    let (menu_tx, menu_rx) = actor::channel();
++    reactor.menu_tx = Some(menu_tx);
++    reactor.handle_event(Event::FocusInput);
++    window_server::TEST_DESKTOP_FOCUS_DISPLAYS.with(|d| d.borrow_mut().clear());
++    (apps, reactor, menu_rx, space)
++}
++
++fn come_forward(reactor: &mut Reactor, space: SpaceId, window: WindowId) {
++    reactor.handle_event(Event::ApplicationGloballyActivated(window.pid));
++    reactor.handle_event(Event::WindowServerFocusChanged(window, space, None));
++    reactor.handle_event(Event::ApplicationMainWindowChanged(
++        window.pid,
++        Some(window),
++        Quiet::No,
++    ));
++    reactor.handle_event(Event::ApplicationActivated(window.pid, Quiet::No));
++}
++
++fn latest_urgent_workspaces(rx: &mut menu_bar::Receiver) -> Option<Vec<usize>> {
++    std::iter::from_fn(|| rx.try_recv().ok())
++        .filter_map(|(_, event)| match event {
++            menu_bar::Event::Update(update) => {
++                let workspaces = update.displays.into_iter().flat_map(|d| d.workspaces);
++                Some(workspaces.filter(|w| w.is_urgent).map(|w| w.index).collect())
++            }
++            _ => None,
++        })
++        .last()
++}
++
++#[test]
++fn app_coming_forward_on_a_hidden_workspace_highlights_it_until_shown() {
++    let (hidden, tile, float) = (WindowId::new(1, 1), WindowId::new(2, 1), WindowId::new(3, 1));
++    for (last_pid, floating, focused) in [
++        (2, &[][..], Some(tile)),
++        (3, &[float][..], Some(float)),
++        (3, &[hidden, float][..], Some(float)),
++        (1, &[][..], None),
++    ] {
++        let _guard = DesktopFocusTestGuard::new(true);
++        let (_apps, mut reactor, mut menu_rx, space) =
++            urgent_context(1..=last_pid, hidden, floating, focused.unwrap_or(hidden));
++        if focused.is_none() {
++            reactor.urgent_windows.clear();
++        }
++        assert!(reactor.urgent_windows.is_empty());
++
++        come_forward(&mut reactor, space, hidden);
++
++        let case = format!("floating: {floating:?}, focused: {focused:?}");
++        let engine = &reactor.layout_manager.layout_engine;
++        assert_eq!(engine.workspaces().active_workspace_idx(space), Some(0), "{case}");
++        assert_eq!(engine.focused_window(), focused, "{case}");
++        assert_eq!(reactor.focus.pending().map(|intent| intent.window), focused, "{case}");
++        window_server::TEST_DESKTOP_FOCUS_DISPLAYS
++            .with(|d| assert_eq!(d.borrow().len(), usize::from(focused.is_none()), "{case}"));
++        assert_eq!(latest_urgent_workspaces(&mut menu_rx), Some(vec![1]), "{case}");
++
++        reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
++        assert_eq!(latest_urgent_workspaces(&mut menu_rx), Some(vec![]), "{case}");
++        for pid in 1..=last_pid {
++            let id = WindowServerId::new(pid as u32 * 10_000 + 1);
++            window_server::set_window_ordered_in_override(id, None);
++        }
++    }
++}
++
++#[test]
++fn successor_of_a_gone_window_is_not_urgent() {
++    let (successor, gone, other) = (WindowId::new(1, 1), WindowId::new(2, 1), WindowId::new(3, 1));
++    // Rift can hear of the departure before, after or halfway through the activation.
++    for order in ["activated first", "quit first", "hidden first"] {
++        for (last_pid, floating) in [2, 3].into_iter().zip([&[][..], &[successor, gone][..]]) {
++            let _guard = DesktopFocusTestGuard::new(true);
++            let (mut apps, mut reactor, _menu_rx, space) =
++                urgent_context(1..=last_pid, successor, floating, gone);
++            let id = reactor.test_window_server_id(gone);
++            window_server::set_window_ordered_in_override(id, Some(false));
++
++            let case = format!("{order}, {last_pid} apps");
++            let expected = (last_pid == 3).then_some(other);
++            match order {
++                "quit first" => reactor.handle_event(Event::ApplicationThreadTerminated(gone.pid)),
++                "hidden first" => reactor.handle_event(Event::WindowMinimized(gone)),
++                _ => {}
++            }
++            come_forward(&mut reactor, space, successor);
++            assert_eq!(reactor.focus.pending().map(|i| i.window), expected, "{case}");
++            if order == "activated first" {
++                reactor.handle_event(Event::ApplicationThreadTerminated(gone.pid));
++            }
++            assert_eq!(
++                reactor.layout_manager.layout_engine.focused_window(),
++                expected,
++                "{case}"
++            );
++            assert!(reactor.urgent_windows.is_empty(), "{case}");
++            window_server::TEST_DESKTOP_FOCUS_DISPLAYS
++                .with(|d| assert_eq!(d.borrow().len(), usize::from(last_pid == 2), "{case}"));
++
++            // Once the user is on the next window, a request to come forward counts again.
++            apps.simulate_until_quiet(&mut reactor);
++            reactor.handle_event(Event::FocusInput);
++            come_forward(&mut reactor, space, successor);
++            assert!(reactor.urgent_windows.contains(&successor), "{case}");
++            for pid in 1..=last_pid {
++                let id = WindowServerId::new(pid as u32 * 10_000 + 1);
++                window_server::set_window_ordered_in_override(id, None);
++            }
++        }
++    }
++}
++
+ #[test]
+ fn successor_of_a_gone_window_does_not_switch_workspace() {
+     for invalidated in [true, false] {
+@@ -6941,8 +7089,18 @@ fn late_window_stays_on_the_workspace_where_it_appeared_unless_a_rule_names_one(
+ 
+ #[test]
+ fn late_window_of_an_active_app_never_keeps_the_keyboard_while_hidden() {
+-    for auto_switch in [true, false] {
+-        let (mut apps, mut reactor) = test_context();
++    use crate::common::config::{AppWorkspaceRule, VirtualWorkspaceSettings};
++    let rule = AppWorkspaceRule {
++        app_id: Some("com.testapp2".into()),
++        workspace: Some(WorkspaceSelector::Index(1)),
++        ..Default::default()
++    };
++    for (auto_switch, app_rules) in [(true, vec![]), (false, vec![]), (false, vec![rule])] {
++        let mut apps = Apps::new();
++        let mut reactor = test_reactor_with_workspace_settings(&VirtualWorkspaceSettings {
++            app_rules,
++            ..Default::default()
++        });
+         let space = SpaceId::new(1);
+         let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
+         apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
+@@ -6958,7 +7116,10 @@ fn late_window_of_an_active_app_never_keeps_the_keyboard_while_hidden() {
+         reactor.handle_event(Event::ApplicationGloballyActivated(2));
+         reactor.handle_event(Event::ApplicationActivated(2, Quiet::No));
+         let opened = WindowId::new(2, 1);
++        let current = reactor.test_window_server_id(WindowId::new(1, 1));
++        window_server::set_window_ordered_in_override(current, Some(true));
+         reactor.handle_event(Event::WindowCreated(opened, info, None, None));
++        window_server::set_window_ordered_in_override(current, None);
+ 
+         let (workspace, focused) = if auto_switch {
+             (2, opened)
+@@ -6971,6 +7132,7 @@ fn late_window_of_an_active_app_never_keeps_the_keyboard_while_hidden() {
+             reactor.focus.pending().map(|intent| intent.window),
+             Some(focused)
+         );
++        assert_eq!(reactor.urgent_windows.contains(&opened), !auto_switch);
+     }
+ }
+ 
+diff --git a/src/actor/reactor/window_lifecycle.rs b/src/actor/reactor/window_lifecycle.rs
+index 5f016d2..b3a98cf 100644
+--- a/src/actor/reactor/window_lifecycle.rs
++++ b/src/actor/reactor/window_lifecycle.rs
+@@ -426,7 +426,8 @@ impl Reactor {
+     ) {
+         if let Some(space) = self.assigned_space_for_window_id(window)
+             && effects.source_workspace.is_none()
+-            && !effects.names_workspace
++            && (!effects.names_workspace
++                || !self.config.settings.auto_switch_workspace_on_activation)
+             && self.window_in_non_active_workspace(space, window)
+             && self.focus.pending().is_none()
+             && self.main_window_tracker.is_globally_frontmost(window.pid)
+diff --git a/src/common/config/types.rs b/src/common/config/types.rs
+index 6b0d056..723d75f 100644
+--- a/src/common/config/types.rs
++++ b/src/common/config/types.rs
+@@ -795,6 +795,7 @@ pub struct Settings {
+     #[setting(ignore)]
+     pub focus_follows_mouse_disable_hotkey: Option<HotkeySpec>,
+     /// Follow app activation and same-app window focus to another workspace.
++    /// When off, that workspace is highlighted in the menu bar instead.
+     #[serde(default = "yes")]
+     #[setting(
+         label = "Switch workspace on app activation",
+diff --git a/src/ui/menu_bar.rs b/src/ui/menu_bar.rs
+index 63e5d7a..6cea78e 100644
+--- a/src/ui/menu_bar.rs
++++ b/src/ui/menu_bar.rs
+@@ -784,7 +784,7 @@ fn render_inputs<'a>(
+                     MenuBarDisplayMode::All => {
+                         settings.show_empty || workspace.window_count > 0 || workspace.is_active
+                     }
+-                    MenuBarDisplayMode::Active => workspace.is_active,
++                    MenuBarDisplayMode::Active => workspace.is_active || workspace.is_urgent,
+                 })
+                 .map(move |workspace| WorkspaceRenderInput {
+                     display_uuid: &display.display_uuid,
+@@ -823,6 +823,7 @@ struct WorkspaceRenderKey {
+     fullscreen_brackets: bool,
+     show_windows: bool,
+     is_active: bool,
++    is_urgent: bool,
+     window_count: usize,
+     window_frames: Vec<[u64; 4]>,
+ }
+@@ -839,6 +840,7 @@ impl MenuIconRenderKey {
+                 fullscreen_brackets: input.fullscreen_brackets,
+                 show_windows: input.show_windows,
+                 is_active: input.workspace.is_active,
++                is_urgent: input.workspace.is_urgent,
+                 window_count: input
+                     .show_windows
+                     .then_some(input.workspace.window_count)
+@@ -877,6 +879,7 @@ impl MenuIconRenderKey {
+                     && key.fullscreen_brackets == input.fullscreen_brackets
+                     && key.show_windows == input.show_windows
+                     && key.is_active == input.workspace.is_active
++                    && key.is_urgent == input.workspace.is_urgent
+                     && (!input.show_windows || key.window_count == input.workspace.window_count)
+                     && (!input.show_windows
+                         || (key.window_frames.len() == input.workspace.windows.len()
+@@ -1611,6 +1614,7 @@ mod layout_library_tests {
+             name: name.to_owned(),
+             layout_mode: layout.to_owned(),
+             is_active: active,
++            is_urgent: false,
+             window_count: 0,
+             windows: Vec::new(),
+             has_fullscreen: false,
+@@ -1892,6 +1896,11 @@ mod layout_library_tests {
+                 assert_eq!(cells[1].fill_alpha, 0.0);
+                 assert_eq!(cells[3].fill_alpha, 0.0);
+             }
++            let mut urgent = self::displays();
++            urgent[0].workspaces[1].is_urgent = true;
++            let urgent = build_layout(&render_inputs(&urgent, &settings), &attrs);
++            let fill = urgent.workspaces[1].fill_alpha;
++            assert!(fill > cells[1].fill_alpha && fill < 1.0);
+             let spacing = if display_style == WorkspaceDisplayStyle::Label {
+                 LABEL_SPACING
+             } else {
+@@ -2027,6 +2036,9 @@ mod layout_library_tests {
+         changed[1].workspaces[0].is_active = false;
+         assert!(!key.matches_inputs(&render_inputs(&changed, &settings)));
+         changed = base.clone();
++        changed[0].workspaces[1].is_urgent = true;
++        assert!(!key.matches_inputs(&render_inputs(&changed, &settings)));
++        changed = base.clone();
+         changed.reverse();
+         assert!(!key.matches_inputs(&render_inputs(&changed, &settings)));
+         changed = base.clone();
+@@ -2174,6 +2186,7 @@ impl MenuBarPreview {
+             name: name.into(),
+             layout_mode: "bsp".into(),
+             is_active: i == 1,
++            is_urgent: false,
+             window_count: windows.len(),
+             windows,
+             has_fullscreen: name == "Reading",
+@@ -2201,6 +2214,7 @@ impl MenuBarPreview {
+                         name: "Mail".into(),
+                         layout_mode: "bsp".into(),
+                         is_active: true,
++                        is_urgent: false,
+                         window_count: 1,
+                         windows: vec![frame(0.0, 0.0, 1200.0, 800.0)],
+                         has_fullscreen: false,
+@@ -2355,6 +2369,8 @@ fn build_layout(
+         let fill_alpha = if input.show_windows {
+             if workspace.is_active {
+                 1.0
++            } else if workspace.is_urgent {
++                0.7
+             } else if workspace.window_count > 0 {
+                 0.45
+             } else {
+@@ -2362,6 +2378,8 @@ fn build_layout(
+             }
+         } else if workspace.is_active {
+             1.0
++        } else if workspace.is_urgent {
++            0.35
+         } else {
+             0.0
+         };
+@@ -2532,7 +2550,7 @@ fn draw_menu_icon(cg: &CGContext, bounds: CGRect, layout: &MenuIconLayout, clear
+                 corner_radius,
+             );
+             foreground.colorWithAlphaComponent(workspace.fill_alpha).setFill();
+-            if is_label {
++            if is_label && workspace.fill_alpha == 1.0 {
+                 foreground.setFill();
+             }
+             CGContext::fill_path(Some(cg));
+@@ -2540,7 +2558,7 @@ fn draw_menu_icon(cg: &CGContext, bounds: CGRect, layout: &MenuIconLayout, clear
+ 
+         // SwiftUI's strokeBorder is entirely inside the cell; an active
+         // label is a solid shape without an additional outline.
+-        if !is_label || workspace.fill_alpha == 0.0 {
++        if !is_label || workspace.fill_alpha < 1.0 {
+             let inset = if is_label {
+                 LABEL_BORDER_WIDTH / 2.0
+             } else {
+@@ -2614,7 +2632,7 @@ fn draw_menu_icon(cg: &CGContext, bounds: CGRect, layout: &MenuIconLayout, clear
+                     + label_line.descent;
+ 
+             CGContext::save_g_state(Some(cg));
+-            if workspace.fill_alpha > 0.0 || !workspace.windows.is_empty() {
++            if workspace.fill_alpha == 1.0 || !workspace.windows.is_empty() {
+                 CGContext::set_blend_mode(Some(cg), CGBlendMode::DestinationOut);
+                 CGContext::set_rgb_fill_color(Some(cg), 1.0, 1.0, 1.0, 1.0);
+             } else {

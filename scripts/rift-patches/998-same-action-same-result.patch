@@ -1,0 +1,3147 @@
+Makes focus and window order follow the same rules every time.
+
+- A window of an app Rift did not know, such as a menu bar app, is discovered when the
+  pointer or the focus reaches it. Hovering it did nothing until then.
+- Leaving a workspace and coming back keeps the focused window and the order, floating
+  windows included. A window closed there and opened again shows on the current one.
+- A new tiled window takes its place below the floating ones, and keeps the focus.
+- The first time an app raises its hovered window, those that covered it come back.
+- After a command or a new window, the pointer must really move to change the focus. A
+  hover while a command is landing is no longer lost.
+- Changing the layout, moving a window away or making it floating keeps the order.
+
+Tests play random actions and check these rules after each one.
+
+diff --git a/src/actor/process.rs b/src/actor/process.rs
+index 51bcea1..685b088 100644
+--- a/src/actor/process.rs
++++ b/src/actor/process.rs
+@@ -31,11 +31,11 @@ unsafe extern "C" {
+     fn GetProcessPID(psn: *const ProcessSerialNumber, pid: *mut pid_t) -> OSStatus;
+ }
+ 
+-fn app_info_for_pid(pid: pid_t) -> AppInfo {
++pub(crate) fn app_info_for_pid(pid: pid_t) -> AppInfo {
+     if let Some(app) = NSRunningApplication::with_process_id(pid) {
+         AppInfo::from(&*app)
+     } else {
+-        warn!("Carbon event: failed to resolve NSRunningApplication for pid {pid}, falling back");
++        warn!("Failed to resolve NSRunningApplication for pid {pid}, falling back");
+         AppInfo {
+             bundle_id: None,
+             localized_name: None,
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 5a7aca7..78259c7 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -57,7 +57,7 @@ use crate::actor::app::{
+ use crate::actor::drag::{DragKind, ModifierDrag};
+ use crate::actor::reactor::events::window_discovery;
+ use crate::actor::spaces::ForwardedSpaceState;
+-use crate::actor::wm_controller::WmEvent;
++use crate::actor::wm_controller::{AppDiscoverySource, WmEvent};
+ use crate::actor::{self, menu_bar, stack_line};
+ use crate::common::collections::{HashMap, HashSet};
+ use crate::common::config::{Config, LayoutMode, MouseAction};
+@@ -664,6 +664,26 @@ impl Reactor {
+         }
+     }
+ 
++    fn discover_app(&self, pid: pid_t) {
++        if let Some(wm) = &self.channels.wm_sender {
++            let info = crate::actor::process::app_info_for_pid(pid);
++            wm.send(WmEvent::AppLaunch(pid, info, AppDiscoverySource::WindowServer));
++        }
++    }
++
++    /// An accessory app is only discovered by its windows, and one that was already there
++    /// never appears.
++    fn discover_app_of_window(&self, info: WindowServerInfo) {
++        let size = info.frame.size;
++        if info.layer == 0
++            && size.width.min(size.height) > 0.0
++            && size.width.max(size.height) >= 50.0
++            && !self.apps.contains_key(&info.pid)
++        {
++            self.discover_app(info.pid);
++        }
++    }
++
+     fn forget_window_inventory(&mut self, pid: pid_t) {
+         self.window_inventory_manager.in_flight.remove(&pid);
+         self.window_inventory_manager.pending.remove(&pid);
+@@ -1221,11 +1241,7 @@ impl Reactor {
+                 self.release_parks(Instant::now());
+                 return;
+             }
+-            Event::WindowServerReordered(wsid) => {
+-                // An app that raises its window does not always unhide it too.
+-                self.learn_self_raise(wsid);
+-                return;
+-            }
++            Event::WindowServerReordered(wsid) if !self.watches_self_raise(wsid) => return,
+             Event::Query(req) => {
+                 if matches!(
+                     req,
+@@ -1241,6 +1257,9 @@ impl Reactor {
+             }
+             Event::MouseMoved(wsid) => {
+                 self.suppress_auto_workspace_switch_until_input = false;
++                let rests = self.pointer_rests();
++                self.focus.missed_hover =
++                    !rests && self.focus.pending().is_some_and(|intent| !intent.pointer);
+                 if let Some(window) = self.windows.tracked_window_id(wsid)
+                     && (self.main_window() == Some(window)
+                         || crate::sys::app::is_own_window_focused(window))
+@@ -1261,9 +1280,15 @@ impl Reactor {
+                     // reconciliation when focus already matches the hit.
+                     return;
+                 }
++                if rests {
++                    return;
++                }
+                 Event::MouseMoved(wsid)
+             }
+             Event::MouseMovedToEmptyDisplay(point) => {
++                if self.pointer_rests() {
++                    return;
++                }
+                 let previous = self.default_query_space();
+                 if self.activate_empty_display_at_point(point) {
+                     self.publish_pointer_display_change(previous);
+@@ -1422,6 +1447,7 @@ impl Reactor {
+         // not commit camera presentations or trigger layout/focus side effects.
+         if matches!(event, Event::FocusInput) {
+             self.focus_input();
++            self.focus.resting_at = None;
+             self.suppress_auto_workspace_switch_until_input = false;
+             self.workspace_switch_manager.clear_auto_rollback();
+             return;
+@@ -1499,6 +1525,7 @@ impl Reactor {
+         }
+         self.release_parks(Instant::now());
+         self.drag_manager.sync_motion_gate();
++        self.replay_missed_hover();
+     }
+ 
+     fn dispatch(&mut self, mut event: Event, changes: &mut Changes) -> anyhow::Result<()> {
+@@ -1576,6 +1603,10 @@ impl Reactor {
+             self.suppress_auto_workspace_switch_until_input = false;
+         }
+         if matches!(event, Event::MouseUp(_) | Event::Command(_)) {
++            self.focus.missed_hover = false;
++            self.focus.resting_at = matches!(event, Event::Command(_))
++                .then(|| window_server::current_cursor_location().ok())
++                .flatten();
+             self.workspace_switch_manager.clear_auto_rollback();
+         }
+ 
+@@ -1623,6 +1654,16 @@ impl Reactor {
+         {
+             return Ok(());
+         }
++        let focused = match event {
++            Event::WindowServerFocusChanged(window, space, at) => Some((window, space, at)),
++            Event::FocusVerified(_, space, Some(window), at) => Some((window, space, Some(at))),
++            _ => None,
++        };
++        if let Some((window, space, at)) = focused
++            && self.yield_focus_to_new(window)
++        {
++            event = Event::WindowServerFocusChanged(window, space, at);
++        }
+         self.main_window_tracker.resolve_in_place(&mut event, self.focus.target());
+         let previous_native_focus = self.main_window_tracker.window_server_focus();
+         let raised_window = self.main_window_tracker.handle_event(&event);
+@@ -1776,6 +1817,16 @@ impl Reactor {
+                     // Recover stale admission before the cached-layout-focus
+                     // fast path as well, without rescanning excluded windows.
+                     self.request_window_inventory(window.pid);
++                    let wsid = WindowServerId::new(window.idx.get());
++                    if previous_native_focus != Some(window)
++                        && !self.apps.contains_key(&window.pid)
++                        && let Some(info) = self
++                            .windows
++                            .get_window_server_info(wsid)
++                            .or_else(|| window_server::get_window(wsid))
++                    {
++                        self.discover_app_of_window(info);
++                    }
+                 }
+                 if self.windows.contains_window(window)
+                     && self.is_space_active(reported_space)
+@@ -1887,6 +1938,7 @@ impl Reactor {
+             }
+             Event::WindowCreated(wid, mut window, ws_info, _) => {
+                 self.replace_native_tab(wid, &mut window);
++                self.forget_closed_window(changes, wid, &window);
+                 self.observe_created_window(changes, wid, window, ws_info);
+                 self.reconcile_observed_focus(changes, raised_window);
+                 return Ok(());
+@@ -1924,10 +1976,15 @@ impl Reactor {
+                 self.reconcile_observed_focus(changes, raised_window);
+                 return Ok(());
+             }
++            Event::WindowServerReordered(wsid) => {
++                // An app that raises its window does not always unhide it too.
++                self.learn_self_raise(changes, wsid);
++                return Ok(());
++            }
+             Event::WindowServerHidden(wsid) | Event::WindowServerUnhidden(wsid) => {
+                 let visible = matches!(event, Event::WindowServerUnhidden(_));
+                 if visible {
+-                    self.learn_self_raise(wsid);
++                    self.learn_self_raise(changes, wsid);
+                 }
+                 // WindowServer hidden/unhidden means ordered out/in, not AX
+                 // minimization or application hiding. Keep lifecycle suspension
+@@ -2473,6 +2530,7 @@ impl Reactor {
+                         && !self.window_inventory_manager.in_flight.contains_key(&info.pid)
+                     {
+                         self.request_window_inventory(info.pid);
++                        self.discover_app_of_window(info);
+                     }
+                     return Ok(());
+                 }
+@@ -3107,6 +3165,7 @@ impl Reactor {
+         if changes.focus.is_none()
+             && self.focus.pending().is_none()
+             && let Some(space) = changes.desktop_focus
++            && !self.opening_window_has_focus(space)
+         {
+             self.focus_desktop_if_active_workspace_empty(space);
+         }
+@@ -3193,6 +3252,7 @@ impl Reactor {
+                 warp_authority = self.focus.warp_authority();
+             }
+         }
++        self.raise_floats_over_opened_tile();
+         if let Some(point) = changes.mouse_warp {
+             self.queue_warp(point, warp_authority.clone());
+         }
+@@ -4547,6 +4607,7 @@ impl Reactor {
+         let mut new_window_ids = Vec::new();
+         let mut resumed = HashSet::default();
+         for (wid, info) in new {
++            self.forget_closed_window(changes, wid, &info);
+             if let Some(id) = info.sys_id
+                 && let Some(space) =
+                     native_spaces[&id].or_else(|| self.best_space_for_frame(&info.frame))
+@@ -5751,7 +5812,7 @@ impl Reactor {
+             self.activate_display_context(changes, record.departing_space);
+             changes.fallback_focus = Some((record.departing_space, None));
+         } else {
+-            self.reconcile_layout_response(changes, response, None);
++            self.reconcile_layout_response(changes, response, Some(record.switched_space));
+         }
+         true
+     }
+@@ -5897,7 +5958,16 @@ impl Reactor {
+                 self.refocus_state = RefocusState::None;
+                 (
+                     space,
+-                    window.or_else(|| self.layout_manager.layout_engine.selected_window(space)),
++                    window
++                        .or_else(|| {
++                            // Only the front window comes up without covering another.
++                            let mode = self.layout_manager.layout_engine.active_layout_mode_at(space);
++                            (mode == crate::common::config::LayoutMode::Floating)
++                                .then(|| self.stacked_windows(space).next())
++                                .flatten()
++                        })
++                        .or_else(|| self.layout_manager.layout_engine.selected_window(space))
++                        .or_else(|| self.floats(space).next()),
+                     false,
+                 )
+             } else {
+@@ -5908,6 +5978,9 @@ impl Reactor {
+         }
+         let mut window = self.visible_focus_candidate_in_active_workspace(space, preferred);
+         if window.is_none() {
++            if !workspace_switch && self.opening_window_has_focus(space) {
++                return;
++            }
+             if self.focus_desktop_if_active_workspace_empty(space) {
+                 if changes.desktop_focus == Some(space) {
+                     changes.desktop_focus = None;
+@@ -5931,11 +6004,15 @@ impl Reactor {
+             let switches = &self.workspace_switch_manager;
+             let switching = switches.active_workspace_switch == Some(space)
+                 && switches.pending_workspace_switch_origin.is_some();
++            let engine = &self.layout_manager.layout_engine;
+             // The user did not ask for this window, so it only comes forward if nothing shows it.
+-            let in_place = !switching
+-                && (workspace_switch
+-                    && self.layout_manager.layout_engine.focused_window() == Some(window)
+-                    || self.is_showing_float(space, window));
++            // A switch keeps the order, but a tile can need a raise above its stack siblings.
++            let in_place = if switching {
++                engine.is_window_floating(window)
++            } else {
++                workspace_switch && engine.focused_window() == Some(window)
++                    || self.is_showing_float(space, window)
++            };
+             self.layout_manager.layout_engine.commit_workspace_focus(
+                 &mut self.windows,
+                 space,
+@@ -6086,6 +6163,7 @@ impl Reactor {
+             return false;
+         }
+         self.focus_input();
++        self.main_window_tracker.focus_desktop();
+         // This activates Finder, which may own a window on another workspace.
+         self.suppress_auto_workspace_switch_until_input = true;
+ 
+@@ -6193,6 +6271,20 @@ impl Reactor {
+             .is_some_and(|window_workspace| window_workspace != active_workspace)
+     }
+ 
++    fn native_focus(&self, _space: SpaceId) -> Option<WindowId> {
++        #[cfg(not(test))]
++        return window_server::key_focused_window(_space);
++        #[cfg(test)]
++        self.native_focus_for_removal
++    }
++
++    /// A window that is opening can have focus before Rift hears of it.
++    fn opening_window_has_focus(&self, space: SpaceId) -> bool {
++        self.native_focus(space).is_some_and(|window| {
++            self.windows.is_window_server_observed(WindowServerId::new(window.idx.get()))
++        })
++    }
++
+     fn prepare_refocus_before_removal(&mut self, event: &LayoutEvent) {
+         let departs = |wid: &WindowId| match event {
+             LayoutEvent::AppClosed(pid) => wid.pid == *pid,
+@@ -6212,7 +6304,8 @@ impl Reactor {
+             let workspaces = engine.workspaces();
+             workspaces.last_focused_window(space, workspaces.active_workspace(space)?)
+         });
+-        if let Some(wid) = focused.filter(departs)
++        // A window that just opened can close before the layout hears of its focus.
++        if let Some(wid) = focused.filter(departs).or_else(|| self.main_window().filter(departs))
+             && let Some(space) = self
+                 .layout_manager
+                 .layout_engine
+@@ -6223,14 +6316,8 @@ impl Reactor {
+             // A native tab departure can arrive before either AX or the debounced
+             // WindowServer focus notification. Sample native focus before raising
+             // a fallback, otherwise that raise can steal focus from the new tab.
+-            #[cfg(not(test))]
+-            let native_focus = matches!(event, LayoutEvent::WindowRemoved(_))
+-                .then(|| window_server::key_focused_window(space))
+-                .flatten();
+-            #[cfg(test)]
+-            let native_focus = self.native_focus_for_removal;
+             if matches!(event, LayoutEvent::WindowRemoved(_))
+-                && let Some(native) = native_focus
++                && let Some(native) = self.native_focus(space)
+                 && native.pid == wid.pid
+                 && native != wid
+             {
+diff --git a/src/actor/reactor/events/command.rs b/src/actor/reactor/events/command.rs
+index 2cc6921..3d6f051 100644
+--- a/src/actor/reactor/events/command.rs
++++ b/src/actor/reactor/events/command.rs
+@@ -65,6 +65,10 @@ impl Reactor {
+             _ => command_space,
+         };
+         let workspace_layout = matches!(cmd, LayoutCommand::SetWorkspaceLayout { .. });
++        let to_floating_layout = matches!(
++            cmd,
++            LayoutCommand::SetWorkspaceLayout { mode: LayoutMode::Floating, .. }
++        );
+         let workspace_create = matches!(cmd, LayoutCommand::CreateWorkspace);
+         info!(?cmd);
+         let moves_workspace_membership = matches!(cmd, LayoutCommand::MoveWindowToWorkspace { .. });
+@@ -111,7 +115,10 @@ impl Reactor {
+             self.workspace_switch_manager.mark_workspace_switch_inactive();
+         }
+ 
+-        let response = if is_virtual_workspace_command {
++        let moved = moves_workspace_membership
++            .then(|| self.layout_manager.layout_engine.focused_window())
++            .flatten();
++        let mut response = if is_virtual_workspace_command {
+             command_space
+                 .map(|space| {
+                     self.layout_manager.layout_engine.handle_virtual_workspace_command(
+@@ -265,7 +272,21 @@ impl Reactor {
+             self.focus.restack = self.floats(space).collect();
+             self.focus.restack.reverse();
+         }
++        // The focused window left: focus the next one as if it had closed.
++        if let Some(space) = response.layout_space
++            && let Some(moved) = moved
++            && self.window_in_non_active_workspace(space, moved)
++            && response.focus_window.take_if(|next| *next != moved).is_some()
++        {
++            let engine = &self.layout_manager.layout_engine;
++            let next_float = engine.is_window_floating(moved).then(|| self.top_float(space, moved));
++            self.refocus_state = RefocusState::Pending(space, next_float.flatten());
++        }
+         self.reconcile_layout_response(changes, response, fallback);
++        if to_floating_layout && let Some(plan) = &mut changes.focus {
++            // Its windows overlap: only the user reorders them.
++            plan.in_place = true;
++        }
+         if is_move_node {
+             changes.post_arrange_mouse_warp = post_arrange_mouse_warp;
+             self.follow_focused_window_to_its_display(changes, command_space);
+@@ -491,14 +512,19 @@ impl Reactor {
+         if !self.is_space_active(space) {
+             return;
+         }
+-        let target = self.last_focused_window_in_space(space).or_else(|| {
+-            self.layout_manager
+-                .layout_engine
+-                .workspaces()
+-                .windows_in_active_workspace(&self.windows, space)
+-                .into_iter()
+-                .next()
+-        });
++        // A float that closed leaves no last focused window: return to the selected tile.
++        let selected = self.layout_manager.layout_engine.selected_window(space);
++        let target = self
++            .last_focused_window_in_space(space)
++            .or_else(|| selected.filter(|&window| self.windows.can_place_window(window)))
++            .or_else(|| {
++                self.layout_manager
++                    .layout_engine
++                    .workspaces()
++                    .windows_in_active_workspace(&self.windows, space)
++                    .into_iter()
++                    .next()
++            });
+         if let Some(window) = target {
+             self.activate_display_context(changes, space);
+             self.cancel_focus();
+diff --git a/src/actor/reactor/events/space.rs b/src/actor/reactor/events/space.rs
+index abff72a..9acbfa4 100644
+--- a/src/actor/reactor/events/space.rs
++++ b/src/actor/reactor/events/space.rs
+@@ -3,11 +3,9 @@ use tracing::debug;
+ use super::super::{Changes, Reactor};
+ use crate::actor::reactor::SpaceEventKind;
+ use crate::actor::spaces::ForwardedSpaceState;
+-use crate::actor::wm_controller::WmEvent;
+ use crate::common::collections::HashSet;
+ use crate::model::space_activation::{SpaceActivationConfig, SpaceActivationPolicy};
+ use crate::model::window_store::NativeDeparture;
+-use crate::sys::app::AppInfo;
+ use crate::sys::screen::SpaceId;
+ use crate::sys::window_server::WindowServerId;
+ 
+@@ -244,17 +242,8 @@ impl Reactor {
+             if self.apps.contains_key(&pid) {
+                 self.cover_new_window(pid, sid);
+                 changes.inventory(pid);
+-            } else if let Some(wm) = &self.channels.wm_sender
+-                && let Some(app) =
+-                    objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(
+-                        pid,
+-                    )
+-            {
+-                wm.send(WmEvent::AppLaunch(
+-                    pid,
+-                    AppInfo::from(&*app),
+-                    crate::actor::wm_controller::AppDiscoverySource::WindowServer,
+-                ));
++            } else {
++                self.discover_app(pid);
+             }
+         }
+     }
+diff --git a/src/actor/reactor/focus.rs b/src/actor/reactor/focus.rs
+index 036a0ee..2f3300b 100644
+--- a/src/actor/reactor/focus.rs
++++ b/src/actor/reactor/focus.rs
+@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
+ use objc2_core_foundation::{CGPoint, CGRect};
+ use tracing::{info, trace};
+ 
+-use super::{Event, MenuState, Reactor};
++use super::{Changes, Event, LayoutEvent, MenuState, Reactor};
+ use crate::actor::app::{Quiet, Request, WindowId};
+ use crate::actor::window_notify;
+ use crate::actor::wm_controller::WmEvent;
+@@ -28,6 +28,8 @@ const STACK_BUDGET: Duration = Duration::from_millis(250);
+ const SELF_RAISE_WINDOW: Duration = Duration::from_millis(300);
+ /// How long a click or an app switch can still raise a window.
+ const INPUT_RAISE_HOLD: Duration = Duration::from_millis(500);
++/// How far, in points, a hand resting on the mouse can move the pointer.
++const RESTING_DISTANCE: f64 = 8.;
+ 
+ #[derive(Clone, Debug)]
+ pub struct FocusAuthority {
+@@ -129,11 +131,12 @@ struct Stacking {
+     current: Vec<WindowId>,
+ }
+ 
+-/// A window the pointer focused in place, and the windows of other apps that covered it.
++/// A window the pointer focused in place, and the windows that covered it.
+ pub(super) struct SelfRaiseWatch {
+     window: WindowServerId,
++    pid: pid_t,
+     space: SpaceId,
+-    covers: Vec<WindowServerId>,
++    covers: Vec<(pid_t, WindowServerId)>,
+     bundle_id: String,
+     pub(super) deadline: Instant,
+ }
+@@ -149,8 +152,16 @@ pub(super) struct FocusState {
+     superseded: VecDeque<(WindowId, Instant)>,
+     /// The floats, bottom to top, as they will be once the latest explicit focus lands.
+     pub(super) restack: Vec<WindowId>,
++    /// New tiles and when Rift got them. macOS puts them over the floats, until those are raised.
++    pub(super) tiles_opened: Vec<(WindowId, Instant)>,
+     pub(super) self_raise_watch: Option<SelfRaiseWatch>,
++    /// The window whose covers are coming back. Until then hover would see it uncovered.
++    pub(super) recovering: Option<(WindowId, Instant)>,
+     pub(super) input_at: Option<Instant>,
++    /// Where the pointer was at the last command or new window, until it really moves.
++    pub(super) resting_at: Option<CGPoint>,
++    /// Whether the pointer really moved while an explicit focus was landing.
++    pub(super) missed_hover: bool,
+     /// Apps that order their window front once it is key, which macOS cannot prevent.
+     /// By bundle id, to survive a relaunch.
+     self_raisers: HashSet<String>,
+@@ -199,7 +210,10 @@ impl FocusState {
+     /// The window about to take focus, and whether a native call already focused it in place.
+     pub fn target(&self) -> Option<(WindowId, bool)> {
+         let intent = self.latest.as_ref()?;
+-        Some((intent.window, intent.in_place && intent.execution.is_some()))
++        Some((
++            intent.window,
++            intent.in_place && matches!(intent.execution, Some(FocusExecution::NativeOnly)),
++        ))
+     }
+ 
+     pub fn pending(&self) -> Option<&FocusIntent> { self.latest.as_ref() }
+@@ -247,6 +261,7 @@ impl Reactor {
+             self.focus.self_raise_watch = None;
+         }
+         if let Some((window, warp)) = plan.focus_window {
++            self.focus.tiles_opened.clear();
+             // A window focused in place has focus but may be covered.
+             let behind = self.main_window_tracker.in_place;
+             let mut force_raise = behind.is_some_and(|(focused, _)| focused == window)
+@@ -254,7 +269,7 @@ impl Reactor {
+                     .raise_windows
+                     .iter()
+                     .any(|batch| batch.contains(&window) && batch.len() > 1);
+-            for batch in &mut plan.raise_windows {
++            for batch in plan.raise_windows.iter_mut().filter(|_| !plan.in_place) {
+                 let contained = batch.contains(&window);
+                 batch.retain(|wid| *wid != window);
+                 // Raise the focused window last in its own batch, so no sibling is
+@@ -284,6 +299,14 @@ impl Reactor {
+                 force_raise = true;
+                 in_place |= !self.layout_manager.layout_engine.is_window_floating(window);
+             }
++            let native_first = space.is_some()
++                && self.workspace_switch_manager.active_workspace_switch == space
++                && self.workspace_switch_manager.pending_workspace_switch_origin.is_some()
++                && self.window_notify_tx.is_some();
++            // A window can have focus behind another one, as after a hover.
++            force_raise |= !in_place
++                && !native_first
++                && space.is_some_and(|space| self.is_behind_another(window, space));
+             self.focus.latest = Some(FocusIntent {
+                 window,
+                 pointer: plan.pointer,
+@@ -297,10 +320,7 @@ impl Reactor {
+                 space,
+                 corrected: false,
+                 force_raise,
+-                native_first: space.is_some()
+-                    && self.workspace_switch_manager.active_workspace_switch == space
+-                    && self.workspace_switch_manager.pending_workspace_switch_origin.is_some()
+-                    && self.window_notify_tx.is_some(),
++                native_first,
+                 in_place,
+                 warp,
+                 overview: overview.map(|(_, stamp)| stamp),
+@@ -325,9 +345,9 @@ impl Reactor {
+         }
+     }
+ 
+-    /// The windows of other apps over part of `window`. Asks macOS for them, as Rift may not
++    /// The windows over part of `window`, with their app. Asks macOS for them, as Rift may not
+     /// know a window that just opened.
+-    fn covers(&self, window: WindowId, space: SpaceId) -> Vec<WindowServerId> {
++    fn covers(&self, window: WindowId, space: SpaceId) -> Vec<(pid_t, WindowServerId)> {
+         let Some(target) = self.windows.window(window) else { return Vec::new() };
+         let mut above = window_server::space_window_list_for_connection(&[space.get()], 0, false);
+         let index =
+@@ -336,30 +356,32 @@ impl Reactor {
+         let above: Vec<_> = above.into_iter().map(WindowServerId::new).collect();
+         window_server::get_windows(&above)
+             .into_iter()
+-            .filter(|info| {
++            .filter_map(|info| {
+                 let known = self.windows.tracked_window_id(info.id);
+                 // Parked windows can keep a few points on the screen.
+                 if known.is_some_and(|wid| self.window_in_non_active_workspace(space, wid)) {
+-                    return false;
++                    return None;
+                 }
+                 let known = known.and_then(|wid| Some((wid.pid, self.windows.window(wid)?)));
+                 let (pid, frame) =
+                     known.map_or((info.pid, info.frame), |(pid, w)| (pid, w.frame_monotonic));
+-                info.layer == 0
++                (info.layer == 0
+                     && !info.attributes.ignores_events()
+-                    && pid != window.pid
+                     && pid != std::process::id() as pid_t
+-                    && overlaps(&frame, &target.frame_monotonic)
++                    && overlaps(&frame, &target.frame_monotonic))
++                .then_some((pid, info.id))
+             })
+-            .map(|info| info.id)
+             .collect()
+     }
+ 
+     /// Whether focusing `window` in place would let its app put it above the windows covering it.
+     pub(super) fn would_raise_itself(&self, window: WindowId, space: SpaceId) -> bool {
+         let bundle_id = self.apps.get(&window.pid).and_then(|app| app.info.bundle_id.as_ref());
++        let recovering =
++            self.focus.recovering.is_some_and(|(w, until)| w == window && Instant::now() < until);
+         bundle_id.is_some_and(|id| self.focus.self_raisers.contains(id))
+-            && !self.covers(window, space).is_empty()
++            && (recovering
++                || self.covers(window, space).iter().any(|&(pid, _)| pid != window.pid))
+     }
+ 
+     fn watch_self_raise(&mut self, window: WindowId, space: SpaceId, now: Instant) {
+@@ -371,9 +393,10 @@ impl Reactor {
+         {
+             let covers = self.covers(window, space);
+             // The app hovered before can still raise its window: keep its watch.
+-            if !covers.is_empty() {
++            if covers.iter().any(|&(pid, _)| pid != window.pid) {
+                 self.focus.self_raise_watch = Some(SelfRaiseWatch {
+                     window: id,
++                    pid: window.pid,
+                     space,
+                     covers,
+                     bundle_id,
+@@ -383,7 +406,11 @@ impl Reactor {
+         }
+     }
+ 
+-    pub(super) fn learn_self_raise(&mut self, window: WindowServerId) {
++    pub(super) fn watches_self_raise(&self, window: WindowServerId) -> bool {
++        self.focus.self_raise_watch.as_ref().is_some_and(|watch| watch.window == window)
++    }
++
++    pub(super) fn learn_self_raise(&mut self, changes: &mut Changes, window: WindowServerId) {
+         let raised = |watch: &mut SelfRaiseWatch| {
+             // Not above a cover yet: the order can lag the event, so the watch stays.
+             watch.window == window
+@@ -392,7 +419,7 @@ impl Reactor {
+                     .into_iter()
+                     .map(WindowServerId::new)
+                     .skip_while(|&id| id != window)
+-                    .any(|id| watch.covers.contains(&id))
++                    .any(|id| watch.covers.iter().any(|&(pid, c)| c == id && pid != watch.pid))
+         };
+         if let Some(watch) = self.focus.self_raise_watch.take_if(raised) {
+             info!(
+@@ -400,7 +427,59 @@ impl Reactor {
+                 "App raises its window on hover: not focusing it while covered"
+             );
+             self.focus.self_raisers.insert(watch.bundle_id);
++            if let Some(window) = self.windows.tracked_window_id(window) {
++                self.restore_covers(changes, window, watch.space, &watch.covers);
++            }
++        }
++    }
++
++    /// Bring back `covers`, front to back, over `window`, whose app just raised it, along with
++    /// the windows that were above them.
++    fn restore_covers(
++        &mut self,
++        changes: &mut Changes,
++        window: WindowId,
++        space: SpaceId,
++        covers: &[(pid_t, WindowServerId)],
++    ) {
++        if !matches!(self.menu_state, MenuState::Closed)
++            || self.is_mission_control_active()
++            || self.is_in_drag()
++            || self.transient_blocks_mouse_focus()
++        {
++            return;
++        }
++        let engine = &self.layout_manager.layout_engine;
++        let floating = engine.is_window_floating(window);
++        let covers: Vec<_> =
++            covers.iter().filter_map(|&(_, id)| self.windows.tracked_window_id(id)).collect();
++        let mut order: Vec<_> = self
++            .stacked_windows(space)
++            // A tile does not belong over a float.
++            .filter(|&wid| wid != window && (!floating || engine.is_window_floating(wid)))
++            .collect();
++        let Some(front) = order.iter().copied().find(|wid| covers.contains(wid)) else { return };
++        order.truncate(order.iter().rposition(|wid| covers.contains(wid)).unwrap() + 1);
++        order.reverse();
++        // The pointer may have given focus to yet another window: let it keep it.
++        let focused = self.focus.pending().map(|intent| intent.window).or(self.main_window());
++        if focused != Some(window) && focused != Some(front) {
++            return;
+         }
++        let until = Instant::now() + FOCUS_LIFETIME;
++        self.focus.recovering = Some((window, until));
++        // The raise is a late effect of the hover, so the front cover needs one too, even if it
++        // already has focus.
++        self.focus.remember(window, until);
++        self.reconcile_layout_event(changes, LayoutEvent::WindowFocused(space, front));
++        changes.focus_warp = None;
++        changes.focus = Some(FocusPlan {
++            raise_windows: order.chunk_by(|a, b| a.pid == b.pid).map(<[_]>::to_vec).collect(),
++            focus_window: Some((front, None)),
++            focus_quiet: Quiet::Yes,
++            in_place: order.last() != Some(&front),
++            ..Default::default()
++        });
+     }
+ 
+     /// The windows to raise, bottom to top, so that the floats end above a tile and in order.
+@@ -495,12 +574,7 @@ impl Reactor {
+         let Some(window) = self.main_window().filter(|window| window.pid != pid) else {
+             return;
+         };
+-        if self.focus.pending().is_some()
+-            || self.focus.stacking.is_some()
+-            || !matches!(self.menu_state, MenuState::Closed)
+-            || self.is_mission_control_active()
+-            || self.is_in_drag()
+-            || self.transient_focus.windows.values().any(|t| t.visible && t.space == space)
++        if self.blocks_stacking(space)
+             || !self.is_workspace_focus_candidate(space, window)
+             || !self.apps.get(&pid).is_some_and(|app| self.is_bound_elsewhere(space, &app.info))
+             || self.is_behind_another(window, space)
+@@ -518,6 +592,53 @@ impl Reactor {
+         self.advance_stacking(generation, false);
+     }
+ 
++    fn blocks_stacking(&self, space: SpaceId) -> bool {
++        self.focus.pending().is_some()
++            || self.focus.stacking.is_some()
++            || !matches!(self.menu_state, MenuState::Closed)
++            || self.is_mission_control_active()
++            || self.is_in_drag()
++            || self.transient_focus.windows.values().any(|t| t.visible && t.space == space)
++    }
++
++    /// Bring the floats back above a new tile, in their order, once macOS has focused it.
++    pub(super) fn raise_floats_over_opened_tile(&mut self) {
++        let Some(tile) = self.main_window() else { return };
++        let mut opened = self.focus.tiles_opened.iter();
++        if !opened.any(|&(wid, at)| wid == tile && at.elapsed() < super::REPLACEMENT_HOLD) {
++            return;
++        }
++        let Some(space) = self.assigned_space_for_window_id(tile) else { return };
++        let engine = &self.layout_manager.layout_engine;
++        if engine.is_window_floating(tile)
++            || engine.focused_window() != Some(tile)
++            || self.blocks_stacking(space)
++            || !self
++                .stacked_windows(space)
++                .skip_while(|&wid| wid != tile)
++                .any(|wid| engine.is_window_floating(wid))
++        {
++            return;
++        }
++        self.focus.tiles_opened.clear();
++        let mut order: Vec<_> = self.floats(space).collect();
++        order.reverse();
++        self.focus.restack = order.clone();
++        // Only raising a float of its own app can take the focus from the tile. Focusing it for
++        // nothing would make some apps raise it again.
++        let sibling = order.iter().any(|float| float.pid == tile.pid);
++        self.submit_focus(
++            FocusPlan {
++                raise_windows: order.chunk_by(|a, b| a.pid == b.pid).map(<[_]>::to_vec).collect(),
++                focus_window: sibling.then_some((tile, None)),
++                focus_quiet: Quiet::Yes,
++                in_place: true,
++                ..Default::default()
++            },
++            None,
++        );
++    }
++
+     /// Whether raising `window` would cover another window, or put a tile above a float.
+     fn is_behind_another(&self, window: WindowId, space: SpaceId) -> bool {
+         let engine = &self.layout_manager.layout_engine;
+@@ -561,7 +682,12 @@ impl Reactor {
+     }
+ 
+     fn dispatch_focus(&mut self) {
+-        let Some(intent) = &mut self.focus.latest else { return };
++        let Some(intent) = &mut self.focus.latest else {
++            self.focus.restack.clear();
++            return;
++        };
++        // The windows just stacked can still be reported as focused.
++        intent.sample_after = Instant::now();
+         let window = intent.window;
+         let retry = intent.force_raise && !intent.in_place || intent.corrected;
+         let mode = if !retry
+@@ -603,6 +729,9 @@ impl Reactor {
+         self.cancel_focus();
+         self.focus.superseded.clear();
+         self.focus.restack.clear();
++        self.focus.tiles_opened.clear();
++        self.focus.missed_hover = false;
++        self.main_window_tracker.desktop_since = None;
+         self.expect_input_raise();
+     }
+ 
+@@ -620,12 +749,41 @@ impl Reactor {
+             .is_some_and(|intent| now >= intent.authority.deadline)
+         {
+             self.cancel_focus();
++            // macOS refused: the next command must start from the window that has focus.
++            if let Some(window) = self.main_window()
++                && self.layout_manager.layout_engine.focused_window() != Some(window)
++                && let Some(space) = self.focus_space(window)
++            {
++                self.handle_event(Event::WindowServerFocusChanged(window, space, None));
++            }
+         }
+         if let Some(stack) = &self.focus.stacking
+             && now >= stack.authority.deadline
+         {
+             self.advance_stacking(stack.authority.generation, true);
+         }
++        self.replay_missed_hover();
++    }
++
++    /// The pointer may have stopped since, so no other move would focus the window.
++    pub(super) fn replay_missed_hover(&mut self) {
++        if self.focus.pending().is_none()
++            && std::mem::take(&mut self.focus.missed_hover)
++            && let Some(window) = window_server::window_under_cursor()
++        {
++            self.handle_loop_event(Event::MouseMoved(window));
++        }
++    }
++
++    /// Whether the pointer has not really moved since a command or a new window set the focus.
++    pub(super) fn pointer_rests(&mut self) -> bool {
++        let Some(from) = self.focus.resting_at else { return false };
++        let rests = window_server::current_cursor_location()
++            .is_ok_and(|at| (at.x - from.x).hypot(at.y - from.y) <= RESTING_DISTANCE);
++        if !rests {
++            self.focus.resting_at = None;
++        }
++        rests
+     }
+ 
+     pub(super) fn overview_focus_outcome(&self, stamp: Instant, focused: bool) {
+@@ -676,6 +834,20 @@ impl Reactor {
+         })
+     }
+ 
++    /// A window that opened after the pending focus was asked for keeps the focus it just got.
++    pub(super) fn yield_focus_to_new(&mut self, window: WindowId) -> bool {
++        let Some(intent) = &self.focus.latest else { return false };
++        let asked_at = intent.authority.deadline - FOCUS_LIFETIME;
++        let new = window != intent.window
++            && self.hidden_assigned_space_for_window_id(window).is_none()
++            && self.windows.opened_at(window).is_some_and(|at| at > asked_at);
++        if new {
++            self.cancel_focus();
++            self.focus.missed_hover = false;
++        }
++        new
++    }
++
+     fn record_focus_sample(&mut self, window: Option<WindowId>, at: Instant) {
+         let Some(intent) = &mut self.focus.latest else { return };
+         if at >= intent.sample_after && intent.observed.is_none_or(|(last, _)| at >= last) {
+diff --git a/src/actor/reactor/main_window.rs b/src/actor/reactor/main_window.rs
+index a07d56f..60c48e9 100644
+--- a/src/actor/reactor/main_window.rs
++++ b/src/actor/reactor/main_window.rs
+@@ -14,9 +14,11 @@ pub(crate) struct MainWindowTracker {
+     window_server_focus_authoritative: bool,
+     native_space: Option<SpaceId>,
+     sampled_at: Option<Instant>,
++    /// When Rift gave the focus to the desktop, until a click or a window takes it.
++    pub(super) desktop_since: Option<Instant>,
+     /// The window last focused without a raise, and the front window of its app, which
+-    /// WindowServer reports as focused instead.
+-    pub(super) in_place: Option<(WindowId, WindowId)>,
++    /// WindowServer reports as focused instead. `None` once it closed: the next one is in front.
++    pub(super) in_place: Option<(WindowId, Option<WindowId>)>,
+ }
+ 
+ struct AppState {
+@@ -88,6 +90,7 @@ impl MainWindowTracker {
+                 }
+                 self.native_space = Some(space);
+                 self.sampled_at = at;
++                self.desktop_since = None;
+                 self.window_server_focus_authoritative = true;
+                 self.window_server_focus = Some(wid);
+                 return None;
+@@ -121,18 +124,38 @@ impl MainWindowTracker {
+             | Event::FocusVerified(_, _, Some(window), _) => {
+                 match target {
+                     Some((target, true)) if target.pid == window.pid => {
+-                        self.in_place = Some((target, *window));
++                        self.in_place = Some((target, Some(*window)));
+                     }
+                     Some((target, false)) if target == *window => self.in_place = None,
+                     _ => {}
+                 }
+                 // Any other window came to the front by itself.
+-                self.in_place = self.in_place.filter(|(_, front)| front == window);
+-                if let Some((focused, _)) = self.in_place {
+-                    *window = focused;
++                self.in_place = self.in_place.filter(|(focused, front)| {
++                    front.map_or(focused.pid == window.pid, |front| front == *window)
++                });
++                if let Some((focused, front)) = &mut self.in_place {
++                    *front = Some(*window);
++                    *window = *focused;
++                }
++            }
++            &mut Event::ApplicationActivated(pid, _) => {
++                // Its app knows which window has focus, behind the one WindowServer reports.
++                if target.is_none()
++                    && self.global_frontmost == Some(pid)
++                    && let Some(front) = self.window_server_focus.filter(|front| front.pid == pid)
++                    && let Some(main) = self.app_main_window(pid).filter(|&main| main != front)
++                {
++                    self.in_place = Some((main, Some(front)));
++                    self.window_server_focus = Some(main);
+                 }
+             }
+             &mut Event::ApplicationMainWindowChanged(pid, Some(main), _) => {
++                if let Some((target, false)) = target
++                    && self.in_place == Some((target, Some(main)))
++                {
++                    // A click can have given focus to the front window: have the next sample tell.
++                    self.in_place = None;
++                }
+                 if target.is_none()
+                     && let Some(space) = self.native_space
+                     && let Some((focused, front)) = self.in_place
+@@ -151,7 +174,10 @@ impl MainWindowTracker {
+     }
+ 
+     pub(super) fn replace_window(&mut self, wid: WindowId, replacement: Option<WindowId>) {
+-        self.in_place = self.in_place.filter(|&(focused, front)| wid != focused && wid != front);
++        self.in_place = self
++            .in_place
++            .filter(|&(focused, _)| wid != focused)
++            .map(|(focused, front)| (focused, front.filter(|&front| wid != front)));
+         if self.window_server_focus == Some(wid) {
+             self.window_server_focus = None;
+         }
+@@ -162,6 +188,16 @@ impl MainWindowTracker {
+         }
+     }
+ 
++    /// The desktop just took focus, which macOS reports late, or never if Finder was active.
++    pub(super) fn focus_desktop(&mut self) {
++        self.window_server_focus = None;
++        self.sampled_at = Some(Instant::now());
++        self.desktop_since = self.sampled_at;
++        if let Some(app) = self.global_frontmost.and_then(|pid| self.apps.get_mut(&pid)) {
++            app.is_frontmost = false;
++        }
++    }
++
+     pub fn main_window(&self) -> Option<WindowId> {
+         let Some(pid) = self.global_frontmost else {
+             return None;
+@@ -253,6 +289,24 @@ mod tests {
+         assert_eq!(tracker.main_window(), Some(ax_window));
+     }
+ 
++    #[test]
++    fn a_resolved_activation_tells_which_window_has_focus_behind_the_front_one() {
++        let (front, behind) = (WindowId::new(7, 1), WindowId::new(7, 2));
++        let mut tracker = MainWindowTracker::default();
++        tracker.global_frontmost = Some(7);
++        tracker.apps.insert(7, AppState {
++            is_frontmost: true,
++            frontmost_is_quiet: Quiet::No,
++            main_window: Some(behind),
++        });
++        let sample = Event::WindowServerFocusChanged(front, SpaceId::new(1), None);
++        let _ = tracker.handle_event(&sample);
++        assert_eq!(tracker.main_window(), Some(front));
++
++        tracker.resolve_in_place(&mut Event::ApplicationActivated(7, Quiet::No), None);
++        assert_eq!(tracker.main_window(), Some(behind));
++    }
++
+     #[test]
+     fn it_tracks_frontmost_app_and_main_window_correctly() {
+         use Event::*;
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 476ce04..669d55d 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -7924,6 +7924,71 @@ fn mouse_hit_missing_from_inventory_refreshes_its_owner_once() {
+     ));
+ }
+ 
++/// The pids of the apps Rift asked to manage since the last call.
++fn discovered_apps(wm_rx: &mut actor::Receiver<WmEvent>) -> Vec<pid_t> {
++    use crate::actor::wm_controller::AppDiscoverySource::WindowServer;
++    std::iter::from_fn(|| wm_rx.try_recv().ok())
++        .filter_map(|(_, event)| match event {
++            WmEvent::AppLaunch(pid, _, WindowServer) => Some(pid),
++            _ => None,
++        })
++        .collect()
++}
++
++#[test]
++fn hovering_a_window_of_an_unknown_app_discovers_it_then_focuses_it() {
++    let (mut apps, mut reactor) = test_context();
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
++    let (wm_tx, mut wm_rx) = actor::channel();
++    reactor.channels.wm_sender = Some(wm_tx);
++    let native = |id, layer, size| WindowServerInfo {
++        id: WindowServerId::new(id),
++        pid: 2,
++        layer,
++        frame: CGRect::new(CGPoint::ZERO, size),
++        min_frame: CGSize::ZERO,
++        max_frame: CGSize::ZERO,
++        attributes: Default::default(),
++    };
++    let size = CGSize::new(400., 300.);
++    for ignored in [native(20002, 25, size), native(20003, 0, CGSize::new(20., 20.))] {
++        reactor.windows.track_window_server_info(ignored);
++        reactor.handle_event(Event::MouseMoved(ignored.id));
++        assert!(discovered_apps(&mut wm_rx).is_empty());
++    }
++
++    let window = native(20001, 0, size);
++    reactor.windows.track_window_server_info(window);
++    reactor.handle_event(Event::MouseMoved(window.id));
++    reactor.handle_event(Event::MouseMoved(window.id));
++    assert_eq!(discovered_apps(&mut wm_rx), [2]);
++
++    // The pointer is still on the window when its app registers.
++    reactor.handle_events(apps.make_app(2, make_windows(1)));
++    apps.simulate_until_quiet(&mut reactor);
++    reactor.handle_event(Event::WindowServerFocusChanged(WindowId::new(1, 1), space, None));
++    apps.requests();
++    assert!(hover_focuses(&mut apps, &mut reactor, WindowId::new(2, 1)));
++    assert!(discovered_apps(&mut wm_rx).is_empty());
++}
++
++#[test]
++fn focusing_a_window_of_an_unknown_app_discovers_it_once() {
++    let (mut apps, mut reactor) = test_context();
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
++    let (wm_tx, mut wm_rx) = actor::channel();
++    reactor.channels.wm_sender = Some(wm_tx);
++    // The pid of every window the test WindowServer reports.
++    let window = WindowId::new(1234, 615);
++    reactor.handle_event(Event::WindowServerFocusChanged(window, space, None));
++    reactor.handle_event(Event::WindowServerFocusChanged(window, space, None));
++    assert_eq!(discovered_apps(&mut wm_rx), [1234]);
++}
++
+ #[test]
+ fn mouse_over_current_focus_skips_space_queries() {
+     let (mut reactor, window, wsid, space, _, _) = reactor_with_window_on_space1();
+@@ -8419,6 +8484,16 @@ fn covered_tile() -> (Apps, Reactor) {
+     (apps, reactor)
+ }
+ 
++fn land_focus(reactor: &mut Reactor, window: WindowId, generation: u64) {
++    let result = focus::FocusExecution::NativeOnly;
++    reactor.handle_event(Event::FocusExecuted(window, generation, result));
++    reactor.handle_event(Event::ApplicationGloballyActivated(window.pid));
++    reactor.handle_event(Event::ApplicationActivated(window.pid, Quiet::No));
++    let (space, now) = (SpaceId::new(1), Instant::now());
++    reactor.handle_event(Event::FocusVerified(generation, space, Some(window), now));
++    assert_eq!(reactor.main_window(), Some(window));
++}
++
+ /// Hover `window` and let its focus land. Whether there was a focus, always in place.
+ fn hover_focuses(apps: &mut Apps, reactor: &mut Reactor, window: WindowId) -> bool {
+     hover(reactor, window);
+@@ -8429,13 +8504,7 @@ fn hover_focuses(apps: &mut Apps, reactor: &mut Reactor, window: WindowId) -> bo
+             Request::Focus(target, authority, mode) => {
+                 assert_eq!(target, window);
+                 assert!(matches!(mode, focus::FocusMode::NativeInPlace));
+-                let (generation, space) = (authority.generation, SpaceId::new(1));
+-                let result = focus::FocusExecution::NativeOnly;
+-                reactor.handle_event(Event::FocusExecuted(window, generation, result));
+-                reactor.handle_event(Event::ApplicationGloballyActivated(window.pid));
+-                let now = Instant::now();
+-                reactor.handle_event(Event::FocusVerified(generation, space, Some(window), now));
+-                assert_eq!(reactor.main_window(), Some(window));
++                land_focus(reactor, window, authority.generation);
+                 focused = true;
+             }
+             _ => {}
+@@ -8445,8 +8514,14 @@ fn hover_focuses(apps: &mut Apps, reactor: &mut Reactor, window: WindowId) -> bo
+     focused
+ }
+ 
+-/// The app of `tile` puts it in front, then the float comes back above it.
+-fn raise_itself(reactor: &mut Reactor, tile: WindowId, float: WindowId, reordered: bool) {
++/// The app of `tile` puts it in front, then the float comes back above it, with focus.
++fn raise_itself(
++    apps: &mut Apps,
++    reactor: &mut Reactor,
++    tile: WindowId,
++    float: WindowId,
++    reordered: bool,
++) {
+     let id = reactor.test_window_server_id(tile);
+     // These can come before the new order, which then has a single event.
+     reactor.handle_event(Event::WindowServerUnhidden(id));
+@@ -8459,7 +8534,141 @@ fn raise_itself(reactor: &mut Reactor, tile: WindowId, float: WindowId, reordere
+         reactor.handle_event(Event::WindowServerUnhidden(id));
+     }
+     assert!(reactor.focus.self_raise_watch.is_none());
++    let (raised, focused, mode) = finish_stacking(apps, reactor);
++    assert_eq!((raised, focused), (vec![], float));
++    assert!(matches!(mode, focus::FocusMode::Raise));
+     set_window_order(reactor, &[float, tile]);
++    let generation = reactor.focus.warp_authority().unwrap().generation;
++    land_focus(reactor, float, generation);
++    reactor.focus.recovering = None;
++}
++
++/// `covered_tile`, with a second float, of app 3, between the tile and the first one.
++fn tile_under_two_floats() -> (Apps, Reactor) {
++    let (mut apps, mut reactor) = covered_tile();
++    let (tile, high, low) = (WindowId::new(1, 1), WindowId::new(2, 1), WindowId::new(3, 1));
++    let frame = reactor.windows.window(high).unwrap().frame_monotonic;
++    let id = WindowServerId::new(30001);
++    apps.make_app_and_settle(&mut reactor, low.pid, vec![make_window_info(
++        frame,
++        Some(id),
++        "Float",
++        None,
++    )]);
++    let space = SpaceId::new(1);
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, low));
++    reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
++    apps.simulate_until_quiet(&mut reactor);
++    reactor.windows.window_mut(low).unwrap().frame_monotonic = frame;
++    window_server::set_window_spaces_override(id, Some(vec![1]));
++    window_server::set_window_ordered_in_override(id, Some(true));
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, high));
++    reactor.handle_event(Event::ApplicationGloballyActivated(high.pid));
++    reactor.handle_event(Event::WindowServerFocusChanged(high, space, None));
++    reactor.handle_event(Event::FocusInput);
++    reactor.focus.input_at = None;
++    apps.requests();
++    set_window_order(&reactor, &[high, low, tile]);
++    (apps, reactor)
++}
++
++#[test]
++fn covers_come_back_for_good_when_an_app_raises_its_hovered_window() {
++    let (tile, high, low) = (WindowId::new(1, 1), WindowId::new(2, 1), WindowId::new(3, 1));
++    let space = SpaceId::new(1);
++    // The app can raise its window before Rift hears that it has focus.
++    for landed in [false, true] {
++        let (mut apps, mut reactor) = tile_under_two_floats();
++        let (notify_tx, _notify_rx) = actor::channel();
++        reactor.window_notify_tx = Some(notify_tx);
++        hover(&mut reactor, tile);
++        let (_, hovered, _) = focus_requests(&mut apps)[0];
++        if landed {
++            land_focus(&mut reactor, tile, hovered);
++            assert!(reactor.focus.pending().is_none());
++        }
++
++        set_window_order(&reactor, &[tile, high, low]);
++        let id = reactor.test_window_server_id(tile);
++        reactor.handle_loop_event(Event::WindowServerReordered(id));
++        hover(&mut reactor, tile);
++        let (raised, focused, mode) = finish_stacking(&mut apps, &mut reactor);
++        assert_eq!((raised, focused), (vec![low], high));
++        assert!(matches!(mode, focus::FocusMode::Raise));
++
++        // What is left of the hover arrives late.
++        let result = focus::FocusExecution::NativeOnly;
++        reactor.handle_event(Event::FocusExecuted(tile, hovered, result));
++        reactor.handle_event(Event::ApplicationGloballyActivated(tile.pid));
++        reactor.handle_event(Event::ApplicationActivated(tile.pid, Quiet::No));
++        reactor.handle_event(Event::WindowServerFocusChanged(tile, space, None));
++        reactor.handle_event(Event::ApplicationGloballyDeactivated(tile.pid));
++        reactor.handle_event(Event::WindowServerUnhidden(id));
++        hover(&mut reactor, tile);
++        assert!(focus_requests(&mut apps).is_empty());
++        let generation = reactor.focus.warp_authority().unwrap().generation;
++        land_focus(&mut reactor, high, generation);
++        assert!(reactor.focus.pending().is_none());
++
++        // The new order can lag the focus.
++        for order in [[tile, high, low], [high, low, tile]] {
++            set_window_order(&reactor, &order);
++            reactor.handle_loop_event(Event::WindowServerReordered(id));
++            reactor.handle_event(Event::WindowServerUnhidden(id));
++            reactor.handle_event(Event::WindowServerUnhidden(reactor.test_window_server_id(high)));
++            assert!(!hover_focuses(&mut apps, &mut reactor, tile));
++            assert_eq!(reactor.main_window(), Some(high));
++            assert_eq!(reactor.layout_manager.layout_engine.focused_window(), Some(high));
++        }
++        // Nothing was learned about the app that came back.
++        set_window_order(&reactor, &[low, high, tile]);
++        assert!(!reactor.would_raise_itself(high, space));
++        window_server::set_space_window_list_for_connection_override(None);
++    }
++}
++
++#[test]
++fn covers_come_back_below_the_float_that_was_above_them() {
++    let (tile, high, low) = (WindowId::new(1, 1), WindowId::new(2, 1), WindowId::new(3, 1));
++    let (mut apps, mut reactor) = tile_under_two_floats();
++    // The upper float only touches the lower one.
++    let right = reactor.windows.window(tile).unwrap().frame_monotonic.max().x;
++    reactor.windows.window_mut(high).unwrap().frame_monotonic.origin.x = right;
++    reactor.windows.window_mut(low).unwrap().frame_monotonic.size.width += right;
++    assert!(hover_focuses(&mut apps, &mut reactor, tile));
++
++    set_window_order(&reactor, &[tile, high, low]);
++    let id = reactor.test_window_server_id(tile);
++    reactor.handle_loop_event(Event::WindowServerReordered(id));
++    let (raised, focused, mode) = finish_stacking(&mut apps, &mut reactor);
++    window_server::set_space_window_list_for_connection_override(None);
++    assert_eq!((raised, focused), (vec![low, high], low));
++    assert!(matches!(mode, focus::FocusMode::NativeInPlace));
++}
++
++#[test]
++fn covers_stay_behind_when_bringing_them_back_would_take_focus_away() {
++    let (tile, low) = (WindowId::new(1, 1), WindowId::new(3, 1));
++    for case in ["moved on", "menu"] {
++        let (mut apps, mut reactor) = tile_under_two_floats();
++        assert!(hover_focuses(&mut apps, &mut reactor, tile));
++        if case == "moved on" {
++            // The watch of the tile outlives this hover.
++            set_window_order(&reactor, &[low, WindowId::new(2, 1), tile]);
++            assert!(hover_focuses(&mut apps, &mut reactor, low));
++        } else {
++            reactor.menu_state = MenuState::Open(tile.pid);
++        }
++        set_window_order(&reactor, &[tile, WindowId::new(2, 1), low]);
++        reactor.handle_event(Event::WindowServerUnhidden(reactor.test_window_server_id(tile)));
++        assert!(reactor.focus.self_raise_watch.is_none(), "{case}");
++        let mut requests = apps.requests().into_iter();
++        assert!(
++            !requests.any(|r| matches!(r, Request::Stack(..) | Request::Focus(..))),
++            "{case}"
++        );
++        window_server::set_space_window_list_for_connection_override(None);
++    }
+ }
+ 
+ #[test]
+@@ -8469,13 +8678,14 @@ fn hover_leaves_a_covered_window_alone_once_its_app_raised_it() {
+         let (mut apps, mut reactor) = covered_tile();
+         assert!(hover_focuses(&mut apps, &mut reactor, tile));
+         if raises {
+-            raise_itself(&mut reactor, tile, float, reordered);
++            raise_itself(&mut apps, &mut reactor, tile, float, reordered);
+         } else {
+             let id = reactor.test_window_server_id(tile);
+             reactor.handle_event(Event::WindowServerUnhidden(id));
+         }
+-        for _ in 0..2 {
+-            assert!(hover_focuses(&mut apps, &mut reactor, float));
++        for round in 0..2 {
++            // A raise already gave focus back to the float.
++            assert_eq!(hover_focuses(&mut apps, &mut reactor, float), !raises || round > 0);
+             assert_eq!(hover_focuses(&mut apps, &mut reactor, tile), !raises);
+             let main = if raises { float } else { tile };
+             assert_eq!(reactor.main_window(), Some(main));
+@@ -8499,7 +8709,7 @@ fn a_window_that_raises_itself_takes_focus_when_uncovered_or_asked() {
+         assert!(hover_focuses(&mut apps, &mut reactor, tile));
+         // The pointer can leave before the app raises its window.
+         assert!(hover_focuses(&mut apps, &mut reactor, float));
+-        raise_itself(&mut reactor, tile, float, false);
++        raise_itself(&mut apps, &mut reactor, tile, float, false);
+         assert!(!hover_focuses(&mut apps, &mut reactor, tile), "{case}");
+         match case {
+             "moved away" => {
+@@ -8593,6 +8803,7 @@ fn only_an_unexplained_raise_over_another_app_stops_hover_focus() {
+         }
+         order(if case == "cover closed" { &both[..1] } else { &both });
+         reactor.handle_event(Event::WindowServerUnhidden(id));
++        assert!(focus_requests(&mut apps).is_empty(), "{case}");
+         set_window_order(&reactor, &[float, tile]);
+         reactor.handle_event(Event::FocusInput);
+         assert!(hover_focuses(&mut apps, &mut reactor, float), "{case}");
+@@ -8656,6 +8867,115 @@ fn returning_to_a_stack_keeps_its_tile_below_the_floats() {
+     assert!(matches!(mode, focus::FocusMode::NativeInPlace));
+ }
+ 
++/// `covered_tile`, with a window of app 3 on the second workspace.
++fn covered_tile_and_other_workspace() -> (Apps, Reactor) {
++    let (mut apps, mut reactor) = covered_tile();
++    let (space, other) = (SpaceId::new(1), WindowId::new(3, 1));
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    let info = make_window_info(screen, Some(WindowServerId::new(30001)), "Other", None);
++    apps.make_app_and_settle(&mut reactor, 3, vec![info]);
++    window_server::set_window_spaces_override(WindowServerId::new(30001), Some(vec![1]));
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, other));
++    reactor.handle_test_layout_command(LayoutCommand::MoveWindowToWorkspace {
++        workspace: WorkspaceSelector::Index(1),
++        follow: false,
++        window_id: None,
++    });
++    apps.simulate_until_quiet(&mut reactor);
++    let float = WindowId::new(2, 1);
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, float));
++    reactor.handle_event(Event::ApplicationGloballyActivated(float.pid));
++    reactor.handle_event(Event::WindowServerFocusChanged(float, space, None));
++    reactor.handle_event(Event::FocusInput);
++    apps.requests();
++    (apps, reactor)
++}
++
++/// Switch workspaces and let the focus land. Returns the windows it raises, then the focus.
++fn switch_workspace(
++    apps: &mut Apps,
++    reactor: &mut Reactor,
++    index: usize,
++) -> (Vec<WindowId>, WindowId, focus::FocusMode) {
++    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(index));
++    let landed = finish_stacking(apps, reactor);
++    let window = landed.1;
++    reactor.handle_event(Event::ApplicationGloballyActivated(window.pid));
++    reactor.handle_event(Event::WindowServerFocusChanged(window, SpaceId::new(1), None));
++    apps.requests();
++    landed
++}
++
++#[test]
++fn returning_to_a_workspace_restores_its_focus_without_raising() {
++    let (tile, float) = (WindowId::new(1, 1), WindowId::new(2, 1));
++    for (case, focused) in
++        [("opened", float), ("command", float), ("hover", float), ("hover", tile)]
++    {
++        let (mut apps, mut reactor) = covered_tile_and_other_workspace();
++        if case != "opened" {
++            assert!(hover_focuses(&mut apps, &mut reactor, tile));
++        }
++        if case == "command" {
++            command(&mut reactor, float);
++            finish_stacking(&mut apps, &mut reactor);
++        } else if case == "hover" && focused == float {
++            assert!(hover_focuses(&mut apps, &mut reactor, float));
++        }
++        for _ in 0..2 {
++            switch_workspace(&mut apps, &mut reactor, 1);
++            let (raised, window, mode) = switch_workspace(&mut apps, &mut reactor, 0);
++            assert_eq!((raised, window), (vec![], focused), "{case}");
++            assert!(matches!(mode, focus::FocusMode::NativeInPlace), "{case}: {mode:?}");
++        }
++        window_server::set_space_window_list_for_connection_override(None);
++    }
++}
++
++#[test]
++fn returning_to_a_workspace_without_its_last_float_focuses_the_tile() {
++    let (tile, float) = (WindowId::new(1, 1), WindowId::new(2, 1));
++    for closed in [true, false] {
++        let (mut apps, mut reactor) = covered_tile_and_other_workspace();
++        switch_workspace(&mut apps, &mut reactor, 1);
++        if closed {
++            reactor.handle_event(Event::WindowDestroyed(float));
++        } else {
++            let engine = &mut reactor.layout_manager.layout_engine;
++            let space = SpaceId::new(1);
++            let third = engine.workspaces_mut().workspace_id_at(space, Some(2)).unwrap();
++            engine.workspaces_mut().assign_window_to_workspace(
++                &mut reactor.windows,
++                space,
++                float,
++                third,
++            );
++        }
++        apps.requests();
++        let (raised, window, _) = switch_workspace(&mut apps, &mut reactor, 0);
++        window_server::set_space_window_list_for_connection_override(None);
++        assert_eq!((raised, window), (vec![], tile), "closed: {closed}");
++    }
++}
++
++#[test]
++fn returning_to_a_lower_float_keeps_the_order_of_the_floats() {
++    let (mut apps, mut reactor, space) = stack_under_floats();
++    reactor.window_notify_tx = Some(actor::channel().0);
++    let (tile, next, low, high) =
++        (WindowId::new(1, 1), WindowId::new(1, 2), WindowId::new(2, 1), WindowId::new(3, 1));
++    set_window_order(&reactor, &[high, low, tile, next]);
++    // As after a hover, which leaves the order alone.
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, low));
++    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
++    apps.simulate_until_quiet(&mut reactor);
++    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(0));
++    let (raised, focused, mode) = finish_stacking(&mut apps, &mut reactor);
++    window_server::set_space_window_list_for_connection_override(None);
++    assert_eq!((raised, focused), (vec![], low));
++    assert!(matches!(mode, focus::FocusMode::NativeInPlace));
++}
++
+ #[test]
+ fn a_float_made_tiled_goes_below_the_other_floats() {
+     let (mut apps, mut reactor, space) = stack_under_floats();
+@@ -17110,7 +17430,10 @@ fn display_refresh_reapplies_frames_when_macos_resized_windows_without_notificat
+ }
+ 
+ mod claims;
++mod floating_layout;
++mod focus_sequences;
+ mod held_parks;
++mod reopened;
+ 
+ #[test]
+ fn indexed_moves_reject_ambiguous_windows_and_prefer_the_command_space() {
+diff --git a/src/actor/reactor/tests/floating_layout.rs b/src/actor/reactor/tests/floating_layout.rs
+new file mode 100644
+index 0000000..a9eac4c
+--- /dev/null
++++ b/src/actor/reactor/tests/floating_layout.rs
+@@ -0,0 +1,129 @@
++use test_log::test;
++
++use super::*;
++use crate::common::config::{AppWorkspaceRule, VirtualWorkspaceSettings};
++
++const SCREEN: CGRect = CGRect {
++    origin: CGPoint { x: 0., y: 34. },
++    size: CGSize { width: 1470., height: 922. },
++};
++
++fn app(pid: pid_t) -> WindowId { WindowId::new(pid, 1) }
++
++fn open(apps: &mut Apps, reactor: &mut Reactor, pid: pid_t) {
++    let frame = CGRect::new(CGPoint::new(285., 135.), CGSize::new(900., 720.));
++    let mut info = make_window_info(frame, None, "Window", None);
++    info.is_resizable = pid != 3;
++    apps.make_app_and_settle(reactor, pid, vec![info]);
++    let id = reactor.test_window_server_id(app(pid));
++    window_server::set_window_spaces_override(id, Some(vec![1]));
++}
++
++fn take_focus(apps: &mut Apps, reactor: &mut Reactor, pid: pid_t) {
++    reactor.handle_event(Event::ApplicationGloballyActivated(pid));
++    reactor.handle_event(Event::WindowServerFocusChanged(app(pid), SpaceId::new(1), None));
++    reactor.expire_focus(Instant::now() + Duration::from_secs(2));
++    apps.requests();
++}
++
++/// The windows on the screen, and those that took focus with whether it was in place.
++type Settled = (Vec<(WindowId, CGRect)>, Vec<(WindowId, bool)>);
++
++fn settle(apps: &mut Apps, reactor: &mut Reactor) -> Settled {
++    let mut focused = Vec::new();
++    for _ in 0..4 {
++        let requests = apps.requests();
++        for request in &requests {
++            match request {
++                Request::Stack(..) => panic!("a switch must not restack"),
++                Request::Focus(window, authority, mode) if authority.is_current() => {
++                    focused.push((*window, matches!(mode, focus::FocusMode::NativeInPlace)));
++                }
++                _ => {}
++            }
++        }
++        reactor.handle_events(apps.simulate_events_for_requests(requests));
++        reactor.release_parks(Instant::now() + Duration::from_secs(1));
++    }
++    let windows = apps.windows.iter().map(|(&window, state)| (window, state.frame));
++    (windows.filter(|(_, frame)| focus::overlaps(frame, &SCREEN)).collect(), focused)
++}
++
++/// Two windows of a workspace in the floating layout, under a third that a rule floats.
++#[test]
++fn a_floating_workspace_comes_back_as_it_was_left() {
++    let switch = |reactor: &mut Reactor, workspace| {
++        reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(workspace));
++    };
++    for (floating_first, focused, twice) in [
++        (true, 1, false),
++        (true, 3, true),
++        (false, 1, true),
++        (false, 3, false),
++    ] {
++        let mut apps = Apps::new();
++        let mut reactor = test_reactor_with_workspace_settings(&VirtualWorkspaceSettings {
++            app_rules: vec![AppWorkspaceRule {
++                is_resizable: Some(false),
++                floating: Some(true),
++                ..Default::default()
++            }],
++            ..Default::default()
++        });
++        reactor.handle_event(space_state_event(vec![SCREEN], vec![Some(SpaceId::new(1))]));
++        open(&mut apps, &mut reactor, 9);
++        switch(&mut reactor, 1);
++        let layout = LayoutCommand::SetWorkspaceLayout {
++            workspace: None,
++            mode: LayoutMode::Floating,
++        };
++        for pid in [1, 2, 3] {
++            if floating_first == (pid == 3) {
++                reactor.handle_test_layout_command(layout.clone());
++            }
++            open(&mut apps, &mut reactor, pid);
++        }
++        reactor.handle_test_layout_command(layout);
++        apps.simulate_until_quiet(&mut reactor);
++        reactor.window_notify_tx = Some(actor::channel().0);
++        reactor.config.settings.focus_follows_mouse = true;
++        set_window_order(&reactor, &[app(3), app(2), app(1)]);
++        take_focus(&mut apps, &mut reactor, 3);
++        for pid in [1, 2, 3, 2, 3, 1, 3, focused] {
++            if reactor.main_window() != Some(app(pid)) {
++                assert!(hover_focuses(&mut apps, &mut reactor, app(pid)), "{pid}");
++            }
++        }
++
++        // The app moves its window.
++        let moved = &mut apps.windows.get_mut(&app(3)).unwrap().frame;
++        moved.origin.x += 40.;
++        let moved = *moved;
++        let up = Some(MouseState::Up);
++        let report = || Event::WindowFrameChanged(app(3), moved, None, Requested(false), up);
++        reactor.handle_event(report());
++        let (left, _) = settle(&mut apps, &mut reactor);
++        assert_eq!(left.len(), 3);
++        assert!(left.contains(&(app(3), moved)));
++
++        if twice {
++            // Before the frames of the first switch are confirmed.
++            switch(&mut reactor, 0);
++            switch(&mut reactor, 1);
++        }
++        switch(&mut reactor, 0);
++        let away = settle(&mut apps, &mut reactor).0;
++        assert_eq!(away.iter().map(|(window, _)| *window).collect::<Vec<_>>(), [app(9)]);
++        // A late report of its old place must not bring a hidden window back.
++        apps.windows.get_mut(&app(3)).unwrap().frame = moved;
++        reactor.handle_event(report());
++        assert_eq!(settle(&mut apps, &mut reactor).0, away);
++        let home = reactor.test_workspace(SpaceId::new(1), 1);
++        assert_eq!(reactor.windows.workspace_for_window(app(3)), Some(home));
++        take_focus(&mut apps, &mut reactor, 9);
++
++        switch(&mut reactor, 1);
++        assert_eq!(settle(&mut apps, &mut reactor), (left, vec![(app(focused), true)]));
++    }
++    window_server::set_space_window_list_for_connection_override(None);
++}
+diff --git a/src/actor/reactor/tests/focus_sequences.rs b/src/actor/reactor/tests/focus_sequences.rs
+new file mode 100644
+index 0000000..b815f19
+--- /dev/null
++++ b/src/actor/reactor/tests/focus_sequences.rs
+@@ -0,0 +1,1065 @@
++//! Plays random user actions against the reactor and a small simulated macOS, whose threads
++//! report late and in any order, then checks what the user sees: focus, order, places.
++//! `RIFT_SEQUENCES=<seeds>` plays more of them.
++
++use std::collections::BTreeMap;
++use std::panic::{AssertUnwindSafe, catch_unwind};
++
++use test_log::test;
++
++use super::*;
++use crate::actor::window_notify;
++use crate::common::config::{AppWorkspaceRule, LayoutSettings, VirtualWorkspaceSettings};
++
++const SCREEN: CGRect = CGRect {
++    origin: CGPoint { x: 0., y: 0. },
++    size: CGSize { width: 1000., height: 1000. },
++};
++const WORKSPACES: usize = 3;
++// Above any real process id. The second app raises its window once it is key, as Electron can.
++const FIRST_PID: pid_t = 200_001;
++const SELF_RAISER: pid_t = FIRST_PID + 1;
++// Threads that send events, besides the one of each app.
++const WM: pid_t = -1;
++const NOTIFY: pid_t = -2;
++
++/// Numbers pick among what exists when the action is played, so that dropping others works.
++#[derive(Clone, Copy, Debug)]
++enum Action {
++    Hover(usize),
++    Click(usize),
++    Next,
++    Prev,
++    Switch(usize),
++    Move(usize),
++    ToggleFloat,
++    Layout(LayoutMode),
++    /// A window that floats or not, of a new app (0) or of one that runs.
++    Open(bool, usize),
++    Close(usize),
++}
++use Action::*;
++
++#[derive(Clone, Copy, Debug)]
++struct Step {
++    action: Action,
++    /// The next action comes before macOS reports the effects of this one.
++    late: bool,
++    salt: u32,
++}
++
++struct Rng(u32);
++
++impl Rng {
++    fn below(&mut self, count: usize) -> usize {
++        self.0 ^= self.0 << 13;
++        self.0 ^= self.0 >> 17;
++        self.0 ^= self.0 << 5;
++        self.0 as usize % count
++    }
++
++    fn step(&mut self) -> Step {
++        let action = match self.below(20) {
++            0..=5 => Hover(self.below(8)),
++            6 => Click(self.below(8)),
++            7..=8 => Next,
++            9 => Prev,
++            10..=12 => Switch(self.below(WORKSPACES)),
++            13 => Move(self.below(WORKSPACES)),
++            14 => ToggleFloat,
++            15 if self.below(2) == 0 => Layout(LayoutMode::Floating),
++            15 => Layout(LayoutMode::MasterStack),
++            16..=18 => Open(self.below(2) == 0, self.below(4)),
++            _ => Close(self.below(8)),
++        };
++        Step { action, late: self.below(4) == 0, salt: self.0 }
++    }
++}
++
++/// What the user left on a workspace: focused window, windows front to back, their frames.
++type Left = (WindowId, Vec<WindowId>, Vec<CGRect>);
++
++struct Sim {
++    reactor: Reactor,
++    frames: Apps,
++    requests: BTreeMap<pid_t, actor::Receiver<Request>>,
++    notify: actor::Receiver<window_notify::Request>,
++    verify: Option<(SpaceId, focus::FocusAuthority)>,
++    /// Not delivered yet, with their thread.
++    events: Vec<(pid_t, Event)>,
++    /// Front to back, windows of hidden workspaces included.
++    order: Vec<WindowId>,
++    front: Option<pid_t>,
++    key: Option<WindowId>,
++    main: BTreeMap<pid_t, WindowId>,
++    raising: Option<WindowId>,
++    raised: Option<WindowId>,
++    workspace: BTreeMap<WindowId, usize>,
++    active: usize,
++    left: BTreeMap<usize, Left>,
++    settled: bool,
++    /// macOS moved the focus by itself while Rift had yet to hear of it.
++    race: bool,
++    opened: u32,
++    rng: Rng,
++    covers_lost: usize,
++}
++
++impl Sim {
++    fn new() -> Sim {
++        let mode = LayoutMode::MasterStack;
++        let rule = AppWorkspaceRule {
++            is_resizable: Some(false),
++            floating: Some(true),
++            ..Default::default()
++        };
++        let mut reactor = Reactor::new_for_test(LayoutEngine::new(
++            &VirtualWorkspaceSettings {
++                default_workspace_count: WORKSPACES,
++                app_rules: vec![rule],
++                ..Default::default()
++            },
++            &LayoutSettings { mode, ..Default::default() },
++        ));
++        reactor.config.settings.focus_follows_mouse = true;
++        reactor.config.settings.auto_switch_workspace_on_activation = false;
++        window_server::TEST_DESKTOP_FOCUS_SUCCEEDS.set(true);
++        window_server::TEST_WINDOW_AT_POINT.set(None);
++        let (tx, notify) = actor::channel();
++        reactor.window_notify_tx = Some(tx);
++        reactor.handle_event(space_state_event(vec![SCREEN], vec![Some(SpaceId::new(1))]));
++        window_server::TEST_DESKTOP_FOCUS_DISPLAYS.take();
++        Sim {
++            reactor,
++            frames: Apps::new(),
++            requests: BTreeMap::new(),
++            notify,
++            verify: None,
++            events: Vec::new(),
++            order: Vec::new(),
++            front: None,
++            key: None,
++            main: BTreeMap::new(),
++            raising: None,
++            raised: None,
++            workspace: BTreeMap::new(),
++            active: 0,
++            left: BTreeMap::new(),
++            settled: true,
++            race: false,
++            opened: 0,
++            rng: Rng(1),
++            covers_lost: 0,
++        }
++    }
++
++    fn frame(&self, window: WindowId) -> CGRect { self.frames.windows[&window].frame }
++
++    fn floats(&self, window: WindowId) -> bool {
++        self.reactor.layout_manager.layout_engine.is_window_floating(window)
++    }
++
++    /// The windows of the active workspace, front to back.
++    fn shown(&self) -> Vec<WindowId> {
++        self.order.iter().copied().filter(|w| self.workspace[w] == self.active).collect()
++    }
++
++    /// The windows in front of part of `window`.
++    fn above(&self, window: WindowId) -> Vec<WindowId> {
++        let frame = self.frame(window);
++        let front = self.shown().into_iter().take_while(|&w| w != window);
++        front.filter(|&w| focus::overlaps(&self.frame(w), &frame)).collect()
++    }
++
++    fn covered_by_other_app(&self, window: WindowId) -> bool {
++        self.above(window).iter().any(|w| w.pid != window.pid)
++    }
++
++    /// Whether the pointer can reach `window`.
++    fn reachable(&self, window: WindowId) -> bool {
++        let (frame, above) = (self.frame(window), self.above(window));
++        let inside = |step: i32| (f64::from(step) + 0.5) / 20.;
++        (0..400).any(|i| {
++            let x = frame.origin.x + frame.size.width * inside(i % 20);
++            let y = frame.origin.y + frame.size.height * inside(i / 20);
++            let point = CGPoint::new(x, y);
++            SCREEN.contains(point) && above.iter().all(|&w| !self.frame(w).contains(point))
++        })
++    }
++
++    fn send(&mut self, thread: pid_t, event: Event) { self.events.push((thread, event)); }
++
++    /// As the focus resolver of `window_notify`, which only sees the front window of an app.
++    fn sample(&mut self) {
++        let (space, now) = (SpaceId::new(1), Instant::now());
++        let window = self.order.iter().copied().find(|w| Some(w.pid) == self.front);
++        self.verify = self.verify.take().filter(|(_, authority)| authority.is_current());
++        if let Some((space, authority)) = &self.verify {
++            let event = Event::FocusVerified(authority.generation, *space, window, now);
++            self.send(NOTIFY, event);
++        } else if let Some(window) = window {
++            self.send(NOTIFY, Event::WindowServerFocusChanged(window, space, Some(now)));
++        }
++    }
++
++    fn reorder(&mut self) {
++        let ids = self.order.iter().map(|w| w.idx.get()).collect();
++        window_server::set_space_window_list_for_connection_override(Some(ids));
++        self.reactor.native_focus_for_removal =
++            self.order.iter().copied().find(|w| Some(w.pid) == self.front);
++    }
++
++    fn raise(&mut self, window: WindowId) {
++        self.order.retain(|&w| w != window);
++        self.order.insert(0, window);
++        self.reorder();
++        self.send(NOTIFY, Event::WindowServerReordered(WindowServerId::new(window.idx.get())));
++        self.sample();
++    }
++
++    fn make_key(&mut self, window: WindowId, raise: bool) {
++        let pid = window.pid;
++        let previous = self.front.replace(pid);
++        let main = self.main.insert(pid, window);
++        self.key = Some(window);
++        if raise {
++            self.raise(window);
++        } else if pid == SELF_RAISER && self.covered_by_other_app(window) {
++            self.raising = Some(window);
++        }
++        self.reorder();
++        if previous != Some(pid) {
++            self.send(WM, Event::ApplicationGloballyActivated(pid));
++            if let Some(previous) = previous {
++                self.send(WM, Event::ApplicationGloballyDeactivated(previous));
++                self.send(previous, Event::ApplicationDeactivated(previous));
++            }
++            self.sample();
++        }
++        if main != Some(window) {
++            self.send(pid, Event::ApplicationMainWindowChanged(pid, Some(window), Quiet::No));
++        }
++    }
++
++    /// Do what Rift asked for. The events that follow wait.
++    fn obey(&mut self) {
++        if !window_server::TEST_DESKTOP_FOCUS_DISPLAYS.take().is_empty() {
++            // Finder, which Rift does not know here.
++            self.key = None;
++            if let Some(previous) = self.front.replace(FIRST_PID - 1) {
++                self.send(WM, Event::ApplicationGloballyActivated(FIRST_PID - 1));
++                self.send(WM, Event::ApplicationGloballyDeactivated(previous));
++                self.send(previous, Event::ApplicationDeactivated(previous));
++            }
++            self.reorder();
++        }
++        while let Ok((_, request)) = self.notify.try_recv() {
++            if let VerifyFocus(space, authority) = request {
++                self.verify = Some((space, authority));
++                self.sample();
++            }
++        }
++        let mut requests = Vec::new();
++        for (&pid, rx) in &mut self.requests {
++            requests.extend(std::iter::from_fn(|| Some((pid, rx.try_recv().ok()?.1))));
++        }
++        for (pid, request) in requests {
++            match request {
++                Request::Focus(window, authority, mode) if authority.is_current() => {
++                    use focus::{FocusExecution, FocusMode};
++                    let result = match mode {
++                        _ if !self.order.contains(&window) => FocusExecution::Missing,
++                        FocusMode::AlreadyFocused => FocusExecution::AlreadyFocused,
++                        _ if !authority.try_issue() => FocusExecution::Cancelled,
++                        FocusMode::NativeInPlace => {
++                            self.make_key(window, false);
++                            FocusExecution::NativeOnly
++                        }
++                        FocusMode::NativeFirst => {
++                            self.make_key(window, true);
++                            FocusExecution::NativeOnly
++                        }
++                        FocusMode::Raise => {
++                            self.make_key(window, true);
++                            FocusExecution::Issued
++                        }
++                    };
++                    self.send(pid, Event::FocusExecuted(window, authority.generation, result));
++                }
++                Request::Stack(windows, authority) => {
++                    for window in windows {
++                        if self.order.contains(&window) && authority.try_issue() {
++                            self.raise(window);
++                        }
++                    }
++                    if authority.is_current() {
++                        self.send(pid, Event::StackFinished(authority.generation));
++                    }
++                }
++                Request::ApplicationGloballyActivated(pid) => {
++                    self.send(pid, Event::ApplicationActivated(pid, Quiet::No));
++                }
++                Request::RefreshWindowInventory(token) => {
++                    let known_visible =
++                        self.order.iter().copied().filter(|w| w.pid == pid).collect();
++                    self.send(pid, Event::WindowsDiscovered {
++                        pid,
++                        token,
++                        successful: true,
++                        new: vec![],
++                        known_visible,
++                    });
++                }
++                Request::Focus(..) | Request::Terminate => {}
++                request => {
++                    for event in self.frames.simulate_events_for_requests(vec![request]) {
++                        self.send(pid, event);
++                    }
++                }
++            }
++        }
++    }
++
++    /// Deliver everything. Events only keep their order within a thread.
++    fn settle(&mut self) -> Result<(), String> {
++        for _ in 0..5000 {
++            self.obey();
++            if !self.events.is_empty() {
++                let picked = self.rng.below(self.events.len());
++                let thread = self.events[picked].0;
++                let first = self.events.iter().position(|e| e.0 == thread).unwrap();
++                let (_, event) = self.events.remove(first);
++                self.reactor.handle_loop_event(event);
++            } else if let Some(window) = self.raising.take() {
++                // Another app that came forward meanwhile stays in front.
++                if self.order.contains(&window) && self.front == Some(window.pid) {
++                    self.raised = Some(window);
++                    self.raise(window);
++                }
++            } else {
++                return Ok(());
++            }
++        }
++        Err("R0 Rift and macOS never settle".into())
++    }
++
++    /// Run into every deadline and hold, as when the user pauses.
++    fn pause(&mut self) -> Result<(), String> {
++        self.reactor.release_parks(Instant::now() + Duration::from_secs(2));
++        self.settle()?;
++        self.reactor.expire_focus(Instant::now() + Duration::from_secs(2));
++        self.settle()?;
++        // Stands for time passing, not for a click.
++        let resting_at = self.reactor.focus.resting_at;
++        self.reactor.handle_event(Event::FocusInput);
++        self.reactor.focus.resting_at = resting_at;
++        self.reactor.focus.input_at = None;
++        let long_ago = Instant::now().checked_sub(Duration::from_secs(60));
++        self.reactor.main_window_tracker.frontmost_since = long_ago;
++        for &window in &self.order {
++            self.reactor.windows.note_opened(window, long_ago.unwrap());
++        }
++        Ok(())
++    }
++
++    /// The pointer moves by `distance` and is over `window`.
++    fn nudge(&mut self, window: WindowId, distance: f64) {
++        let mut point = window_server::current_cursor_location().unwrap();
++        point.x += distance;
++        let id = WindowServerId::new(window.idx.get());
++        window_server::set_cursor_location_override(Some(point));
++        window_server::TEST_WINDOW_AT_POINT.set(Some(id));
++        self.reactor.handle_loop_event(Event::MouseMoved(id));
++    }
++
++    fn hover(&mut self, window: WindowId) {
++        let id = WindowServerId::new(window.idx.get());
++        let mut point = self.frame(window).mid();
++        // Always a real move, even inside the same window.
++        if window_server::current_cursor_location().is_ok_and(|at| (at.x - point.x).abs() < 20.) {
++            point.x += 40.;
++        }
++        window_server::set_cursor_location_override(Some(point));
++        window_server::TEST_WINDOW_AT_POINT.set(Some(id));
++        self.reactor.handle_loop_event(Event::MouseMoved(id));
++        self.reactor.handle_loop_event(Event::MouseMoved(id));
++    }
++
++    fn command(&mut self, command: LayoutCommand) {
++        self.reactor.handle_loop_event(Event::Command(Command::Layout(command)));
++    }
++
++    fn open(&mut self, floating: bool, app: usize) -> WindowId {
++        let running: Vec<_> = self.requests.keys().copied().collect();
++        let new = app == 0 || running.is_empty();
++        let pid = if new {
++            FIRST_PID + running.len() as pid_t
++        } else {
++            running[app % running.len()]
++        };
++        self.opened += 1;
++        let window = WindowId::new(pid, self.opened);
++        let id = WindowServerId::new(self.opened);
++        let offset = f64::from(self.opened % 6) * 70.;
++        let size = if floating { 350. } else { 600. };
++        let frame =
++            CGRect::new(CGPoint::new(100. + offset, 150. + offset), CGSize::new(size, size));
++        let mut info = make_window_info(frame, Some(id), "Window", None);
++        info.is_resizable = !floating;
++        let server = WindowServerInfo {
++            id,
++            pid,
++            layer: 0,
++            frame,
++            min_frame: CGSize::ZERO,
++            max_frame: CGSize::ZERO,
++            attributes: Default::default(),
++        };
++        window_server::set_window_spaces_override(id, Some(vec![1]));
++        window_server::set_window_ordered_in_override(id, Some(true));
++        self.frames.windows.insert(window, TestWindowState { frame, ..Default::default() });
++        self.workspace.insert(window, self.active);
++        // Before the app reports it, or the made-up owner in tests would refuse the window.
++        window_server_appeared(&mut self.reactor, id, SpaceId::new(1), SpaceEventKind::User);
++        if new {
++            let (tx, rx) = actor::channel();
++            self.requests.insert(pid, rx);
++            self.main.insert(pid, window);
++            self.send(pid, Event::ApplicationLaunched {
++                pid,
++                info: AppInfo {
++                    bundle_id: Some(format!("com.testapp{pid}")),
++                    localized_name: Some(format!("TestApp{pid}")),
++                },
++                handle: AppThreadHandle::new_for_test(tx),
++                is_frontmost: true,
++                main_window: Some(window),
++                visible_windows: vec![(window, info)],
++                window_server_info: vec![server],
++            });
++        } else {
++            self.send(pid, Event::WindowCreated(window, info, Some(server), None));
++        }
++        self.make_key(window, true);
++        window
++    }
++
++    fn close(&mut self, window: WindowId) {
++        let id = WindowServerId::new(window.idx.get());
++        window_server::set_window_ordered_in_override(id, Some(false));
++        self.order.retain(|&w| w != window);
++        self.reorder();
++        let source = super::super::WindowInvalidationSource::AxDestroyedNotification;
++        self.send(window.pid, Event::WindowInvalidated(window, source));
++        self.send(NOTIFY, Event::WindowClosed(id));
++        let next = self.order.iter().copied().find(|w| w.pid == window.pid);
++        if self.main.get(&window.pid) == Some(&window) {
++            self.main.remove(&window.pid);
++            if next.is_none() {
++                let event = Event::ApplicationMainWindowChanged(window.pid, None, Quiet::No);
++                self.send(window.pid, event);
++            }
++        }
++        if self.key == Some(window) {
++            self.key = None;
++            // macOS stays in the app, even for a window on a hidden workspace.
++            if let Some(next) = next {
++                self.make_key(next, false);
++            }
++        }
++        self.sample();
++    }
++
++    fn play(&mut self, step: Step) -> Result<(), String> {
++        self.rng = Rng(step.salt | 1);
++        self.raised = None;
++        let (before, key, settled) = (self.shown(), self.key, self.settled);
++        let pick = |n: usize| (!before.is_empty()).then(|| before[n % before.len()]);
++        let focused = self.reactor.layout_manager.layout_engine.focused_window();
++        let focused = focused.filter(|w| before.contains(w));
++        // The window that must end with the focus, unless any on the workspace will do.
++        let mut target = None;
++        let mut refused = false;
++        let mut covers = Vec::new();
++        match step.action {
++            Hover(n) | Click(n) => {
++                let Some(window) = pick(n).filter(|&w| self.reachable(w)) else { return Ok(()) };
++                refused = matches!(step.action, Hover(_))
++                    && window.pid == SELF_RAISER
++                    && self.reactor.would_raise_itself(window, SpaceId::new(1));
++                target = if refused { key } else { Some(window) };
++                covers = self.above(window);
++                self.hover(window);
++                if matches!(step.action, Click(_)) {
++                    self.reactor.handle_loop_event(Event::FocusInput);
++                    self.make_key(window, true);
++                    let up = Event::MouseUp(crate::actor::drag::MouseButton::Left);
++                    self.reactor.handle_loop_event(up);
++                }
++            }
++            Next | Prev | ToggleFloat | Move(_) if focused.is_none() => return Ok(()),
++            Next | Prev => {
++                self.command(if matches!(step.action, Next) {
++                    LayoutCommand::NextWindow
++                } else {
++                    LayoutCommand::PrevWindow
++                });
++                target = self.reactor.layout_manager.layout_engine.focused_window();
++            }
++            ToggleFloat => {
++                self.command(LayoutCommand::ToggleWindowFloating);
++                target = focused;
++            }
++            Switch(to) | Move(to) if to == self.active => return Ok(()),
++            Switch(to) => {
++                self.left.remove(&self.active);
++                if let Some(key) = key.filter(|key| settled && before.contains(key)) {
++                    let frames = before.iter().map(|&w| self.frame(w)).collect();
++                    self.left.insert(self.active, (key, before.clone(), frames));
++                }
++                self.active = to;
++                self.command(LayoutCommand::SwitchToWorkspace(to));
++                target = self.left.get(&to).map(|left| left.0);
++            }
++            Move(to) => {
++                self.workspace.insert(focused.unwrap(), to);
++                self.left.remove(&to);
++                self.command(LayoutCommand::MoveWindowToWorkspace {
++                    workspace: WorkspaceSelector::Index(to),
++                    follow: false,
++                    window_id: None,
++                });
++            }
++            Layout(mode) => {
++                let coming = self.reactor.focus.pending().map(|intent| intent.window);
++                self.command(LayoutCommand::SetWorkspaceLayout { workspace: None, mode });
++                target = coming.or(key).filter(|key| before.contains(key));
++            }
++            Open(floating, app) => target = Some(self.open(floating, app)),
++            Close(n) => {
++                let Some(window) = pick(n) else { return Ok(()) };
++                self.close(window);
++            }
++        }
++        self.settled = !step.late;
++        let race = std::mem::replace(
++            &mut self.race,
++            step.late && matches!(step.action, Click(_) | Open(..) | Close(_)),
++        );
++        if step.late {
++            self.obey();
++            return Ok(());
++        }
++        self.settle()?;
++        self.pause()?;
++        // Either of two actions that close can win, but Rift must agree with macOS.
++        if race {
++            target = None;
++        }
++        // An app raised its window on its first covered hover. Rift only learns it then: it puts
++        // the covers back, and the front one gets the focus as on later hovers.
++        if let (Hover(_), Some(window)) = (step.action, self.raised) {
++            target = covers.iter().copied().find(|&w| !self.floats(window) || self.floats(w));
++            // What covers it is still changing if the previous action has yet to land.
++            target = target.or(Some(window)).filter(|_| settled);
++        }
++        let checked = self.check(step.action, &before, target, settled);
++        if let (Err(error), Hover(_), Some(window), false) =
++            (&checked, step.action, target.filter(|_| !refused), settled)
++        {
++            self.hover(window);
++            self.settle()?;
++            if self.check(step.action, &before, target, settled).is_ok() {
++                return Err(format!("R1 lost move: only the next one focuses, before {error}"));
++            }
++        }
++        if settled || !refused {
++            checked?;
++        }
++        if let Some(window) = self.raised {
++            self.covers_lost += usize::from(!self.covered_by_other_app(window));
++        }
++        Ok(())
++    }
++
++    fn check(
++        &self,
++        action: Action,
++        before: &[WindowId],
++        target: Option<WindowId>,
++        settled: bool,
++    ) -> Result<(), String> {
++        let engine = &self.reactor.layout_manager.layout_engine;
++        let shown = self.shown();
++        let rule = match action {
++            Hover(_) => "R1",
++            Switch(_) => "R4",
++            Open(..) => "R6",
++            _ => "R3",
++        };
++        let space = SpaceId::new(1);
++        let active = engine.workspaces().active_workspace_idx(space);
++        if active != Some(self.active as u64) {
++            return Err(format!("R5 on workspace {active:?}, not {}", self.active));
++        }
++        for &window in &self.order {
++            let workspace = self.reactor.test_workspace_for_window(space, window);
++            let index = workspace
++                .and_then(|id| engine.workspaces().workspace_ids(space).iter().position(|&w| w == id));
++            if index != Some(self.workspace[&window]) {
++                return Err(format!(
++                    "R5 {window:?} on workspace {index:?}, not {}",
++                    self.workspace[&window]
++                ));
++            }
++            let part = self.frame(window).intersection(&SCREEN).size;
++            let visible = part.width > 4. && part.height > 4.;
++            if visible != shown.contains(&window) {
++                return Err(format!("R4 {window:?} visible: {visible}, {:?}", self.frame(window)));
++            }
++        }
++        if !shown.is_empty() {
++            let (rift, main) = (engine.focused_window(), self.reactor.main_window());
++            let right = target.map_or_else(
++                || self.key.is_some_and(|key| shown.contains(&key)),
++                |target| self.key == Some(target),
++            );
++            if !right || rift != self.key || main != self.key {
++                return Err(format!(
++                    "{rule} focus expected on {target:?}: macOS {:?}, layout {rift:?}, main {main:?}",
++                    self.key
++                ));
++            }
++        }
++        // macOS allows no better when an app raises itself after the rest.
++        if self.raised.is_some() && !(settled && matches!(action, Hover(_))) {
++            return Ok(());
++        }
++        let floating_layout = engine.active_layout_mode_at(space) == LayoutMode::Floating;
++        let chosen = match action {
++            // Every window floats there already: the command does nothing.
++            ToggleFloat if floating_layout => None,
++            Click(_) | Next | Prev | ToggleFloat | Open(..) => target,
++            _ => None,
++        };
++        if let Some(chosen) = chosen {
++            let tile = !matches!(action, Click(_)) && !self.floats(chosen);
++            let above = self.above(chosen);
++            if above.iter().any(|&w| !tile || !self.floats(w)) {
++                return Err(format!("{rule} {chosen:?} is behind {above:?}"));
++            }
++            let settled = settled && matches!(action, Open(..) | ToggleFloat);
++            if let Some(float) = shown.iter().find(|&&w| {
++                tile && settled && self.floats(w) && self.above(w).contains(&chosen)
++            }) {
++                return Err(format!("{rule} tile {chosen:?} is in front of the float {float:?}"));
++            }
++        }
++        let expected = match action {
++            Close(_) => return Ok(()),
++            Switch(to) => match self.left.get(&to) {
++                Some((_, order, frames)) => {
++                    for (&window, frame) in order.iter().zip(frames) {
++                        if !self.frame(window).same_as(*frame) {
++                            let now = self.frame(window);
++                            return Err(format!("R4 {window:?} moved: {frame:?}, now {now:?}"));
++                        }
++                    }
++                    &order[..]
++                }
++                None => return Ok(()),
++            },
++            _ if !settled => return Ok(()),
++            _ => before,
++        };
++        // A new tile puts the floats back above every tile, even one clicked over them.
++        let new_tile = matches!(action, Open(..) | ToggleFloat)
++            && target.is_some_and(|target| !self.floats(target));
++        let place = |window| expected.iter().position(|&w| w == window && chosen != Some(w));
++        for &window in &shown {
++            for front in self.above(window) {
++                if place(front).zip(place(window)).is_some_and(|(front, back)| front > back)
++                    && !(new_tile && self.floats(front) && !self.floats(window))
++                {
++                    let rule = if rule == "R1" { "R2" } else { rule };
++                    return Err(format!("{rule} order changed: {front:?} came over {window:?}"));
++                }
++            }
++        }
++        Ok(())
++    }
++}
++
++/// The step that fails, and why. Also how often a hovered app stayed over what covered it.
++fn run(steps: &[Step]) -> (Option<(usize, String)>, usize) {
++    let mut sim = Sim::new();
++    for (index, &step) in steps.iter().enumerate() {
++        let result = catch_unwind(AssertUnwindSafe(|| sim.play(step)));
++        let result = result.unwrap_or_else(|_| Err("R0 panicked".into()));
++        if let Err(error) = result {
++            return (Some((index, error)), sim.covers_lost);
++        }
++    }
++    (None, sim.covers_lost)
++}
++
++/// Drop the steps, then the delays, that the same broken rule does not need.
++fn shrink(mut steps: Vec<Step>, mut error: String) -> (Vec<Step>, String) {
++    loop {
++        let mut smaller = Vec::new();
++        for index in 0..steps.len() {
++            let mut without = steps.clone();
++            without.remove(index);
++            smaller.push(without);
++            if steps[index].late {
++                let mut on_time = steps.clone();
++                on_time[index].late = false;
++                smaller.push(on_time);
++            }
++        }
++        let found = smaller.into_iter().find_map(|mut steps| {
++            let (last, new) = run(&steps).0?;
++            steps.truncate(last + 1);
++            // The first words name the rule and what broke it.
++            let same = new.split(' ').take(2).eq(error.split(' ').take(2));
++            same.then_some((steps, new))
++        });
++        let Some(found) = found else { return (steps, error) };
++        (steps, error) = found;
++    }
++}
++
++/// Play `actions`, each once macOS has reported the effects of the previous one.
++fn play(salt: u32, actions: &[Action]) -> Sim {
++    let mut sim = Sim::new();
++    for (index, &action) in actions.iter().enumerate() {
++        let result = sim.play(Step { action, late: false, salt });
++        assert_eq!(result, Ok(()), "salt {salt}, step {index} of {actions:?}");
++    }
++    window_server::set_space_window_list_for_connection_override(None);
++    sim
++}
++
++#[test]
++fn a_new_tile_opens_below_the_floats_and_keeps_the_focus() {
++    // Two floats of the first app, then a tile of a new app or of the same one.
++    for app in [0, 1] {
++        for salt in 1..20 {
++            let sim = play(salt, &[Open(true, 0), Open(true, 1), Open(false, app)]);
++            let order: Vec<_> = sim.shown().iter().map(|window| window.idx.get()).collect();
++            assert_eq!(order, [2, 1, 3]);
++            assert_eq!(sim.raised, None, "focused again, the tile's app raised it");
++        }
++    }
++}
++
++#[test]
++fn a_new_tile_stays_in_front_while_a_menu_is_open_or_once_another_window_has_focus() {
++    for case in ["menu", "moved on"] {
++        let mut sim = play(1, &[Open(true, 0)]);
++        let float = sim.shown()[0];
++        if case == "menu" {
++            sim.reactor.menu_state = MenuState::Open(FIRST_PID + 1);
++        }
++        let tile = sim.open(false, 0);
++        if case == "moved on" {
++            sim.make_key(float, false);
++        }
++        sim.settle().unwrap();
++        window_server::set_space_window_list_for_connection_override(None);
++        assert_eq!(sim.shown(), [tile, float], "{case}");
++        assert_eq!(sim.key, Some(if case == "menu" { tile } else { float }), "{case}");
++    }
++}
++
++#[test]
++fn a_hovered_tile_made_floating_comes_in_front() {
++    // The salt sets the order in which the threads report.
++    for salt in 1..20 {
++        play(salt, &[Open(false, 0), Open(false, 0), Hover(1), ToggleFloat]);
++    }
++}
++
++#[test]
++fn moving_a_window_away_focuses_the_front_float_without_reordering() {
++    // The last one is a float, or the only tile.
++    for floating in [true, false] {
++        let sim = play(1, &[Open(true, 0), Open(true, 0), Open(floating, 0), Move(1)]);
++        assert_eq!(sim.key, Some(sim.shown()[0]));
++    }
++}
++
++fn plays(actions: &[(Action, bool)]) -> Sim {
++    let mut sim = Sim::new();
++    for &(action, late) in actions {
++        if let Err(error) = sim.play(Step { action, late, salt: 1 }) {
++            panic!("{action:?}: {error}");
++        }
++    }
++    sim
++}
++
++#[test]
++fn a_hover_during_a_command_focuses_once_the_command_is_done() {
++    // The pointer stops on the second window before macOS confirms the command.
++    let sim = plays(&[
++        (Open(false, 0), false),
++        (Open(false, 1), false),
++        (Prev, true),
++        (Hover(1), false),
++    ]);
++    assert_eq!(sim.key, Some(WindowId::new(FIRST_PID, 2)));
++}
++
++#[test]
++fn a_hand_resting_on_the_mouse_does_not_undo_a_command() {
++    let open = [(Open(false, 0), false), (Open(false, 1), false), (Open(false, 1), false)];
++    let hover = (Hover(0), false);
++    let ends: [&[(Action, bool)]; 3] = [
++        &[hover, (Next, false)],
++        // Another tile can slide under the pointer.
++        &[hover, (Layout(LayoutMode::Floating), false)],
++        // The pointer moves on the other workspace.
++        &[
++            hover,
++            (Next, false),
++            (Switch(1), false),
++            (Open(false, 1), false),
++            hover,
++            (Switch(0), false),
++        ],
++    ];
++    for (end, late) in ends.into_iter().flat_map(|end| [(end, true), (end, false)]) {
++        for (distance, other) in [(1., 0), (9., 0), (9., 1)] {
++            let mut actions = [&open[..], end].concat();
++            actions.last_mut().unwrap().1 = late;
++            let mut sim = plays(&actions);
++            let kept = sim.reactor.layout_manager.layout_engine.focused_window();
++            let others: Vec<_> =
++                sim.shown().into_iter().filter(|&window| Some(window) != kept).collect();
++            for _ in 0..2 {
++                sim.nudge(others[0], 1.);
++            }
++            sim.settle().unwrap();
++            assert_eq!(sim.key, kept, "{actions:?}");
++            // Its first event counts, even if the pointer stops there.
++            sim.nudge(others[other], distance);
++            sim.settle().unwrap();
++            let expected = if distance > 8. { Some(others[other]) } else { kept };
++            assert_eq!(sim.key, expected, "{actions:?} {distance}");
++        }
++    }
++}
++
++#[test]
++fn moving_a_window_away_tells_the_layout_which_one_has_focus() {
++    plays(&[(Open(false, 0), false), (Open(false, 1), false), (Move(1), false), (Next, false)]);
++}
++
++#[test]
++fn a_quick_return_from_an_empty_workspace_takes_focus_back_from_the_desktop() {
++    plays(&[(Open(false, 0), false), (Switch(1), true), (Switch(0), false)]);
++}
++
++#[test]
++fn closing_the_last_window_leaves_the_focus_to_one_opening() {
++    for app in [0, 1] {
++        plays(&[(Open(false, 0), false), (Close(0), true), (Open(false, app), false)]);
++    }
++}
++
++#[test]
++fn a_window_opening_right_after_a_command_keeps_focus() {
++    for app in [0, 1] {
++        plays(&[
++            (Open(true, 0), false),
++            (Open(true, 1), false),
++            (Prev, true),
++            (Open(true, app), false),
++        ]);
++    }
++}
++
++#[test]
++fn a_new_layout_only_brings_up_what_it_must() {
++    let floats = [Open(true, 0), Open(false, 0), Open(false, 0), Open(true, 1)];
++    let layouts = [Hover(2), Layout(LayoutMode::Floating), Layout(LayoutMode::MasterStack)];
++    play(1, &[&floats[..], &layouts].concat());
++
++    // A stack shows its focused tile, which a hover left behind the other, below the floats.
++    let mut sim = play(1, &[Open(false, 0), Open(false, 0), Open(true, 0), Hover(2)]);
++    let [float, front, behind] = sim.shown()[..] else { panic!() };
++    sim.reorder();
++    sim.command(LayoutCommand::SetWorkspaceLayout {
++        workspace: None,
++        mode: LayoutMode::Stack,
++    });
++    sim.settle().unwrap();
++    window_server::set_space_window_list_for_connection_override(None);
++    assert_eq!((sim.shown(), sim.key), (vec![float, behind, front], Some(behind)));
++}
++
++#[test]
++fn focus_and_order_survive_what_the_random_sequences_found() {
++    let floating = Layout(LayoutMode::Floating);
++    let cases: [&[(Action, bool)]; 5] = [
++        // A float of the hovered app covers its tile, besides one of another app.
++        &[
++            (Open(true, 0), false),
++            (Open(false, 0), false),
++            (Open(true, 1), false),
++            (Hover(2), false),
++        ],
++        // Only the front window can take over without covering another one.
++        &[
++            (Open(false, 0), false),
++            (Open(false, 0), false),
++            (floating, false),
++            (Open(true, 0), false),
++            (Move(2), false),
++        ],
++        // The front window of the app closes, not the one behind it that has focus.
++        &[
++            (Open(false, 0), false),
++            (Open(false, 1), false),
++            (Open(true, 1), false),
++            (Hover(2), false),
++            (Close(0), false),
++        ],
++        // A window opens while the layout changes.
++        &[(Open(false, 0), false), (Open(true, 1), true), (floating, false)],
++        // A click on the front window, then a command from the one behind it.
++        &[
++            (Open(true, 0), false),
++            (Open(false, 1), false),
++            (Open(false, 1), false),
++            (Click(0), true),
++            (Next, false),
++        ],
++    ];
++    let mut failures = Vec::new();
++    for actions in cases {
++        for salt in 1..30 {
++            let steps: Vec<_> =
++                actions.iter().map(|&(action, late)| Step { action, late, salt }).collect();
++            if let (Some((step, error)), _) = run(&steps) {
++                failures.push(format!("{actions:?}, salt {salt}, step {step}: {error}"));
++            }
++        }
++    }
++    window_server::set_space_window_list_for_connection_override(None);
++    assert!(failures.is_empty(), "{}", failures.join("\n"));
++}
++
++#[test]
++fn a_window_that_closes_as_it_opens_gives_focus_back() {
++    let mut sim = play(1, &[Open(false, 0)]);
++    let first = sim.key;
++    let opened = sim.open(false, 0);
++    sim.settle().unwrap();
++    // Its focus never reaches the layout.
++    let kept = LayoutEvent::WindowFocused(SpaceId::new(1), first.unwrap());
++    sim.reactor.handle_test_layout_event(kept);
++    sim.close(opened);
++    sim.settle().unwrap();
++    window_server::set_space_window_list_for_connection_override(None);
++    assert_eq!((sim.key, sim.reactor.main_window()), (first, first));
++}
++
++#[test]
++fn a_tile_whose_app_reports_it_late_opens_below_the_floats() {
++    let mut sim = play(1, &[Open(true, 0)]);
++    let float = sim.shown()[0];
++    let tile = sim.open(false, 0);
++    let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
++    let launch = sim.events.iter().position(|event| event.0 == tile.pid).unwrap();
++    let launch = sim.events.remove(launch).1;
++    sim.reactor.handle_loop_event(launch);
++    // It opened long before that.
++    sim.reactor.windows.note_opened(tile, long_ago);
++    sim.settle().unwrap();
++    window_server::set_space_window_list_for_connection_override(None);
++    assert_eq!((sim.shown(), sim.key), (vec![float, tile], Some(tile)));
++}
++
++#[test]
++fn a_hand_resting_on_the_mouse_does_not_take_focus_from_a_new_window() {
++    for (floating, app) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
++        let mut sim =
++            plays(&[(Open(false, 0), false), (Open(false, 1), false), (Hover(1), false)]);
++        let under = sim.key.unwrap();
++        let opened = sim.open(floating, app);
++        sim.settle().unwrap();
++        sim.nudge(under, 1.);
++        sim.settle().unwrap();
++        assert_eq!(sim.key, Some(opened), "{floating}, {app}");
++        sim.nudge(under, 9.);
++        sim.settle().unwrap();
++        assert_eq!(sim.key, Some(under), "{floating}, {app}");
++    }
++}
++
++/// Open a window on a workspace, leave for an empty one and come back before its app reports it.
++fn returns_to_an_opening_window(salt: u32, floating: bool, end: fn(&mut Sim)) -> Sim {
++    let mut sim = plays(&[(Open(false, 0), false), (Switch(2), false)]);
++    for action in [Open(floating, 0), Switch(1), Switch(2)] {
++        sim.play(Step { action, late: true, salt }).unwrap();
++    }
++    end(&mut sim);
++    sim.settle().unwrap();
++    sim
++}
++
++#[test]
++fn a_window_reported_after_a_quick_return_takes_focus_from_the_desktop() {
++    for (salt, floating) in (1..40).flat_map(|salt| [(salt, false), (salt, true)]) {
++        let sim = returns_to_an_opening_window(salt, floating, |_| {});
++        let opened = Some(WindowId::new(SELF_RAISER, 2));
++        assert_eq!(sim.key, opened, "{salt}");
++        assert_eq!(sim.reactor.main_window(), opened, "{salt}");
++
++        let clicked = |sim: &mut Sim| sim.reactor.handle_event(Event::FocusInput);
++        let other_app = |sim: &mut Sim| {
++            sim.reactor.handle_event(Event::ApplicationGloballyActivated(FIRST_PID));
++            sim.events.retain(|(thread, _)| *thread != WM);
++        };
++        for taken in [clicked, other_app] {
++            assert_eq!(returns_to_an_opening_window(salt, floating, taken).key, None, "{salt}");
++        }
++    }
++}
++
++#[test]
++fn random_actions_keep_focus_order_and_places() {
++    let seeds = std::env::var("RIFT_SEQUENCES").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
++    let mut failures = BTreeMap::<String, (usize, u32, Vec<Step>)>::new();
++    let mut covers_lost = 0;
++    for seed in 1..=seeds {
++        let mut rng = Rng(seed * 7919);
++        let mut steps: Vec<_> = (0..30).map(|_| rng.step()).collect();
++        if seed % 2 == 0 {
++            // A calm user: what breaks here breaks every time.
++            steps.iter_mut().for_each(|step| step.late = false);
++        }
++        let (failure, lost) = run(&steps);
++        covers_lost += lost;
++        if let Some((last, error)) = failure {
++            let (steps, error) = shrink(steps[..=last].to_vec(), error);
++            let known = failures.entry(error).or_insert((0, seed, steps.clone()));
++            known.0 += 1;
++            if steps.len() < known.2.len() {
++                (known.1, known.2) = (seed, steps);
++            }
++        }
++    }
++    window_server::set_space_window_list_for_connection_override(None);
++    println!("{covers_lost} first hovers left an app over the window that covered it");
++    let report: Vec<_> = failures
++        .iter()
++        .map(|(error, (count, seed, steps))| {
++            let steps: Vec<_> = steps.iter().map(|step| format!("    {step:?}")).collect();
++            format!("{error}\n  {count} seeds, as seed {seed}:\n{}", steps.join("\n"))
++        })
++        .collect();
++    assert!(report.is_empty(), "{} broken:\n{}", report.len(), report.join("\n"));
++}
+diff --git a/src/actor/reactor/tests/reopened.rs b/src/actor/reactor/tests/reopened.rs
+new file mode 100644
+index 0000000..c37aa00
+--- /dev/null
++++ b/src/actor/reactor/tests/reopened.rs
+@@ -0,0 +1,186 @@
++use test_log::test;
++
++use super::*;
++use crate::common::config::{AppWorkspaceRule, VirtualWorkspaceSettings};
++
++const SCREEN: CGRect = CGRect {
++    origin: CGPoint { x: 0., y: 34. },
++    size: CGSize { width: 1470., height: 922. },
++};
++const CLOSED: WindowInvalidationSource = WindowInvalidationSource::AxDestroyedNotification;
++
++fn app(pid: pid_t) -> WindowId { WindowId::new(pid, 1) }
++
++fn switch(apps: &mut Apps, reactor: &mut Reactor, workspace: usize) {
++    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(workspace));
++    apps.simulate_until_quiet(reactor);
++    reactor.release_parks(Instant::now() + Duration::from_secs(1));
++    apps.simulate_until_quiet(reactor);
++}
++
++fn open(apps: &mut Apps, reactor: &mut Reactor, pid: pid_t) {
++    let frame = CGRect::new(CGPoint::new(285., 135.), CGSize::new(900., 720.));
++    apps.make_app_and_settle(reactor, pid, vec![make_window_info(frame, None, "Window", None)]);
++    let id = reactor.test_window_server_id(app(pid));
++    window_server::set_window_spaces_override(id, Some(vec![1]));
++    window_server::set_window_ordered_in_override(id, Some(true));
++}
++
++/// App 3 beside app 1 on the first workspace, shown, and app 2 on the second.
++fn two_workspaces(rule: Option<AppWorkspaceRule>) -> (Apps, Reactor) {
++    let mut apps = Apps::new();
++    let mut reactor = test_reactor_with_workspace_settings(&VirtualWorkspaceSettings {
++        app_rules: rule.into_iter().collect(),
++        ..Default::default()
++    });
++    reactor.config.settings.auto_switch_workspace_on_activation = false;
++    reactor.config.settings.focus_follows_mouse = true;
++    reactor.handle_event(space_state_event(vec![SCREEN], vec![Some(SpaceId::new(1))]));
++    switch(&mut apps, &mut reactor, 1);
++    open(&mut apps, &mut reactor, 2);
++    switch(&mut apps, &mut reactor, 0);
++    open(&mut apps, &mut reactor, 1);
++    open(&mut apps, &mut reactor, 3);
++    (apps, reactor)
++}
++
++fn order_out(reactor: &mut Reactor) {
++    let id = reactor.test_window_server_id(app(3));
++    window_server::set_window_ordered_in_override(id, Some(false));
++    reactor.handle_event(Event::WindowServerHidden(id));
++}
++
++/// The app shows its window again, in front, where it was.
++fn reopen(apps: &mut Apps, reactor: &mut Reactor, info: WindowInfo, discovered: bool) {
++    let (window, id) = (app(3), info.sys_id.unwrap());
++    let frame = info.frame;
++    apps.windows.insert(window, TestWindowState { frame, ..Default::default() });
++    reactor.handle_event(Event::ApplicationGloballyActivated(3));
++    reactor.handle_event(Event::ApplicationMainWindowChanged(3, None, Quiet::No));
++    reactor.handle_event(Event::ApplicationActivated(3, Quiet::No));
++    window_server::set_window_ordered_in_override(id, Some(true));
++    if discovered {
++        reactor.discover_test_windows(3, vec![(window, info)], vec![window]);
++    } else {
++        let native = WindowServerInfo {
++            id,
++            pid: 3,
++            layer: 0,
++            frame,
++            min_frame: CGSize::ZERO,
++            max_frame: CGSize::ZERO,
++            attributes: Default::default(),
++        };
++        reactor.handle_event(Event::WindowCreated(window, info, Some(native), None));
++    }
++    reactor.handle_event(Event::ApplicationMainWindowChanged(3, Some(window), Quiet::No));
++}
++
++fn owner(reactor: &mut Reactor) -> Option<usize> {
++    let owner = reactor.windows.workspace_for_window(app(3))?;
++    reactor.test_workspace_ids(SpaceId::new(1)).iter().position(|&id| id == owner)
++}
++
++fn on_screen(apps: &Apps, pid: pid_t) -> bool {
++    focus::overlaps(&apps.windows[&app(pid)].frame, &SCREEN)
++}
++
++#[test]
++fn a_window_closed_on_a_hidden_workspace_reopens_on_the_active_one() {
++    for (fading, floating, discovered) in [
++        (false, true, false),
++        (true, true, true),
++        (false, false, true),
++        (true, false, false),
++    ] {
++        let case = format!("fading: {fading}, floating: {floating}, discovered: {discovered}");
++        let rule = AppWorkspaceRule {
++            app_id: Some("com.testapp3".into()),
++            floating: Some(true),
++            ..Default::default()
++        };
++        let (mut apps, mut reactor) = two_workspaces(floating.then_some(rule));
++        let info = reactor.windows.window(app(3)).unwrap().info.clone();
++        // It leaves the screen a moment after it closes: the switch can come in between.
++        if fading {
++            reactor.handle_event(Event::WindowInvalidated(app(3), CLOSED));
++            switch(&mut apps, &mut reactor, 1);
++        } else {
++            switch(&mut apps, &mut reactor, 1);
++            reactor.handle_event(Event::WindowInvalidated(app(3), CLOSED));
++        }
++        order_out(&mut reactor);
++        reactor.discover_test_windows(3, vec![], vec![]);
++        apps.requests();
++
++        reopen(&mut apps, &mut reactor, info, discovered);
++        assert_eq!(owner(&mut reactor), Some(1), "{case}");
++        let requests = apps.requests();
++        assert!(
++            !requests.iter().any(|request| match request {
++                Request::Focus(window, ..) => *window != app(3),
++                Request::Stack(windows, _) => windows.last() != Some(&app(3)),
++                _ => false,
++            }),
++            "nothing may come in front of it, {case}"
++        );
++        for event in apps.simulate_events_for_requests(requests) {
++            reactor.handle_event(event);
++        }
++        apps.simulate_until_quiet(&mut reactor);
++        assert!(on_screen(&apps, 3), "{case}");
++        let engine = &reactor.layout_manager.layout_engine;
++        assert_eq!(engine.focused_window(), Some(app(3)), "{case}");
++        assert_eq!(engine.is_window_floating(app(3)), floating, "{case}");
++
++        reactor.window_notify_tx = Some(actor::channel().0);
++        set_window_order(&reactor, &[app(3), app(2)]);
++        reactor.handle_event(Event::WindowServerFocusChanged(app(3), SpaceId::new(1), None));
++        reactor.expire_focus(Instant::now() + Duration::from_secs(2));
++        apps.requests();
++        for pid in [2, 3] {
++            assert!(hover_focuses(&mut apps, &mut reactor, app(pid)), "{pid}, {case}");
++        }
++        window_server::set_space_window_list_for_connection_override(None);
++        switch(&mut apps, &mut reactor, 0);
++        assert_eq!([1, 2, 3].map(|pid| on_screen(&apps, pid)), [true, false, false], "{case}");
++        switch(&mut apps, &mut reactor, 1);
++        assert_eq!([1, 2, 3].map(|pid| on_screen(&apps, pid)), [false, true, true], "{case}");
++    }
++}
++
++#[test]
++fn a_hidden_window_its_app_did_not_close_keeps_its_workspace() {
++    for case in ["blink", "ordered out first", "app hidden", "native tab", "rule"] {
++        let rule = AppWorkspaceRule {
++            app_id: Some("com.testapp3".into()),
++            workspace: Some(WorkspaceSelector::Index(0)),
++            ..Default::default()
++        };
++        let (mut apps, mut reactor) = two_workspaces((case == "rule").then_some(rule));
++        let mut info = reactor.windows.window(app(3)).unwrap().info.clone();
++        switch(&mut apps, &mut reactor, 1);
++        let closed = Event::WindowInvalidated(app(3), CLOSED);
++        match case {
++            "blink" => reactor.handle_event(closed),
++            // As when the session locks.
++            "ordered out first" => {
++                order_out(&mut reactor);
++                reactor.handle_event(closed);
++            }
++            "app hidden" => {
++                reactor.handle_event(Event::WindowMinimized(app(3)));
++                order_out(&mut reactor);
++                reactor.handle_event(Event::WindowServerUnhidden(info.sys_id.unwrap()));
++                reactor.handle_event(Event::WindowDeminiaturized(app(3)));
++            }
++            _ => {
++                reactor.handle_event(closed);
++                order_out(&mut reactor);
++                info.has_native_tabs = case == "native tab";
++            }
++        }
++        reopen(&mut apps, &mut reactor, info, false);
++        assert_eq!(owner(&mut reactor), Some(0), "{case}");
++    }
++}
+diff --git a/src/actor/reactor/window_lifecycle.rs b/src/actor/reactor/window_lifecycle.rs
+index c86d1a6..80054fd 100644
+--- a/src/actor/reactor/window_lifecycle.rs
++++ b/src/actor/reactor/window_lifecycle.rs
+@@ -166,6 +166,26 @@ impl Reactor {
+         }
+     }
+ 
++    /// Closing a window on a visible workspace retires it. One closed on a hidden workspace is
++    /// kept, in case it is only locked away, so it must be forgotten when its app reopens it.
++    pub(super) fn forget_closed_window(
++        &mut self,
++        changes: &mut Changes,
++        wid: WindowId,
++        info: &WindowInfo,
++    ) {
++        if self.windows.was_closed(wid)
++            && self.hidden_assigned_space_for_window_id(wid).is_some()
++            // Tabs are closed and reopened by their group, wherever it is.
++            && !info.has_native_tabs
++            && self.windows.native_fullscreen_record_for_window(wid).is_none()
++            && !self.windows.is_claimed(wid)
++            && info.sys_id.is_some_and(window_server::window_is_ordered_in)
++        {
++            self.retire_window(changes, wid);
++        }
++    }
++
+     pub(super) fn retire_app_windows(&mut self, changes: &mut Changes, pid: pid_t) {
+         let windows: Vec<_> = self.windows.window_ids_for_pid(pid).collect();
+         for &wid in &windows {
+@@ -224,6 +244,8 @@ impl Reactor {
+         info: WindowInfo,
+         observed_at: Instant,
+     ) -> (bool, bool) {
++        // A busy app reports its window late.
++        let opened_at = self.windows.opened_at(wid).unwrap_or(observed_at);
+         if let Some(old) = self.windows.record(wid).and_then(|r| r.window_server_id())
+             && Some(old) != info.sys_id
+         {
+@@ -246,7 +268,7 @@ impl Reactor {
+             (false, restored, geometry_changed)
+         } else {
+             self.windows.insert_window(wid, info.into());
+-            self.windows.note_opened(wid, observed_at);
++            self.windows.note_opened(wid, opened_at);
+             (true, false, false)
+         };
+         if minimized || restored {
+@@ -441,15 +463,33 @@ impl Reactor {
+         {
+             self.mark_urgent(changes, window);
+         }
++        // Without any focus, Rift is starting and only finds the window.
++        let engine = &self.layout_manager.layout_engine;
++        if effects.source_workspace.is_none()
++            && engine.focused_window().is_some()
++            && let Some(space) = self.assigned_space_for_window_id(window)
++            && !self.window_in_non_active_workspace(space, window)
++        {
++            if !engine.is_window_floating(window) {
++                self.focus.tiles_opened.push((window, Instant::now()));
++            }
++            // A hover still to be replayed is a real move.
++            if !self.focus.missed_hover {
++                self.focus.resting_at = window_server::current_cursor_location().ok();
++            }
++        }
+         // The app came forward to open this window, not for its hidden one, and the user has not
+         // moved on since.
+         if effects.source_workspace.is_none()
+             && self.window_is_standard(window)
+             && let Some(space) = self.assigned_space_for_window_id(window)
+             && !self.window_in_non_active_workspace(space, window)
+-            && let Some((_, kept, at)) = self.kept_focus.take_if(|(pid, ..)| *pid == window.pid)
+-            && at.elapsed() < REFUSAL_HOLD
+-            && kept == self.layout_manager.layout_engine.focused_window()
++            && (self.kept_focus.take_if(|(pid, ..)| *pid == window.pid).is_some_and(
++                |(_, kept, at)| {
++                    at.elapsed() < REFUSAL_HOLD
++                        && kept == self.layout_manager.layout_engine.focused_window()
++                },
++            ) || self.desktop_awaits_window(space, window.pid))
+         {
+             self.reconcile_layout_event(changes, LayoutEvent::WindowFocused(space, window));
+             self.stage_layout_focus(changes, Vec::new(), window, Quiet::No);
+@@ -468,6 +508,26 @@ impl Reactor {
+         }
+     }
+ 
++    /// Whether the desktop only has the focus because Rift knew of no window on `space`, and no
++    /// app but `pid` came forward since.
++    fn desktop_awaits_window(&self, space: SpaceId, pid: pid_t) -> bool {
++        let tracker = &self.main_window_tracker;
++        let Some(since) = tracker.desktop_since else { return false };
++        let front = tracker
++            .global_frontmost()
++            .filter(|&front| front != pid && tracker.frontmost_since.is_some_and(|at| at > since));
++        let is_finder = |front| {
++            let bundle_id = self.apps.get(&front).map_or_else(
++                || crate::sys::app::bundle_info_for_pid(front).0,
++                |app| app.info.bundle_id.clone(),
++            );
++            bundle_id.is_none_or(|id| id == "com.apple.finder")
++        };
++        self.layout_manager.layout_engine.focused_window().is_none()
++            && self.workspace_command_space() == Some(space)
++            && front.is_none_or(is_finder)
++    }
++
+     pub(super) fn project_observed_window(
+         &mut self,
+         changes: &mut Changes,
+diff --git a/src/layout_engine/engine.rs b/src/layout_engine/engine.rs
+index 263a39a..51d026d 100644
+--- a/src/layout_engine/engine.rs
++++ b/src/layout_engine/engine.rs
+@@ -1105,7 +1105,7 @@ impl LayoutEngine {
+ 
+     fn apply_focus_response(
+         &mut self,
+-        _window_store: &mut WindowStore,
++        window_store: &mut WindowStore,
+         space: SpaceId,
+         ws_id: VirtualWorkspaceId,
+         layout: LayoutId,
+@@ -1114,7 +1114,7 @@ impl LayoutEngine {
+         if let Some(wid) = response.focus_window {
+             self.focused_window = Some(wid);
+             if self.floating.is_floating(wid) {
+-                self.floating.set_last_focus(Some(wid));
++                self.record_float_focus(window_store, space, wid);
+             } else {
+                 let _ =
+                     self.workspaces[ws_id].layout_system.focus(layout, Focus::Select(wid)).handled;
+@@ -1123,6 +1123,16 @@ impl LayoutEngine {
+         }
+     }
+ 
++    fn record_float_focus(&mut self, window_store: &WindowStore, space: SpaceId, wid: WindowId) {
++        self.floating.set_last_focus(Some(wid));
++        // A late focus event must not change what a hidden workspace focuses on return.
++        if self.is_active_workspace_window(window_store, space, wid)
++            && let Some(ws_id) = self.workspaces.active_workspace(space)
++        {
++            self.workspaces.set_last_focused_window(space, ws_id, Some(wid));
++        }
++    }
++
+     fn move_focus_internal(
+         &mut self,
+         window_store: &mut WindowStore,
+@@ -2327,7 +2337,7 @@ impl LayoutEngine {
+                 }
+                 if self.floating.is_floating(wid) {
+                     self.focused_window = Some(wid);
+-                    self.floating.set_last_focus(Some(wid));
++                    self.record_float_focus(window_store, space, wid);
+                 } else if let Some((ws_id, layout)) = self.workspaces.active_layout_for_space(space)
+                 {
+                     if !self.workspaces[ws_id].layout_system.contains_window(layout, wid) {
+@@ -3474,6 +3484,7 @@ impl LayoutEngine {
+                     let remaining_windows =
+                         self.workspaces.windows_in_active_workspace(window_store, op_space);
+                     if let Some(&new_focus) = remaining_windows.first() {
++                        self.commit_workspace_focus(window_store, op_space, Some(new_focus));
+                         return EventResponse {
+                             changed: true,
+                             layout_space: Some(op_space),
+@@ -3532,16 +3543,10 @@ impl LayoutEngine {
+ 
+                 let is_active_workspace =
+                     self.workspaces.active_workspace(space) == Some(workspace_id);
+-                let raise_windows = if is_active_workspace {
+-                    self.workspaces.windows_in_active_workspace(window_store, space)
+-                } else {
+-                    Vec::new()
+-                };
+ 
+                 EventResponse {
+                     changed: true,
+                     layout_space: Some(space),
+-                    raise_windows,
+                     focus_window: if is_active_workspace {
+                         self.focused_window
+                     } else {
+diff --git a/src/model/window_store.rs b/src/model/window_store.rs
+index 92bab4d..0afcce0 100644
+--- a/src/model/window_store.rs
++++ b/src/model/window_store.rs
+@@ -53,6 +53,8 @@ pub struct WindowRecord {
+     visibility: WindowVisibility,
+     // AX invalidation retains ownership until fresh AX evidence or confirmed retirement.
+     ax_invalidated: bool,
++    /// Ordered out after its AX identity was invalidated: its app closed it.
++    closed: bool,
+     pending_transfer: Option<PendingWindowTransfer>,
+     rule_floating: bool,
+     rule_suppresses_ffm: bool,
+@@ -148,7 +150,8 @@ struct PendingNativeFullscreenState {
+ struct WindowServerRecord {
+     window_id: Option<WindowId>,
+     visible: bool,
+-    observed: bool,
++    /// Since when it is on screen without its app having reported it.
++    observed: Option<Instant>,
+     space: Option<SpaceId>,
+     /// Workspace active when the window last appeared, until its first assignment.
+     appeared_on: Option<VirtualWorkspaceId>,
+@@ -160,7 +163,7 @@ impl WindowServerRecord {
+     fn is_empty(&self) -> bool {
+         self.window_id.is_none()
+             && !self.visible
+-            && !self.observed
++            && self.observed.is_none()
+             && self.space.is_none()
+             && self.appeared_on.is_none()
+             && self.info.is_none()
+@@ -378,9 +381,15 @@ impl WindowStore {
+     }
+ 
+     pub(crate) fn invalidate_ax_identity(&mut self, wid: WindowId) -> bool {
+-        self.windows
+-            .get_mut(&wid)
+-            .is_some_and(|record| !std::mem::replace(&mut record.ax_invalidated, true))
++        self.windows.get_mut(&wid).is_some_and(|record| {
++            let changed = !std::mem::replace(&mut record.ax_invalidated, true);
++            record.closed &= !changed;
++            changed
++        })
++    }
++
++    pub(crate) fn was_closed(&self, wid: WindowId) -> bool {
++        self.record(wid).is_some_and(|record| record.ax_invalidated && record.closed)
+     }
+ 
+     /// Only a fresh AX observation validates an invalidated identity.
+@@ -597,6 +606,12 @@ impl WindowStore {
+         if !self.set_native_visibility(wsid, visible) {
+             return None;
+         }
++        if !visible
++            && let Some(wid) = self.tracked_window_id(wsid)
++            && let Some(record) = self.windows.get_mut(&wid)
++        {
++            record.closed = record.ax_invalidated;
++        }
+         self.tracked_window_id(wsid)
+             .map(|wid| wid.pid)
+             .or_else(|| self.get_window_server_info(wsid).map(|info| info.pid))
+@@ -1032,7 +1047,7 @@ impl WindowStore {
+             let window = self.windows.entry(wid).or_default();
+             changed |= std::mem::replace(&mut window.visibility, visibility) != visibility;
+         } else if !visible {
+-            record.observed = false;
++            record.observed = None;
+         }
+         self.prune_window_server_record(wsid);
+         changed
+@@ -1074,27 +1089,28 @@ impl WindowStore {
+ 
+     pub fn mark_window_server_observed(&mut self, wsid: WindowServerId) -> bool {
+         let record = self.server_record_mut(wsid);
+-        let changed = !record.observed;
+-        record.observed = true;
++        let changed = record.observed.is_none();
++        record.observed.get_or_insert_with(Instant::now);
+         changed
+     }
+ 
+     pub fn clear_window_server_observed(&mut self, wsid: WindowServerId) -> bool {
+-        let changed = self.window_servers.get(&wsid).is_some_and(|record| record.observed);
++        let changed =
++            self.window_servers.get(&wsid).is_some_and(|record| record.observed.is_some());
+         if let Some(record) = self.window_servers.get_mut(&wsid) {
+-            record.observed = false;
++            record.observed = None;
+         }
+         self.prune_window_server_record(wsid);
+         changed
+     }
+ 
+     pub fn is_window_server_observed(&self, wsid: WindowServerId) -> bool {
+-        self.window_servers.get(&wsid).is_some_and(|record| record.observed)
++        self.window_servers.get(&wsid).is_some_and(|record| record.observed.is_some())
+     }
+ 
+     pub fn has_pending_window_for_pid(&self, pid: i32) -> bool {
+         self.window_servers.values().any(|record| {
+-            record.observed
++            record.observed.is_some()
+                 && record.visible
+                 && record.window_id.is_none()
+                 && record.info.is_some_and(|info| info.pid == pid)
+@@ -1125,7 +1141,9 @@ impl WindowStore {
+     }
+ 
+     pub(crate) fn opened_at(&self, window: WindowId) -> Option<Instant> {
+-        self.record(window)?.opened_at
++        self.record(window).and_then(|record| record.opened_at).or_else(|| {
++            self.window_servers.get(&WindowServerId::new(window.idx.get()))?.observed
++        })
+     }
+ 
+     pub(crate) fn take_appeared_on(&mut self, window: WindowId) -> Option<VirtualWorkspaceId> {
+@@ -1142,7 +1160,7 @@ impl WindowStore {
+         if let Some(record) = self.window_servers.get_mut(&wsid) {
+             record.window_id = None;
+             record.visible = false;
+-            record.observed = false;
++            record.observed = None;
+             record.space = None;
+             record.appeared_on = None;
+             record.info = None;
+diff --git a/src/sys/window_server.rs b/src/sys/window_server.rs
+index bec88dc..b0a5bf4 100644
+--- a/src/sys/window_server.rs
++++ b/src/sys/window_server.rs
+@@ -857,7 +857,12 @@ fn is_ignored_own_window(wid: u32, cid: i32) -> bool {
+ }
+ 
+ #[cfg(test)]
+-pub fn get_window_at_point(_point: CGPoint) -> Option<WindowServerId> { None }
++thread_local! {
++    pub(crate) static TEST_WINDOW_AT_POINT: std::cell::Cell<Option<WindowServerId>> = const { std::cell::Cell::new(None) };
++}
++
++#[cfg(test)]
++pub fn get_window_at_point(_point: CGPoint) -> Option<WindowServerId> { TEST_WINDOW_AT_POINT.get() }
+ 
+ #[cfg(not(test))]
+ pub fn get_window_at_point(mut point: CGPoint) -> Option<WindowServerId> {

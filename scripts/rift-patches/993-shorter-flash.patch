@@ -1,0 +1,490 @@
+Shortens what shows of a new window that a rule sends to another tag.
+
+Its app is too busy opening it to move it for some 30 ms, and macOS lets nobody else
+hide it. So the focused window is raised over it at once, unless that would cover
+another window, and the new window moves away before it is resized, not after. Where no
+window covers it, it still shows for that long.
+
+diff --git a/src/actor/app.rs b/src/actor/app.rs
+index 10e5925..9f3cb2c 100644
+--- a/src/actor/app.rs
++++ b/src/actor/app.rs
+@@ -650,6 +650,8 @@ pub enum Request {
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum FrameMode {
+     Full,
++    /// A full write that hides the window, so it leaves the screen before it resizes.
++    Park,
+     Position,
+ }
+ 
+@@ -897,7 +899,7 @@ impl FrameWrites {
+     fn between(current: CGRect, target: CGRect, mode: FrameMode) -> Self {
+         Self {
+             position: !current.origin.same_as(target.origin),
+-            size: mode == FrameMode::Full && !current.size.same_as(target.size),
++            size: mode != FrameMode::Position && !current.size.same_as(target.size),
+         }
+     }
+ 
+@@ -933,6 +935,7 @@ fn write_frame(
+     elem: &impl FrameTarget,
+     current: CGRect,
+     mut target: CGRect,
++    mode: FrameMode,
+     mut writes: FrameWrites,
+ ) -> Result<FrameWrites, AxError> {
+     // Moving before growing avoids clamping at a screen edge; shrinking first
+@@ -960,14 +963,15 @@ fn write_frame(
+         }
+         writes.position = false;
+     }
+-    if writes.position && writes.size && grows && shrinks {
++    let parking = mode == FrameMode::Park;
++    if writes.position && writes.size && grows && shrinks && !parking {
+         let shrunk = CGSize::new(
+             target.size.width.min(current.size.width),
+             target.size.height.min(current.size.height),
+         );
+         failed.size = failed_with(elem.set_size(shrunk));
+     }
+-    let move_first = grows || right_edge_shrink;
++    let move_first = grows || right_edge_shrink || parking;
+     if writes.position && move_first {
+         failed.position = failed_with(elem.set_position(target.origin));
+     }
+@@ -1008,10 +1012,10 @@ fn reconcile_frame(
+     let mut failed = FrameWrites::default();
+     if planned.any() {
+         before_write();
+-        failed = write_frame(elem, hint, target, planned)?;
++        failed = write_frame(elem, hint, target, mode, planned)?;
+     }
+     let mut frame = if !failed.any()
+-        && mode == FrameMode::Full
++        && mode != FrameMode::Position
+         && let Some(observed) = elem.cgs_frame()
+         && observed.same_as(target)
+     {
+@@ -1034,7 +1038,7 @@ fn reconcile_frame(
+             size: missed.size,
+         };
+         before_write();
+-        let fix_failed = write_frame(elem, frame, target, fix)?;
++        let fix_failed = write_frame(elem, frame, target, mode, fix)?;
+         failed.position |= fix_failed.position;
+         failed.size |= fix_failed.size;
+         frame = elem.frame()?;
+@@ -1042,7 +1046,12 @@ fn reconcile_frame(
+     // The accepted size may differ (Terminal character cells, app minima).
+     // Reuse the readback already required by reconciliation, never requested size.
+     let constrained = constrain(CGRect::new(target.origin, frame.size));
+-    if !failed.position && !constrained.origin.same_as(frame.origin) && bounds.is_some() {
++    // Resizing after the move may have pulled a parked window back.
++    let pulled_back = mode == FrameMode::Park && (planned.size || missed.size);
++    if !failed.position
++        && !constrained.origin.same_as(frame.origin)
++        && (bounds.is_some() || pulled_back)
++    {
+         before_write();
+         elem.set_position(constrained.origin)?;
+         frame = elem.frame()?;
+@@ -1095,7 +1104,7 @@ fn write_interactive_frame(
+         *hint = frame;
+     } else if set_size || (source != FrameSource::Drag && !hint.size.same_as(frame.size)) {
+         let both = FrameWrites { position: true, size: true };
+-        let _ = write_frame(elem, *hint, frame, both);
++        let _ = write_frame(elem, *hint, frame, FrameMode::Full, both);
+         *hint = frame;
+     } else {
+         let _ = elem.set_position(frame.origin);
+@@ -3457,6 +3466,32 @@ mod frame_tests {
+         assert_eq!(*window.calls.borrow(), ["position", "size", "frame"]);
+     }
+ 
++    #[test]
++    fn parking_moves_before_resizing_and_again_only_if_the_resize_moved_it() {
++        let from = rect(100., 100., 600., 800.);
++        let parked = CGPoint::new(1439., 350.);
++        let display = Some(rect(0., 0., 1440., 900.));
++        let once = &["position", "size", "frame"][..];
++        let again = &["position", "size", "frame", "position", "frame"][..];
++        for (mode, size, display, calls) in [
++            (FrameMode::Park, CGSize::new(500., 500.), None, once),
++            (FrameMode::Park, CGSize::new(700., 500.), None, once),
++            (FrameMode::Park, CGSize::new(500., 500.), display, again),
++            (FrameMode::Full, CGSize::new(500., 500.), None, &[
++                "size", "position", "frame",
++            ]),
++        ] {
++            let window = FakeWindow {
++                frame: Cell::new(from),
++                display,
++                ..Default::default()
++            };
++            let target = CGRect::new(parked, size);
++            assert_eq!(reconcile_frame(&window, from, target, mode, || {}).unwrap(), target);
++            assert_eq!(*window.calls.borrow(), calls, "{mode:?} {size:?} {display:?}");
++        }
++    }
++
+     #[test]
+     fn position_only_reconciliation_suppresses_animation_before_writing() {
+         let initial = rect(0., 0., 300., 200.);
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 79f2630..3f16945 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -6206,13 +6206,17 @@ impl Reactor {
+ 
+     /// The floating windows of the active workspace, front to back.
+     fn floats(&self, space: SpaceId) -> impl Iterator<Item = WindowId> {
++        let engine = &self.layout_manager.layout_engine;
++        self.stacked_windows(space).filter(|&wid| engine.is_window_floating(wid))
++    }
++
++    /// The windows of the active workspace, front to back.
++    fn stacked_windows(&self, space: SpaceId) -> impl Iterator<Item = WindowId> {
+         window_server::space_window_list_for_connection(&[space.get()], 0, false)
+             .into_iter()
+             .filter_map(|id| self.windows.tracked_window_id(WindowServerId::new(id)))
+             .filter(move |&wid| {
+-                self.layout_manager.layout_engine.is_window_floating(wid)
+-                    && self.windows.can_place_window(wid)
+-                    && self.is_workspace_focus_candidate(space, wid)
++                self.windows.can_place_window(wid) && self.is_workspace_focus_candidate(space, wid)
+             })
+     }
+ 
+diff --git a/src/actor/reactor/animation/mod.rs b/src/actor/reactor/animation/mod.rs
+index 4779494..bd69adb 100644
+--- a/src/actor/reactor/animation/mod.rs
++++ b/src/actor/reactor/animation/mod.rs
+@@ -691,15 +691,20 @@ impl AnimationManager {
+                 .unwrap_or_default();
+             if direct {
+                 anim.mark_handled(wid);
++                let mode = if is_active { FrameMode::Full } else { FrameMode::Park };
++                let frames = vec![(wid, target_frame)];
+                 if !is_active
+                     && wsid.is_some()
+                     && let Some(held) = reactor.workspace_switch_manager.held_parks.get_mut(&space)
+                 {
+-                    let frames = vec![(wid, target_frame)];
+-                    held.parks.push((wid.pid, txid, FrameMode::Full, frames));
+-                } else if let Err(e) =
+-                    handle.send(Request::set_window_frame(wid, target_frame, txid, true))
+-                {
++                    held.parks.push((wid.pid, txid, mode, frames));
++                } else if let Err(e) = handle.send(Request::SetWindowFrames(
++                    frames,
++                    txid,
++                    mode,
++                    true,
++                    Default::default(),
++                )) {
+                     debug!(?wid, ?e, "Failed to send frame request");
+                     continue;
+                 }
+@@ -767,7 +772,7 @@ impl AnimationManager {
+         let mut held = held_parks.get_mut(&space);
+         let active = reactor.layout_manager.layout_engine.workspaces().active_workspace(space);
+         let mut per_app: HashMap<
+-            (pid_t, bool, bool),
++            (pid_t, bool, bool, bool),
+             (Vec<(WindowId, CGRect, bool)>, Vec<(WindowId, CGRect)>),
+         > = HashMap::default();
+         let mut any_frame_changed = false;
+@@ -797,7 +802,9 @@ impl AnimationManager {
+             any_frame_changed = true;
+             // Without a server id, a later write could not supersede a held one.
+             let park = held.is_some() && !is_active && window.info.sys_id.is_some();
+-            let (frames, positions) = per_app.entry((wid.pid, constrained, park)).or_default();
++            let (frames, positions) = per_app
++                .entry((wid.pid, constrained, is_active, park))
++                .or_default();
+             if position_when_same_size && write.covers_size(target.size, current.size) {
+                 window.frame_monotonic = CGRect::new(target.origin, current.size);
+                 positions.push((wid, target));
+@@ -816,7 +823,7 @@ impl AnimationManager {
+         } else {
+             (1, 0)
+         };
+-        for ((pid, constrained, park), (mut frames, positions)) in per_app {
++        for ((pid, constrained, is_active, park), (mut frames, positions)) in per_app {
+             let Some(app_state) = reactor.apps.get(&pid) else {
+                 continue;
+             };
+@@ -826,8 +833,9 @@ impl AnimationManager {
+                 frames.sort_by_key(|&(_, _, grows)| !grows);
+             }
+             let full: Vec<_> = frames.into_iter().map(|(w, f, _)| (w, f)).collect();
++            let full_mode = if is_active { FrameMode::Full } else { FrameMode::Park };
+             for (slot, mode, list) in [
+-                (full_slot, FrameMode::Full, full),
++                (full_slot, full_mode, full),
+                 (pos_slot, FrameMode::Position, positions),
+             ] {
+                 if list.is_empty() {
+@@ -835,7 +843,7 @@ impl AnimationManager {
+                 }
+                 for &(wid, frame) in &list {
+                     if let Some(wsid) = reactor.windows.window(wid).and_then(|w| w.info.sys_id) {
+-                        if mode == FrameMode::Full {
++                        if mode != FrameMode::Position {
+                             reactor.window_tx_store.insert(wsid, txid, frame);
+                         } else {
+                             reactor.window_tx_store.insert_position(wsid, txid, frame);
+diff --git a/src/actor/reactor/events/space.rs b/src/actor/reactor/events/space.rs
+index 60987ca..abff72a 100644
+--- a/src/actor/reactor/events/space.rs
++++ b/src/actor/reactor/events/space.rs
+@@ -242,6 +242,7 @@ impl Reactor {
+             self.update_partial_window_server_info(changes, [window_server_info]);
+             let pid = window_server_info.pid;
+             if self.apps.contains_key(&pid) {
++                self.cover_new_window(pid, sid);
+                 changes.inventory(pid);
+             } else if let Some(wm) = &self.channels.wm_sender
+                 && let Some(app) =
+diff --git a/src/actor/reactor/focus.rs b/src/actor/reactor/focus.rs
+index b054c65..ec1b256 100644
+--- a/src/actor/reactor/focus.rs
++++ b/src/actor/reactor/focus.rs
+@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
+ use objc2_core_foundation::{CGPoint, CGRect};
+ use tracing::trace;
+ 
+-use super::{Event, Reactor};
++use super::{Event, MenuState, Reactor};
+ use crate::actor::app::{Quiet, Request, WindowId};
+ use crate::actor::window_notify;
+ use crate::actor::wm_controller::WmEvent;
++use crate::sys::app::pid_t;
+ use crate::sys::geometry::CGRectExt;
+ use crate::sys::screen::SpaceId;
+ 
+@@ -383,6 +384,46 @@ impl Reactor {
+         })
+     }
+ 
++    /// Cover a new window of the background app `pid` that a rule sends to a hidden workspace.
++    /// Its app is too busy opening it to move it at once, so raise the focused window instead,
++    /// unless that would change the order of the other windows.
++    pub(super) fn cover_new_window(&mut self, pid: pid_t, space: SpaceId) {
++        let Some(window) = self.main_window().filter(|window| window.pid != pid) else {
++            return;
++        };
++        if self.focus.pending().is_some()
++            || self.focus.stacking.is_some()
++            || !matches!(self.menu_state, MenuState::Closed)
++            || self.is_mission_control_active()
++            || self.is_in_drag()
++            || self.transient_focus.windows.values().any(|t| t.visible && t.space == space)
++            || !self.is_workspace_focus_candidate(space, window)
++            || !self.apps.get(&pid).is_some_and(|app| self.is_bound_elsewhere(space, &app.info))
++            || self.is_behind_another(window, space)
++        {
++            return;
++        }
++        self.focus.generation += 1;
++        let generation = self.focus.generation;
++        self.focus.stacking = Some(Stacking {
++            authority: FocusAuthority::new(generation, Instant::now() + STACK_BUDGET),
++            batches: vec![vec![window]].into_iter(),
++            current: Vec::new(),
++        });
++        self.advance_stacking(generation, false);
++    }
++
++    /// Whether raising `window` would cover another window, or put a tile above a float.
++    fn is_behind_another(&self, window: WindowId, space: SpaceId) -> bool {
++        let engine = &self.layout_manager.layout_engine;
++        let frame = |wid| self.windows.window(wid).map(|state| state.frame_monotonic);
++        let Some(target) = frame(window) else { return true };
++        self.stacked_windows(space).take_while(|&wid| wid != window).any(|front| {
++            frame(front).is_some_and(|front| overlaps(&front, &target))
++                || engine.is_window_floating(front) && !engine.is_window_floating(window)
++        })
++    }
++
+     pub(super) fn advance_stacking(&mut self, generation: u64, expired: bool) {
+         let Some(stack) = &mut self.focus.stacking else { return };
+         if stack.authority.generation != generation {
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index ab51e9d..a7913fe 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -5723,7 +5723,7 @@ fn topology_change_clears_stale_pending_hide_target_before_next_workspace_layout
+     assert!(
+         requests.iter().any(|req| {
+             matches!(req,
+-                Request::SetWindowFrames(frames, _, crate::actor::app::FrameMode::Full, true, _)
++                Request::SetWindowFrames(frames, _, crate::actor::app::FrameMode::Park, true, _)
+                     if frames.iter().any(|(req_wid, frame)| *req_wid == wid && frame.same_as(hidden_target))
+             )
+         }),
+@@ -6463,6 +6463,111 @@ fn app_bound_for_a_hidden_workspace_loses_the_keyboard_before_its_window_exists(
+     }
+ }
+ 
++#[test]
++fn focused_window_stays_above_a_new_one_bound_for_a_hidden_workspace() {
++    use crate::common::config::{AppWorkspaceRule, VirtualWorkspaceSettings};
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    let (float, tile, other) = (WindowId::new(1, 1), WindowId::new(1, 2), WindowId::new(2, 1));
++    let columns = |x, width| CGRect::new(CGPoint::new(x, 0.), CGSize::new(width, 1000.));
++    // The pid WindowServer reports for every window in tests.
++    let newcomer = 1234;
++    // (rule's workspace, focused window, what else is going on, raised)
++    for (workspace, focused, state, raised) in [
++        (Some(1), float, "", true),
++        (None, float, "", false),
++        (Some(0), float, "", false),
++        (Some(1), tile, "", false),
++        (Some(1), float, "hovered", true),
++        (Some(1), float, "hovered behind a sibling", false),
++        (Some(1), tile, "hovered behind another app", false),
++        (Some(1), tile, "hovered beside another app", true),
++        // Growing later, the tile would cover the float.
++        (Some(1), tile, "beside a float", false),
++        (Some(1), float, "active", false),
++        (Some(1), float, "popover", false),
++        (Some(1), float, "menu", false),
++        (Some(1), float, "mission control", false),
++    ] {
++        let case = format!("{workspace:?}, {focused:?}, {state}");
++        let mut apps = Apps::new();
++        let mut reactor = test_reactor_with_workspace_settings(&VirtualWorkspaceSettings {
++            app_rules: workspace
++                .map(|workspace| AppWorkspaceRule {
++                    app_id: Some("com.testapp1234".into()),
++                    workspace: Some(WorkspaceSelector::Index(workspace)),
++                    ..Default::default()
++                })
++                .into_iter()
++                .collect(),
++            ..Default::default()
++        });
++        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(2));
++        reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, float));
++        reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
++        reactor.handle_events(apps.make_app(other.pid, make_windows(1)));
++        reactor.handle_events(apps.make_app(newcomer, vec![]));
++        apps.simulate_until_quiet(&mut reactor);
++        let front = if state == "hovered behind a sibling" { tile } else { focused };
++        let (tile_frame, float_x, order) = match state {
++            "hovered behind a sibling" => (columns(0., 600.), 100., vec![tile, float, other]),
++            "hovered behind another app" => (columns(0., 640.), 100., vec![other, tile]),
++            "hovered beside another app" => (columns(0., 600.), 100., vec![other, tile]),
++            "beside a float" => (columns(0., 600.), 700., vec![float, tile, other]),
++            _ => (columns(0., 600.), 100., vec![float, tile, other]),
++        };
++        let float_frame = CGRect::new(CGPoint::new(float_x, 100.), CGSize::new(50., 50.));
++        for (window, frame) in
++            [(float, float_frame), (tile, tile_frame), (other, columns(600., 400.))]
++        {
++            reactor.windows.window_mut(window).unwrap().frame_monotonic = frame;
++        }
++        set_window_order(&reactor, &order);
++        if state.starts_with("hovered") {
++            come_forward(&mut reactor, space, if focused == tile { float } else { tile });
++            reactor.handle_event(Event::FocusInput);
++            reactor.window_notify_tx = Some(actor::channel().0);
++            reactor.config.settings.focus_follows_mouse = true;
++            apps.requests();
++            hover(&mut reactor, focused);
++            let (_, generation, _) = focus_requests(&mut apps)[0];
++            let result = focus::FocusExecution::NativeOnly;
++            reactor.handle_event(Event::FocusExecuted(focused, generation, result));
++            let now = Instant::now();
++            reactor.handle_event(Event::FocusVerified(generation, space, Some(front), now));
++        } else {
++            come_forward(&mut reactor, space, focused);
++        }
++        assert_eq!(reactor.main_window(), Some(focused), "{case}");
++        match state {
++            "active" => reactor.handle_event(Event::ApplicationGloballyActivated(newcomer)),
++            "popover" => {
++                reactor.transient_focus.native(WindowServerId::new(29_999), newcomer, space, true)
++            }
++            "menu" => reactor.handle_event(Event::MenuOpened(1)),
++            "mission control" => reactor.mission_control_state = MissionControlState::Active,
++            _ => {}
++        }
++        reactor.handle_event(Event::FocusInput);
++        apps.requests();
++
++        let id = WindowServerId::new(30_001);
++        window_server_appeared(&mut reactor, id, space, SpaceEventKind::User);
++        let requests = apps.requests();
++        let stacked: Vec<_> = requests
++            .iter()
++            .filter_map(|request| match request {
++                Request::Stack(windows, _) => Some(windows.clone()),
++                _ => None,
++            })
++            .collect();
++        assert_eq!(stacked, if raised { vec![vec![focused]] } else { vec![] }, "{case}");
++        assert!(!requests.iter().any(|r| matches!(r, Request::Focus(..))), "{case}");
++        assert!(reactor.urgent_windows.is_empty(), "{case}");
++        window_server::set_space_window_list_for_connection_override(None);
++    }
++}
++
+ #[test]
+ fn refusing_an_app_bound_for_a_hidden_workspace_does_not_lock_it_out() {
+     use crate::common::config::{AppWorkspaceRule, VirtualWorkspaceSettings};
+diff --git a/src/actor/reactor/tests/held_parks.rs b/src/actor/reactor/tests/held_parks.rs
+index ee6a79c..73d390c 100644
+--- a/src/actor/reactor/tests/held_parks.rs
++++ b/src/actor/reactor/tests/held_parks.rs
+@@ -1,6 +1,7 @@
+ use test_log::test;
+ 
+ use super::*;
++use crate::actor::app::FrameMode;
+ 
+ const SCREEN: CGRect = CGRect {
+     origin: CGPoint { x: 0., y: 0. },
+@@ -116,6 +117,39 @@ fn an_old_window_that_moves_during_the_hold_stays_held() {
+     }
+ }
+ 
++#[test]
++fn a_new_window_bound_for_a_hidden_workspace_is_parked_before_it_resizes() {
++    use crate::common::config::{AppWorkspaceRule, VirtualWorkspaceSettings};
++    for animate in [false, true] {
++        let mut apps = Apps::new();
++        let mut reactor = test_reactor_with_workspace_settings(&VirtualWorkspaceSettings {
++            app_rules: vec![AppWorkspaceRule {
++                app_id: Some("com.testapp2".into()),
++                workspace: Some(WorkspaceSelector::Index(1)),
++                ..Default::default()
++            }],
++            ..Default::default()
++        });
++        let (animation_tx, _animation_rx) = animation::AnimationSender::channel();
++        reactor.animation_tx = animate.then_some(animation_tx);
++        reactor.config.settings.animate = animate;
++        let space = SpaceId::new(1);
++        apps.make_app_and_settle_on_screen(&mut reactor, SCREEN, space, 1, make_windows(1));
++        reactor.handle_events(apps.make_app(2, make_windows(1)));
++        let modes: Vec<_> = apps
++            .requests()
++            .into_iter()
++            .filter_map(|request| match request {
++                Request::SetWindowFrames(frames, _, mode, ..) if frames[0].0 == app(2) => {
++                    Some(mode)
++                }
++                _ => None,
++            })
++            .collect();
++        assert_eq!(modes, [FrameMode::Park], "animate: {animate}");
++    }
++}
++
+ /// Where WindowServer shows a parked window.
+ const PARKED: CGRect = CGRect {
+     origin: CGPoint { x: 999., y: 999. },

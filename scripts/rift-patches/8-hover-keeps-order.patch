@@ -2,7 +2,7 @@ Stops a tile focused by the mouse from covering floating windows (completes patc
 
 Rift selected the window as its app's main window first, and macOS could bring it to
 the front with that. A hover now skips this when another app is in front. Two windows
-of the same app still need it, so they can cover a floating window.
+of the same app still need it, so they can cover a floating window, until patch 99.
 
 diff --git a/src/actor/app.rs b/src/actor/app.rs
 index bb28ea2..cd542f3 100644

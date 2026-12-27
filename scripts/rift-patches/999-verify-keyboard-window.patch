@@ -1,0 +1,81 @@
+Checks that a window focused in place got the keyboard, and asks once more if not.
+
+When the pointer goes from one window of an app to another, Rift sends the app two records 10 ms
+apart. Okular, busy with the pointer, mixed them up about one time in three: its dialog kept grey
+buttons. The pause is now 20 ms, and Rift asks the app which window has the keyboard.
+
+diff --git a/src/actor/app.rs b/src/actor/app.rs
+index d6f9812..7b405f3 100644
+--- a/src/actor/app.rs
++++ b/src/actor/app.rs
+@@ -127,6 +127,9 @@ const WINDOW_ANIMATION_NOTIFICATIONS: &[AxNotificationKind] = &[
+ 
+ const POST_ANIMATION_ECHO_GRACE: Duration = Duration::from_millis(150);
+ 
++/// How long a busy app can take to give the keyboard to another of its windows.
++const KEY_WINDOW_TIMEOUT: Duration = Duration::from_millis(250);
++
+ /// An identifier representing a window.
+ ///
+ /// This identifier is only valid for the lifetime of the process that owns it.
+@@ -2317,6 +2320,25 @@ impl State {
+         }
+     }
+ 
++    /// The window that still has the keyboard once the app had time to give it to `wid`.
++    fn key_window_instead_of(
++        &self,
++        wid: WindowId,
++        authority: &FocusAuthority,
++    ) -> Option<WindowServerId> {
++        let start = Instant::now();
++        loop {
++            let key = self.id(&self.app.focused_window().ok()?).ok()?;
++            if key == wid || !authority.is_current() {
++                return None;
++            }
++            if start.elapsed() >= KEY_WINDOW_TIMEOUT {
++                return self.windows.get(&key)?.window_server_id;
++            }
++            std::thread::sleep(Duration::from_millis(5));
++        }
++    }
++
+     fn focus_window(
+         &mut self,
+         wid: WindowId,
+@@ -2353,7 +2375,18 @@ impl State {
+                 let result = if in_place {
+                     let main = self.main_window.and_then(|main| self.windows.get(&main));
+                     let main = main.and_then(|main| main.window_server_id).unwrap_or(server);
+-                    window_server::make_key_window_in_place(self.pid, server, main, authorized)
++                    let made_key =
++                        window_server::make_key_window_in_place(self.pid, server, main, authorized);
++                    // A busy app can still mix up the two records.
++                    if made_key.is_ok()
++                        && self.is_frontmost
++                        && let Some(key) = self.key_window_instead_of(wid, authority)
++                    {
++                        debug!(?wid, "The app kept its key window; asking again");
++                        window_server::make_key_window_in_place(self.pid, server, key, authorized)
++                    } else {
++                        made_key
++                    }
+                 } else {
+                     window_server::make_key_window_while(self.pid, server, authorized)
+                 };
+diff --git a/src/sys/window_server.rs b/src/sys/window_server.rs
+index b0a5bf4..90333c4 100644
+--- a/src/sys/window_server.rs
++++ b/src/sys/window_server.rs
+@@ -1229,8 +1229,8 @@ pub(crate) fn make_key_window_in_place(
+         event[0x8a] = 0x02;
+         event[0x3c..0x40].copy_from_slice(&main.0.to_le_bytes());
+         cg_ok(unsafe { SLPSPostEventRecordTo(&psn, event.as_ptr()) })?;
+-        // Some apps mix up the two records without a pause. AutoRaise waits as long.
+-        std::thread::sleep(std::time::Duration::from_millis(10));
++        // Some apps mix up the two records without a pause. A busy Qt app needs over 10 ms.
++        std::thread::sleep(std::time::Duration::from_millis(20));
+         if !is_front() {
+             // Another app came forward meanwhile: it keeps the keyboard.
+             return Err(CGError::Failure);

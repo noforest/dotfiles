@@ -1,0 +1,196 @@
+Keeps floating windows above a tile that takes focus from the mouse or the keyboard.
+
+Rift also sent the tile a fake click, and apps such as Claude come to the front when
+clicked. It is skipped where it is not needed. A real click and Cmd+Tab still bring the
+tile to the front: macOS does that itself.
+
+diff --git a/src/actor/app.rs b/src/actor/app.rs
+index 20e5227..0bdc60d 100644
+--- a/src/actor/app.rs
++++ b/src/actor/app.rs
+@@ -2334,9 +2334,10 @@ impl State {
+             let made_key = server.is_some_and(|server| {
+                 trace!(?wid, age = ?authority.focus_age(), "Invoking native make-key");
+                 let start = Instant::now();
+-                let result = window_server::make_key_window_while(self.pid, server, || {
+-                    authority.is_current()
+-                });
++                let result =
++                    window_server::make_key_window_while(self.pid, server, !in_place, || {
++                        authority.is_current()
++                    });
+                 trace!(?wid, elapsed = ?start.elapsed(), ?result, "Focus make-key returned");
+                 result.is_ok()
+             });
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 0c982fd..691ee37 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -5240,7 +5240,7 @@ impl Reactor {
+         let candidate_u32 = candidate_wsid.as_u32();
+         // Focus verification would raise the candidate if a sibling were above it.
+         let mut above = order.iter().take_while(|&&id| id != candidate_u32);
+-        if self.hover_keeps_floats_above(wid, space)
++        if self.focus_keeps_floats_above(wid, space)
+             && above.all(|&id| {
+                 let above = self.windows.tracked_window_id(WindowServerId::new(id));
+                 above.is_none_or(|above| above.pid != wid.pid)
+diff --git a/src/actor/reactor/focus.rs b/src/actor/reactor/focus.rs
+index 52d0084..595abe1 100644
+--- a/src/actor/reactor/focus.rs
++++ b/src/actor/reactor/focus.rs
+@@ -243,8 +243,9 @@ impl Reactor {
+                     && self.workspace_switch_manager.active_workspace_switch == space
+                     && self.workspace_switch_manager.pending_workspace_switch_origin.is_some()
+                     && self.window_notify_tx.is_some(),
+-                in_place: plan.pointer
+-                    && space.is_some_and(|space| self.hover_keeps_floats_above(window, space)),
++                // The focused window must end above any other windows being raised.
++                in_place: plan.raise_windows.iter().all(Vec::is_empty)
++                    && space.is_some_and(|space| self.focus_keeps_floats_above(window, space)),
+                 warp,
+                 overview: overview.map(|(_, stamp)| stamp),
+             });
+@@ -278,9 +279,9 @@ impl Reactor {
+             })
+     }
+ 
+-    /// Whether hovering the tile `window` can focus it without a raise, to keep floating
++    /// Whether the tile `window` can take focus without a raise, to keep floating
+     /// windows above it. Overlapping tiles and unverifiable focus still need the raise.
+-    pub(super) fn hover_keeps_floats_above(&self, window: WindowId, space: SpaceId) -> bool {
++    pub(super) fn focus_keeps_floats_above(&self, window: WindowId, space: SpaceId) -> bool {
+         let engine = &self.layout_manager.layout_engine;
+         self.window_notify_tx.is_some()
+             && !engine.is_window_floating(window)
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 491da2e..2a67e29 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -7373,12 +7373,24 @@ fn mouse_raise_queries_order_only_when_it_could_cover_a_floating_window() {
+     assert_eq!(window_server::window_order_query_count(), before);
+ }
+ 
+-/// Two side-by-side tiles of app 1, then hover one of them with a focused floating window
++fn hover(reactor: &mut Reactor, tile: WindowId) {
++    reactor.handle_event(Event::MouseMoved(reactor.test_window_server_id(tile)));
++}
++
++fn command(reactor: &mut Reactor, tile: WindowId) {
++    reactor.handle_event(Event::Command(Command::Reactor(ReactorCommand::FocusWindow {
++        window_id: tile.into(),
++        window_server_id: None,
++    })));
++}
++
++/// Two side-by-side tiles of app 1, then `focus` one of them with a focused floating window
+ /// of app 2 inside the first. `order` is front to back.
+-fn hover_tile_with_float(
++fn focus_tile_with_float(
+     tile: u32,
+     first_tile_overhang: f64,
+     order: &[WindowId],
++    focus: impl FnOnce(&mut Reactor, WindowId),
+ ) -> Option<focus::FocusMode> {
+     let (mut apps, mut reactor) = test_context();
+     let space = SpaceId::new(1);
+@@ -7404,29 +7416,40 @@ fn hover_tile_with_float(
+ 
+     let order = order.iter().map(|&wid| reactor.test_window_server_id(wid).as_u32()).collect();
+     window_server::set_space_window_list_for_connection_override(Some(order));
+-    let wsid = reactor.test_window_server_id(WindowId::new(1, tile));
++    let tile = WindowId::new(1, tile);
++    let wsid = reactor.test_window_server_id(tile);
+     window_server::set_window_spaces_override(wsid, Some(vec![1]));
+-    reactor.handle_event(Event::MouseMoved(wsid));
++    focus(&mut reactor, tile);
+     window_server::set_window_spaces_override(wsid, None);
+     window_server::set_space_window_list_for_connection_override(None);
+     apps.requests().into_iter().find_map(|request| match request {
+-        Request::Focus(target, _, mode) if target == WindowId::new(1, tile) => Some(mode),
++        Request::Focus(target, _, mode) if target == tile => Some(mode),
+         _ => None,
+     })
+ }
+ 
+ #[test]
+-fn hovering_a_tile_keeps_floating_windows_above_it() {
++fn focusing_a_tile_keeps_floating_windows_above_it() {
+     let (first, second, float) = (WindowId::new(1, 1), WindowId::new(1, 2), WindowId::new(2, 1));
+-    for (tile, order) in [(1, [float, first]), (2, [float, second])] {
+-        // One point over the next tile, as a column scrolled off the screen.
+-        let mode = hover_tile_with_float(tile, 1., &order);
+-        assert!(matches!(mode, Some(focus::FocusMode::NativeInPlace)));
++    for focus in [hover, command] {
++        for (tile, order) in [(1, [float, first]), (2, [float, second])] {
++            // One point over the next tile, as a column scrolled off the screen.
++            let mode = focus_tile_with_float(tile, 1., &order, focus);
++            assert!(matches!(mode, Some(focus::FocusMode::NativeInPlace)));
++        }
++        let overlapping = focus_tile_with_float(2, 10., &[], focus);
++        assert!(matches!(overlapping, Some(focus::FocusMode::Raise)));
+     }
+-    let overlapping = hover_tile_with_float(2, 10., &[]);
+-    assert!(matches!(overlapping, Some(focus::FocusMode::Raise)));
++    let with_other_raises = focus_tile_with_float(2, 0., &[], |reactor, tile| {
++        reactor.commit_test(|reactor, changes| {
++            reactor.stage_raise(changes, vec![tile, float], Some((tile, None)), Quiet::No);
++        });
++        // End the stacking, which runs before the focus request.
++        reactor.expire_focus(Instant::now() + Duration::from_millis(500));
++    });
++    assert!(matches!(with_other_raises, Some(focus::FocusMode::Raise)));
+     // Verification would raise it over the float.
+-    let below_a_sibling = hover_tile_with_float(1, 0., &[float, second, first]);
++    let below_a_sibling = focus_tile_with_float(1, 0., &[float, second, first], hover);
+     assert!(below_a_sibling.is_none());
+ }
+ 
+diff --git a/src/sys/window_server.rs b/src/sys/window_server.rs
+index 509830e..3872ae9 100644
+--- a/src/sys/window_server.rs
++++ b/src/sys/window_server.rs
+@@ -684,7 +684,7 @@ pub(crate) fn focus_desktop(
+         }
+         let pid = window.pid();
+         let psn = desktop_psn(ProcessSerialNumber::for_pid(pid), || registered_psn(pid))?;
+-        make_key_window_with_psn(psn, id, || true).ok()
++        make_key_window_with_psn(psn, id, true, || true).ok()
+     };
+ 
+     let focus_role_window = || {
+@@ -1207,20 +1207,22 @@ pub fn space_is_fullscreen(sid: u64) -> bool { unsafe { SLSSpaceGetType(*G_CONNE
+ 
+ // credit: https://github.com/Hammerspoon/hammerspoon/issues/370#issuecomment-545545468
+ pub fn make_key_window(pid: pid_t, wsid: WindowServerId) -> Result<(), CGError> {
+-    make_key_window_while(pid, wsid, || true)
++    make_key_window_while(pid, wsid, true, || true)
+ }
+ 
+ pub(crate) fn make_key_window_while(
+     pid: pid_t,
+     wsid: WindowServerId,
++    click: bool,
+     authorized: impl Fn() -> bool,
+ ) -> Result<(), CGError> {
+-    make_key_window_with_psn(ProcessSerialNumber::for_pid(pid)?, wsid, authorized)
++    make_key_window_with_psn(ProcessSerialNumber::for_pid(pid)?, wsid, click, authorized)
+ }
+ 
+ fn make_key_window_with_psn(
+     psn: ProcessSerialNumber,
+     wsid: WindowServerId,
++    click: bool,
+     authorized: impl Fn() -> bool,
+ ) -> Result<(), CGError> {
+     #[allow(non_upper_case_globals)]
+@@ -1240,7 +1242,8 @@ fn make_key_window_with_psn(
+         if authorized() {
+             cg_ok(_SLPSSetFrontProcessWithOptions(&psn, wsid.0, kCPSUserGenerated))?;
+         }
+-        if authorized() {
++        // The records are a mouse down and up. Some apps order their window front when clicked.
++        if click && authorized() {
+             cg_ok(SLPSPostEventRecordTo(&psn, event1.as_ptr()))?;
+             // Once the first record is sent, finish the pair even on supersession.
+             cg_ok(SLPSPostEventRecordTo(&psn, event2.as_ptr()))?;

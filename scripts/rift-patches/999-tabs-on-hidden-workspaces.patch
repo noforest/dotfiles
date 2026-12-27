@@ -1,0 +1,260 @@
+Gives a group of native tabs a single place.
+
+A PDF opened from the terminal on tag 2 becomes a tab of Preview on tag 4, and Window > Merge All
+Windows makes tabs of windows Rift already placed. Rift took each tab for a separate window: part
+of the screen stayed empty, and switching tabs moved the window. A tab now takes the place of the
+one it hides, and a window that becomes a hidden tab gives up its own.
+
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 78259c7..17ec9ea 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -4684,6 +4684,12 @@ impl Reactor {
+             window_spaces,
+             focused_window,
+         });
++        if !matches!(self.stale_cleanup_state, StaleCleanupState::Suppressed)
++            && !self.is_mission_control_active()
++            && !self.is_in_drag()
++        {
++            self.retire_background_tabs(changes, pid, &known_visible);
++        }
+         changes.refresh_notifications = true;
+     }
+ 
+diff --git a/src/actor/reactor/native_tabs.rs b/src/actor/reactor/native_tabs.rs
+index 3243c04..52c3d9a 100644
+--- a/src/actor/reactor/native_tabs.rs
++++ b/src/actor/reactor/native_tabs.rs
+@@ -1,7 +1,8 @@
+ use objc2_core_foundation::CGRect;
+ use tracing::debug;
+ 
+-use super::{Reactor, WindowId, WindowInfo, WindowState};
++use super::{Changes, Reactor, WindowId, WindowInfo, WindowState};
++use crate::actor::app::pid_t;
+ use crate::sys::window_server;
+ #[cfg(not(test))]
+ use crate::sys::window_server::WindowServerId;
+@@ -17,12 +18,13 @@ impl Reactor {
+     /// Native tabs have distinct WindowServer IDs but occupy the same frame.
+     /// Require AX tab evidence and one outgoing predecessor; same PID alone
+     /// would incorrectly combine independent windows or separate tab groups.
++    /// The group may be on a hidden workspace: a file opened elsewhere joins it there.
+     pub(super) fn replace_native_tab(&mut self, incoming: WindowId, info: &mut WindowInfo) {
+         let Some(incoming_wsid) = info.sys_id else { return };
+         if !info.is_standard || info.is_minimized {
+             return;
+         }
+-        if self.layout_manager.layout_engine.space_with_window(incoming).is_some() {
++        if self.assigned_space_for_window_id(incoming).is_some() {
+             return;
+         }
+         let native_frame = std::cell::OnceCell::<Option<CGRect>>::new();
+@@ -33,12 +35,16 @@ impl Reactor {
+             .filter_map(|old| {
+                 let window = self.windows.window(old)?;
+                 let wsid = window.info.sys_id?;
+-                let space = self.layout_manager.layout_engine.space_with_window(old)?;
++                let space = self.assigned_space_for_window_id(old)?;
+                 if Some(wsid) == info.sys_id
+                     || !self.is_space_active(space)
+-                    || self.window_in_non_active_workspace(space, old)
++                    // Minimized: ordered out too, but not by a tab.
++                    || window.info.is_minimized
+                     || !(info.has_native_tabs || window.info.has_native_tabs)
+                     || !(same_tab_frame(window.frame_monotonic, info.frame)
++                        // macOS can clamp the frame of a window parked on a hidden workspace.
++                        || window_server::get_window_frame(wsid)
++                            .is_some_and(|frame| same_tab_frame(frame, info.frame))
+                         || native_frame
+                             .get_or_init(|| {
+                                 #[cfg(not(test))]
+@@ -80,6 +86,45 @@ impl Reactor {
+         debug!(?old, ?incoming, "Replaced native tab in existing layout slot");
+     }
+ 
++    /// A window merged into another one as a tab is ordered out and omitted by AX, but not
++    /// closed. Only its group keeps a slot. `visible` are the windows AX just listed.
++    pub(super) fn retire_background_tabs(
++        &mut self,
++        changes: &mut Changes,
++        pid: pid_t,
++        visible: &[WindowId],
++    ) {
++        let groups: Vec<_> = visible
++            .iter()
++            .filter(|wid| {
++                self.windows.window(**wid).is_some_and(|window| window.info.has_native_tabs)
++            })
++            .filter_map(|wid| self.assigned_space_for_window_id(*wid))
++            .filter(|space| self.is_space_active(*space))
++            .collect();
++        let background: Vec<_> = self
++            .windows
++            .window_ids_for_pid(pid)
++            .filter(|wid| !visible.contains(wid))
++            .filter(|wid| {
++                self.windows.window(*wid).is_some_and(|window| {
++                    !window.info.is_minimized
++                        && window
++                            .info
++                            .sys_id
++                            .is_some_and(|id| window_server::window_ordered_in(id) == Some(false))
++                }) && self.windows.native_fullscreen_record_for_window(*wid).is_none()
++                    && self
++                        .assigned_space_for_window_id(*wid)
++                        .is_some_and(|space| groups.contains(&space))
++            })
++            .collect();
++        for wid in background {
++            debug!(?wid, "Retiring a window that became a background tab");
++            self.retire_window(changes, wid);
++        }
++    }
++
+     /// Keep the old slot until the coalesced AX inventory can identify the new
+     /// tab. A failed/empty native match takes the normal window-close path, and
+     /// a successful inventory without a matching tab retires the old slot normally.
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 669d55d..8577ec7 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -11962,6 +11962,107 @@ fn native_tab_replacement_remains_eligible_for_workspace_navigation() {
+     );
+ }
+ 
++/// A PDF opened from a terminal on workspace 2 becomes a tab of the reader on workspace 4.
++#[test]
++fn native_tab_opened_or_selected_on_a_hidden_workspace_keeps_its_groups_slot() {
++    let (mut apps, mut reactor) = test_context_with_workspace_count(2);
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    let first = WindowId::new(1, 1);
++    let second = WindowId::new(1, 2);
++    apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
++    let workspace = reactor.test_workspace(space, 0);
++    let before = test_layout(&mut reactor, space, screen);
++    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
++    apps.simulate_until_quiet(&mut reactor);
++
++    // Opened, then the first one selected again.
++    for (old, new, invalidated) in [(first, second, false), (second, first, true)] {
++        let mut info = reactor.windows.window(old).unwrap().info.clone();
++        let old_wsid = info.sys_id.unwrap();
++        // The group is parked: macOS may have clamped the frame Rift asked for.
++        info.frame = reactor.windows.window(old).unwrap().frame_monotonic;
++        info.frame.origin.x -= 5.0;
++        info.sys_id = Some(WindowServerId::new(20_000 + new.idx.get()));
++        info.has_native_tabs = true;
++        window_server::set_window_frame_override(old_wsid, Some(info.frame));
++        window_server::set_window_ordered_in_override(old_wsid, Some(false));
++        if invalidated {
++            reactor.handle_event(Event::WindowInvalidated(
++                old,
++                WindowInvalidationSource::AxDestroyedNotification,
++            ));
++        }
++        reactor.handle_event(Event::WindowCreated(new, info, None, None));
++        apps.simulate_until_quiet(&mut reactor);
++        window_server::set_window_ordered_in_override(old_wsid, None);
++        window_server::set_window_frame_override(old_wsid, None);
++
++        assert_eq!(reactor.test_workspace_for_window(space, new), Some(workspace));
++        assert_eq!(reactor.windows.workspace_windows(workspace), vec![new]);
++        assert!(!reactor.windows.contains_window(old));
++    }
++
++    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(0));
++    apps.simulate_until_quiet(&mut reactor);
++    assert_eq!(
++        test_layout(&mut reactor, space, screen),
++        before,
++        "the group must fill the place of one window"
++    );
++}
++
++/// "Merge All Windows", or a tab that joins a window Rift is still moving.
++#[test]
++fn windows_merged_into_native_tabs_give_up_their_slots() {
++    // (tabs in the window that stays, the other one is minimized, on a hidden workspace)
++    for (tabbed, minimized, hidden_workspace) in [
++        (true, false, false),
++        (true, false, true),
++        (true, true, false),
++        (false, false, false),
++    ] {
++        let (mut apps, mut reactor) = test_context_with_workspace_count(2);
++        let space = SpaceId::new(1);
++        let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(2));
++        let (merged, stays) = (WindowId::new(1, 1), WindowId::new(1, 2));
++        if hidden_workspace {
++            reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
++            apps.simulate_until_quiet(&mut reactor);
++        }
++        if minimized {
++            reactor.handle_event(Event::WindowMinimized(merged));
++        }
++        let mut info = reactor.windows.window(stays).unwrap().info.clone();
++        info.frame = reactor.windows.window(stays).unwrap().frame_monotonic;
++        info.has_native_tabs = tabbed;
++        let wsid = reactor.windows.window(merged).unwrap().info.sys_id.unwrap();
++        window_server::set_window_ordered_in_override(info.sys_id.unwrap(), Some(true));
++        window_server::set_window_ordered_in_override(wsid, Some(false));
++        reactor.handle_event(Event::WindowServerHidden(wsid));
++        if hidden_workspace {
++            reactor.discover_test_windows(1, vec![(stays, info)], vec![stays]);
++        } else {
++            // Tests say an omitted window is closed, which macOS does not say of a tab's.
++            reactor.windows.window_mut(stays).unwrap().info = info;
++            reactor.retire_background_tabs(&mut Changes::default(), 1, &[stays]);
++        }
++        window_server::set_window_ordered_in_override(wsid, None);
++
++        let gone = tabbed && !minimized;
++        assert_eq!(reactor.windows.contains_window(merged), !gone);
++        assert!(reactor.windows.contains_window(stays));
++        if gone {
++            if hidden_workspace {
++                reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(0));
++                apps.simulate_until_quiet(&mut reactor);
++            }
++            assert_eq!(test_layout(&mut reactor, space, screen), vec![(stays, screen)]);
++        }
++    }
++}
++
+ #[test]
+ fn native_tab_switches_in_two_groups_preserve_each_groups_slot() {
+     let (_apps, mut reactor, screen, space, first, second) = native_tab_layout_fixture();
+@@ -12062,13 +12163,17 @@ fn native_tab_floating_transitions_preserve_position_and_floating_state() {
+ 
+ #[test]
+ fn native_tab_matching_does_not_merge_independent_windows() {
+-    for (tabbed, outgoing_hidden, same_frame) in [
+-        (false, true, true),
+-        (true, false, true),
+-        (true, true, false),
++    for (tabbed, outgoing_hidden, same_frame, minimized) in [
++        (false, true, true, false),
++        (true, false, true, false),
++        (true, true, false, false),
++        (true, true, true, true),
+     ] {
+         let (_apps, mut reactor, screen, space, old, separate) = native_tab_layout_fixture();
+         reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, separate));
++        if minimized {
++            reactor.handle_event(Event::WindowMinimized(old));
++        }
+         let before = test_layout(&mut reactor, space, screen);
+         let new = WindowId::new(2, 3);
+         let mut info = reactor.windows.window(old).unwrap().info.clone();
+@@ -12076,6 +12181,7 @@ fn native_tab_matching_does_not_merge_independent_windows() {
+         info.sys_id = Some(WindowServerId::new(20_003));
+         info.frame = reactor.windows.window(old).unwrap().frame_monotonic;
+         info.has_native_tabs = tabbed;
++        info.is_minimized = false;
+         if !same_frame {
+             info.frame.origin.x += 40.0;
+         }

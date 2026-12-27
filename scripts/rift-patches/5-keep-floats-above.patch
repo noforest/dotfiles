@@ -2,7 +2,7 @@ Keeps floating windows above a tile focused by the mouse, as dwm does.
 
 With focus_follows_mouse, hovering a tile raised it over the floating windows. It
 now takes the focus without coming to the front. Not covered: clicks, the keyboard,
-and a tile below another window of its own app.
+and a tile below another window of its own app. Patch 99 covers the last two.
 
 diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
 index fb2cf00..f976052 100644

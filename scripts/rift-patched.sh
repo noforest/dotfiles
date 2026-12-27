@@ -42,8 +42,12 @@ cp "$tmp/target/release/rift" "$tmp/target/release/rift-cli" "$new/Contents/MacO
 sed "s/@VERSION@/$version/g" assets/Info.plist > "$new/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier git.acsandmann.rift.patched' \
     -c 'Set :CFBundleName RiftPatched' -c 'Add :CFBundleDisplayName string RiftPatched' "$new/Contents/Info.plist"
-codesign --force --sign - "$new/Contents/MacOS/rift-cli"
-codesign --force --sign - "$new"
+# macOS keeps the permission from one build to the next when the same certificate signs
+# them. Without one ("-"), it asks again after each build.
+identity=-
+! security find-identity -p codesigning | grep -q '"RiftPatched"' || identity=RiftPatched
+codesign --force --sign "$identity" "$new/Contents/MacOS/rift-cli"
+codesign --force --sign "$identity" "$new"
 codesign --verify --strict "$new"
 
 mkdir -p "$home"
@@ -53,8 +57,9 @@ mv "$new" "$app"
 verb=start
 [ ! -e "$HOME/Library/LaunchAgents/git.acsandmann.rift.plist" ] || verb=restart
 PATH="$app/Contents/MacOS:$PATH" "$app/Contents/MacOS/rift" service "$verb"
+echo "Rift $version with the patches is started."
+[ "$identity" = - ] || { echo "Signed with your RiftPatched certificate: the permission stays."; exit 0; }
 cat <<EOF
-Rift $version with the patches is started.
 macOS ties the permission to the exact build, so give it again: System Settings >
 Privacy & Security > System & App Protection Override, remove RiftPatched, then
 add $app

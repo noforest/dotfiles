@@ -1,0 +1,81 @@
+Makes next_window and prev_window go round the tiles, then the floating windows.
+
+They stayed on the same side, so they did nothing with one tile and one floating window.
+Monocle and the floating layout are unchanged here, patch 99 adds them.
+
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 2a67e29..b8a221f 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -4794,6 +4794,29 @@ fn cycle_workspace_windows_scrolling_warps_mouse() {
+     assert_eq!(warps, vec![CGPoint::new(450.0, 500.0)]);
+ }
+ 
++#[test]
++fn next_and_prev_window_cycle_tiles_then_floating_windows() {
++    let (mut apps, mut reactor) = test_context();
++    let space = SpaceId::new(1);
++    reactor.handle_event(space_state_event(vec![shared_left()], vec![Some(space)]));
++    apps.make_app_and_settle(&mut reactor, 1, make_windows(2));
++    apps.make_app_and_settle(&mut reactor, 2, make_windows(1));
++    let (first, second, float) = (WindowId::new(1, 1), WindowId::new(1, 2), WindowId::new(2, 1));
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, float));
++    reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
++    apps.simulate_until_quiet(&mut reactor);
++
++    let mut step = |command| {
++        reactor.handle_test_layout_command(command);
++        apps.simulate_until_quiet(&mut reactor);
++        reactor.layout_manager.layout_engine.focused_window().unwrap()
++    };
++    let forward = [(); 3].map(|()| step(LayoutCommand::NextWindow));
++    assert_eq!(forward, [first, second, float]);
++    let backward = [(); 3].map(|()| step(LayoutCommand::PrevWindow));
++    assert_eq!(backward, [second, first, float]);
++}
++
+ #[test]
+ fn next_and_prev_window_cycle_every_available_member_of_a_stack() {
+     let (mut apps, mut reactor) = test_context();
+diff --git a/src/layout_engine/engine.rs b/src/layout_engine/engine.rs
+index 0adb270..d9ba2c4 100644
+--- a/src/layout_engine/engine.rs
++++ b/src/layout_engine/engine.rs
+@@ -2672,25 +2672,29 @@ impl LayoutEngine {
+             }
+             LayoutCommand::NextWindow | LayoutCommand::PrevWindow => {
+                 let forward = matches!(command, LayoutCommand::NextWindow);
+-                let windows = if let LayoutSystemKind::Floating(system) =
+-                    &mut self.workspaces[workspace_id].layout_system
+-                {
++                let system = &self.workspaces[workspace_id].layout_system;
++                let is_stack = matches!(system, LayoutSystemKind::Stack(_));
++                let windows = if let LayoutSystemKind::Floating(system) = system {
+                     system.cycle_windows(layout)
+-                } else if is_floating {
++                } else if is_stack && is_floating {
+                     self.active_floating_windows_in_workspace(window_store, space)
+                 } else {
+-                    let system = &self.workspaces[workspace_id].layout_system;
+                     // A stack shows one window at a time, so cycle its hidden members too.
+-                    let query = if matches!(system, LayoutSystemKind::Stack(_)) {
++                    let query = if is_stack {
+                         WindowQuery::All
+                     } else {
+                         WindowQuery::Visible
+                     };
+-                    self.filter_active_workspace_windows(
++                    let mut windows = self.filter_active_workspace_windows(
+                         window_store,
+                         space,
+                         system.windows(layout, query),
+-                    )
++                    );
++                    if !is_stack {
++                        windows
++                            .extend(self.active_floating_windows_in_workspace(window_store, space));
++                    }
++                    windows
+                 };
+                 let focus_window = if let Some(idx) =
+                     windows.iter().position(|&w| Some(w) == self.focused_window)

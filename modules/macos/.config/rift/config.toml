@@ -10,6 +10,9 @@ animate = true
 focus_follows_mouse = true
 mouse_follows_focus = false
 mouse_hides_on_focus = false
+# An app that comes forward from another tag stays there and its tag is highlighted,
+# as dwm's urgent hint
+auto_switch_workspace_on_activation = false
 # Manage every Space without a toggle first
 default_disable = false
 hot_reload = true
@@ -92,24 +95,28 @@ prevent_wrapping = false
 workspace_rules = []
 
 app_rules = [
-    # dwm's tags, with Preview in Okular's place
+    # dwm's tags
     { app_id = "org.mozilla.firefox", workspace = 0 },
     { app_id = "com.microsoft.VSCode", workspace = 2 },
+    { app_id = "net.sourceforge.skim-app.skim", workspace = 3 },
+    { app_id = "netdcy.FlowVision", workspace = 3 },
+    { app_id = "org.kde.okular", workspace = 3 },
     { app_id = "com.apple.Preview", workspace = 3 },
     { app_id = "org.videolan.vlc", workspace = 4 },
-    { app_id = "ch.protonvpn.mac", workspace = 7 },
+    { app_id = "ch.protonvpn.mac", workspace = 7, floating = false },
     # Windows with a minimum size larger than a tile overflow it and get cut off,
     # whatever the tiler: they float instead.
     { is_resizable = false, floating = true },
+    # An app's settings and other dialogs, which Rift ignores by default: they got
+    # lost behind the tiles, out of reach of Option+J. The title leaves out popups.
+    { ax_subrole = "AXDialog", title_regex = ".", manage = true, floating = true },
     { app_id = "com.apple.AppStore", floating = true },
-    { app_id = "com.apple.systempreferences", floating = true },
     { app_id = "com.apple.SystemProfiler", floating = true },
     { app_id = "com.apple.calculator", floating = true },
     { app_id = "com.apple.archiveutility", floating = true },
     { app_id = "com.apple.FontBook", floating = true },
     { app_id = "com.apple.FaceTime", floating = true },
     { app_id = "com.apple.ActivityMonitor", floating = true },
-    { app_id = "com.bitwarden.desktop", floating = true },
 ]
 
 [modifier_combinations]
