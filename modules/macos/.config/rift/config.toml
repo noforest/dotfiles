@@ -118,6 +118,8 @@ app_rules = [
     # An app's settings and other dialogs, which Rift ignores by default: they got
     # lost behind the tiles, out of reach of Option+J. The title leaves out popups.
     { ax_subrole = "AXDialog", title_regex = ".", manage = true, floating = true },
+    # Its popup closes as soon as the mouse focuses another window
+    { app_id = "org.p0deje.Maccy", disable_focus_follows_mouse = true },
     { app_id = "com.apple.AppStore", floating = true },
     { app_id = "com.apple.SystemProfiler", floating = true },
     { app_id = "com.apple.calculator", floating = true },
@@ -154,12 +156,27 @@ ObjC.import("ApplicationServices"); ObjC.import("AppKit")
 ObjC.bindFunction("AXUIElementCreateApplication", ["id", ["int"]])
 ObjC.bindFunction("AXUIElementCopyAttributeValue", ["int", ["id", "id", "id*"]])
 ObjC.bindFunction("AXUIElementPerformAction", ["int", ["id", "id"]])
-const pid = $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier
-const win = Ref(), button = Ref()
-const err = $.AXUIElementCopyAttributeValue($.AXUIElementCreateApplication(pid), $("AXFocusedWindow"), win)
-    || $.AXUIElementCopyAttributeValue(win[0], $("AXCloseButton"), button)
-    || $.AXUIElementPerformAction(button[0], $("AXPress"))
-if (err) throw Error("close: AXError " + err)
+const front = $.NSWorkspace.sharedWorkspace.frontmostApplication
+const app = $.AXUIElementCreateApplication(front.processIdentifier)
+const get = (element, name) => {
+    const value = Ref(), err = $.AXUIElementCopyAttributeValue(element, $(name), value)
+    if (err) throw Error("close: " + name + ": AXError " + err)
+    return value[0]
+}
+const close = () => {
+    const err = $.AXUIElementPerformAction(get(get(app, "AXFocusedWindow"), "AXCloseButton"), $("AXPress"))
+    if (err) throw Error("close: AXError " + err)
+}
+// The button only closes the current tab: FlowVision's window goes with all of them.
+let tabs = 1
+if (front.bundleIdentifier.js === "netdcy.FlowVision") {
+    const children = get(get(app, "AXFocusedWindow"), "AXChildren")
+    for (let i = 0; i < children.count; i++) {
+        const child = children.objectAtIndex(i)
+        if (get(child, "AXRole").js === "AXTabGroup") tabs = Math.max(1, get(child, "AXTabs").count)
+    }
+}
+for (; tabs > 0; tabs--) { close(); if (tabs > 1) delay(0.15) }
 '''] }
 "modshift + Space" = { toggle_window_floating = { center = true } }
 
