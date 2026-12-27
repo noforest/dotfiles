@@ -4,7 +4,11 @@
 # for the version below. Change it once they apply to a newer one.
 #
 #   scripts/rift-patched.sh           build, test, install, start
+#   scripts/rift-patched.sh --build   the same without starting it
+#   scripts/rift-patched.sh --start   only start or restart the one installed
 #   scripts/rift-patched.sh --check   only say whether the patches still apply
+#
+# `riftpatched`, in the macos module, is the command for it.
 #
 # Homebrew's Rift is left alone, `rift service start` goes back to it. Nothing is
 # installed unless every patch applies and Rift's own tests pass.
@@ -15,7 +19,26 @@ home="$HOME/.local/share/rift-patched"
 app="$home/RiftPatched.app"
 die() { echo "$*" >&2; exit 1; }
 
-case "${1:-}" in ""|--check) ;; *) die "usage: $0 [--check]" ;; esac
+start() {
+    [ -x "$app/Contents/MacOS/rift" ] || die "RiftPatched is not installed, build it first: $0"
+    # Rift's service runs the first `rift` of the PATH
+    local verb=start
+    [ ! -e "$HOME/Library/LaunchAgents/git.acsandmann.rift.plist" ] || verb=restart
+    PATH="$app/Contents/MacOS:$PATH" "$app/Contents/MacOS/rift" service "$verb"
+}
+
+build="" start="" check=""
+[ $# -gt 0 ] || { build=1; start=1; }
+for arg; do
+    case "$arg" in
+        --build) build=1 ;;
+        --start) start=1 ;;
+        --check) check=1 ;;
+        *) die "usage: $0 [--build] [--start] | --check" ;;
+    esac
+done
+[ -z "$check" ] || [ -z "$build$start" ] || die "--check goes alone"
+[ -n "$build$check" ] || { start; echo "RiftPatched is started."; exit 0; }
 command -v cargo >/dev/null || die "Rust is missing: brew install rust"
 version=0.9.4
 commit=6b60cd1fe42a8fef8dcdc254ca48c6ee6b3f0370 # of the tag v$version
@@ -38,7 +61,7 @@ for p in "$patches"/*.patch; do
 Either upstream fixed it (then delete the patch) or it has to be redone."
     echo "applied $(basename "$p")"
 done
-[ "${1:-}" != --check ] || { echo "every patch applies to Rift $version"; exit 0; }
+[ -z "$check" ] || { echo "every patch applies to Rift $version"; exit 0; }
 
 export CARGO_TARGET_DIR="$tmp/target"
 # The one dependency that is not on crates.io: the same fallback
@@ -69,11 +92,8 @@ codesign --verify --strict "$new"
 mkdir -p "$home"
 /bin/rm -rf "$app"
 mv "$new" "$app"
-# Rift's service runs the first `rift` of the PATH
-verb=start
-[ ! -e "$HOME/Library/LaunchAgents/git.acsandmann.rift.plist" ] || verb=restart
-PATH="$app/Contents/MacOS:$PATH" "$app/Contents/MacOS/rift" service "$verb"
-echo "Rift $version with the patches is started."
+if [ -n "$start" ]; then start; echo "Rift $version with the patches is started."
+else echo "Rift $version with the patches is installed. To run it: $0 --start"; fi
 [ "$identity" = - ] || { echo "Signed with your RiftPatched certificate: the permission stays."; exit 0; }
 cat <<EOF
 macOS ties the permission to the exact build, so give it again: System Settings >

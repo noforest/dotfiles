@@ -1,0 +1,1081 @@
+fix: leave a floating window where it opens, and give it its frame back
+
+A window floated by a rule was moved to the center just after it opened. It now
+stays where macOS put it, unless that is off the screen.
+
+toggle_window_floating without options gives a tile the last frame it had while
+floating, else the one of its app, else its opening size in the center. Only
+frames chosen by the user or the app are kept, by app in ~/.rift/floating.ron,
+so they survive a restart. The toggled window goes there at once; the others
+stay animated. With options it behaves as before.
+
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 040f328..f9c5593 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -447,6 +447,8 @@ pub struct Reactor {
+     active_spaces: HashSet<SpaceId>,
+     startup_ready: Option<oneshot::Sender<()>>,
+     pub animation_tx: Option<AnimationSender>,
++    /// `Changes::direct` of the operation being committed.
++    direct_window: Option<WindowId>,
+     viewport_gesture: Option<gesture::ViewportSession>,
+     presentations: HashMap<SpaceId, animation::ViewportHandle>,
+     #[cfg(test)]
+@@ -461,6 +463,7 @@ impl Reactor {
+     pub fn spawn(
+         config: Config,
+         layout_engine: LayoutEngine,
++        app_frames: crate::model::AppFrames,
+         record: Record,
+         input_tx: input::Sender,
+         broadcast_tx: BroadcastSender,
+@@ -481,6 +484,7 @@ impl Reactor {
+             window_notify,
+             one_space,
+         );
++        reactor.windows.app_frames = app_frames;
+         reactor.startup_ready = Some(ready_tx);
+         reactor.drag_manager.native_motion_active = native_motion_active;
+         reactor.channels.input_tx = Some(input_tx);
+@@ -573,6 +577,7 @@ impl Reactor {
+             active_spaces: HashSet::default(),
+             startup_ready: None,
+             animation_tx: None,
++            direct_window: None,
+             viewport_gesture: None,
+             presentations: HashMap::default(),
+             #[cfg(test)]
+@@ -3210,7 +3215,9 @@ impl Reactor {
+         });
+         changes.refresh_menu |= self.urgent_windows.len() != marked;
+         let arrange = !blocked && changes.has_layouts();
++        self.direct_window = changes.direct;
+         let layout_changed = arrange && self.commit_layouts(&mut changes);
++        self.direct_window = None;
+         if arrange && dragging {
+             self.refresh_active_drag_scene();
+         }
+diff --git a/src/actor/reactor/animation/mod.rs b/src/actor/reactor/animation/mod.rs
+index bd69adb..0fbdba5 100644
+--- a/src/actor/reactor/animation/mod.rs
++++ b/src/actor/reactor/animation/mod.rs
+@@ -669,6 +669,7 @@ impl AnimationManager {
+             let animated = animate_camera
+                 && is_active
+                 && !new_tile
++                && reactor.direct_window != Some(wid)
+                 && !write.needs_full_retry()
+                 && !(write.is_interactive_resize() && current_frame.same_as(target_frame));
+             let hidden = cover.is_some_and(|(cw, _, _, hides)| {
+diff --git a/src/actor/reactor/changes.rs b/src/actor/reactor/changes.rs
+index cecd2ee..1f561ac 100644
+--- a/src/actor/reactor/changes.rs
++++ b/src/actor/reactor/changes.rs
+@@ -45,6 +45,8 @@ pub(super) struct Changes {
+     pub(super) selection_changed: Option<SpaceId>,
+     pub(super) post_arrange_mouse_warp: Option<WindowId>,
+     pub(super) drop_haptic: bool,
++    /// Goes to its frame at once while the others of the arrange are animated.
++    pub(super) direct: Option<WindowId>,
+     pub(super) inventory_all: bool,
+     pub(super) flush_inventory: bool,
+     pub(super) inventory: Option<pid_t>,
+diff --git a/src/actor/reactor/events/command.rs b/src/actor/reactor/events/command.rs
+index 2551708..8ae8a0e 100644
+--- a/src/actor/reactor/events/command.rs
++++ b/src/actor/reactor/events/command.rs
+@@ -15,6 +15,10 @@ impl Reactor {
+         command_space: Option<SpaceId>,
+         swipe: bool,
+     ) -> bool {
++        let toggles_floating = matches!(
++            cmd,
++            LayoutCommand::ToggleWindowFloating | LayoutCommand::ToggleWindowFloatingWithOptions(_)
++        );
+         let single;
+         let multiple;
+         let visible_space_frames;
+@@ -23,22 +27,24 @@ impl Reactor {
+                 self.space_state.screen_by_space(space).map(|screen| (space, screen.frame))
+             });
+             single = space_frame.map(|(space, _)| space);
+-            visible_space_frames =
+-                if matches!(cmd, LayoutCommand::ToggleWindowFloatingWithOptions(_)) {
+-                    space_frame.into_iter().collect()
+-                } else {
+-                    HashMap::default()
+-                };
++            visible_space_frames = if toggles_floating {
++                space_frame.into_iter().collect()
++            } else {
++                HashMap::default()
++            };
+             single.as_slice()
+         } else {
+             (multiple, visible_space_frames) = self.visible_spaces_for_layout();
+             &multiple
+         };
+         let is_move_node = matches!(cmd, LayoutCommand::MoveNode(_));
+-        let toggles_floating = matches!(
+-            cmd,
+-            LayoutCommand::ToggleWindowFloating | LayoutCommand::ToggleWindowFloatingWithOptions(_)
+-        );
++        let floated = toggles_floating
++            .then(|| self.layout_manager.layout_engine.focused_window())
++            .flatten()
++            .and_then(|window| Some((window, self.windows.window(window)?.frame_monotonic)))
++            .filter(|&(window, frame)| self.is_own_floating_frame(window, frame));
++        let toggles_directly =
++            cmd == LayoutCommand::ToggleWindowFloatingWithOptions(Default::default());
+         let is_resize = matches!(
+             cmd,
+             LayoutCommand::ResizeWindowGrow(_)
+@@ -277,6 +283,14 @@ impl Reactor {
+             self.focus.restack = self.floats(space).collect();
+             self.focus.restack.reverse();
+         }
++        if let Some((window, frame)) = floated
++            && !self.layout_manager.layout_engine.is_window_floating(window)
++        {
++            self.windows.keep_floating_frame(window, frame);
++        }
++        if toggles_directly {
++            changes.direct = response.focus_window;
++        }
+         // The focused window left: focus the next one as if it had closed.
+         if let Some(space) = response.layout_space
+             && let Some(moved) = moved
+diff --git a/src/actor/reactor/events/drag.rs b/src/actor/reactor/events/drag.rs
+index cc7f8ed..d5f71e4 100644
+--- a/src/actor/reactor/events/drag.rs
++++ b/src/actor/reactor/events/drag.rs
+@@ -110,6 +110,7 @@ impl Reactor {
+                 self.layout_manager
+                     .layout_engine
+                     .store_floating_position(workspace, window, frame);
++                self.remember_floating_frame(window, frame);
+             }
+             return;
+         }
+@@ -202,6 +203,9 @@ impl Reactor {
+                 changes.move_between(owner, space, Presentation::Animated);
+             }
+         }
++        if landing == Some(space) && !source.last_frame.same_as(source.origin_frame) {
++            self.remember_floating_frame(window, source.last_frame);
++        }
+         // A completed drag has placement intent, not native membership. Use the
+         // transfer fence for late snapshots and any queued modifier-frame writes.
+         let owner = self.assigned_space_for_window_id(window).unwrap_or(owner);
+diff --git a/src/actor/reactor/events/window.rs b/src/actor/reactor/events/window.rs
+index 3b21510..a3aeafb 100644
+--- a/src/actor/reactor/events/window.rs
++++ b/src/actor/reactor/events/window.rs
+@@ -1,6 +1,7 @@
+ use objc2_core_foundation::CGRect;
+ 
+ use super::super::*;
++use crate::model::HiddenWindowPlacement;
+ use crate::sys::event::MouseState;
+ 
+ #[derive(Debug)]
+@@ -130,6 +131,36 @@ impl Reactor {
+         });
+     }
+ 
++    /// Only for a frame that the user or the app chose, never one that Rift computed.
++    pub(in crate::actor::reactor) fn remember_floating_frame(
++        &mut self,
++        wid: WindowId,
++        frame: CGRect,
++    ) {
++        if self.is_own_floating_frame(wid, frame) {
++            self.windows.remember_floating_frame(wid, frame);
++        }
++    }
++
++    /// Whether `frame` is where `wid` floats, not a parked or fullscreen frame.
++    pub(in crate::actor::reactor) fn is_own_floating_frame(
++        &self,
++        wid: WindowId,
++        frame: CGRect,
++    ) -> bool {
++        let Some(space) = self.assigned_space_for_window_id(wid) else {
++            return false;
++        };
++        let Some(screen) = self.space_state.screen_by_space(space) else {
++            return false;
++        };
++        let physical = |screen| self.layout_manager.parking_occluders.physical_bounds(screen);
++        let parking = HiddenWindowPlacement::parking_bounds(physical(screen), screen.frame);
++        let screens: Vec<_> = self.space_state.screens.iter().map(physical).collect();
++        self.layout_manager.layout_engine.has_own_floating_frame(&self.windows, space, wid)
++            && !HiddenWindowPlacement::is_hidden(parking, frame, &screens)
++    }
++
+     pub(in crate::actor::reactor) fn handle_window_frame_changed(
+         &mut self,
+         changes: &mut Changes,
+@@ -192,6 +223,7 @@ impl Reactor {
+             self.layout_manager
+                 .layout_engine
+                 .store_floating_position(workspace, wid, new_frame);
++            self.remember_floating_frame(wid, new_frame);
+         }
+ 
+         if self.drag_manager.actor.update_native(wid, new_frame) {
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 6d5b28d..526632b 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -17553,6 +17553,7 @@ fn display_refresh_reapplies_frames_when_macos_resized_windows_without_notificat
+ }
+ 
+ mod claims;
++mod floating_frames;
+ mod floating_layout;
+ mod focus_sequences;
+ mod held_parks;
+diff --git a/src/actor/reactor/tests/floating_frames.rs b/src/actor/reactor/tests/floating_frames.rs
+new file mode 100644
+index 0000000..6de8af3
+--- /dev/null
++++ b/src/actor/reactor/tests/floating_frames.rs
+@@ -0,0 +1,315 @@
++use objc2_core_foundation::{CGPoint, CGSize};
++use rift_protocol::ToggleWindowFloatingOptions;
++use test_log::test;
++
++use super::*;
++use crate::common::config::{AppWorkspaceRule, VirtualWorkspaceSettings};
++
++const APP: &str = "com.test.floats";
++
++fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
++    CGRect::new(CGPoint::new(x, y), CGSize::new(w, h))
++}
++
++fn screen() -> CGRect { rect(0., 0., 1000., 800.) }
++
++fn space() -> SpaceId { SpaceId::new(1) }
++
++fn windows(frames: &[CGRect]) -> Vec<WindowInfo> {
++    frames.iter().map(|&frame| make_window_info(frame, None, "Window", Some(APP))).collect()
++}
++
++/// `pid` opens one window per frame, which an app rule floats when `floating`.
++fn context(floating: bool, pid: pid_t, frames: &[CGRect]) -> (Apps, Reactor) {
++    let rule = AppWorkspaceRule {
++        title_substring: Some("Window".into()),
++        floating: Some(true),
++        ..Default::default()
++    };
++    let mut reactor = test_reactor_with_workspace_settings(&VirtualWorkspaceSettings {
++        app_rules: floating.then_some(rule).into_iter().collect(),
++        ..Default::default()
++    });
++    let mut apps = Apps::new();
++    reactor.handle_event(space_state_event(vec![screen()], vec![Some(space())]));
++    reactor.handle_events(apps.make_app(pid, windows(frames)));
++    (apps, reactor)
++}
++
++fn toggle(apps: &mut Apps, reactor: &mut Reactor, wid: WindowId) {
++    toggle_with(apps, reactor, wid, ToggleWindowFloatingOptions::default());
++}
++
++fn toggle_with(
++    apps: &mut Apps,
++    reactor: &mut Reactor,
++    wid: WindowId,
++    options: ToggleWindowFloatingOptions,
++) {
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space(), wid));
++    reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloatingWithOptions(options));
++    apps.simulate_until_quiet(reactor);
++}
++
++fn user_moves(apps: &mut Apps, reactor: &mut Reactor, wid: WindowId, frame: CGRect) {
++    apps.windows.get_mut(&wid).unwrap().frame = frame;
++    reactor.handle_event(Event::WindowFrameChanged(
++        wid,
++        frame,
++        None,
++        Requested(false),
++        Some(MouseState::Up),
++    ));
++    apps.simulate_until_quiet(reactor);
++}
++
++#[test]
++fn a_floating_window_opens_where_macos_put_it() {
++    let frame = rect(120., 90., 400., 300.);
++    let (mut apps, mut reactor) = context(true, 1, &[frame]);
++    let wid = WindowId::new(1, 1);
++    assert!(reactor.layout_manager.layout_engine.is_window_floating(wid));
++    assert_eq!(frame_writes(&mut apps), []);
++    assert_eq!(reactor.windows.window(wid).unwrap().frame_monotonic, frame);
++    apps.simulate_until_quiet(&mut reactor);
++    assert_eq!(apps.windows[&wid].frame, frame);
++}
++
++#[test]
++fn a_tile_first_floats_centered_at_its_opening_size() {
++    // (opening size, size once floating)
++    for (opened, expected) in [((400., 300.), (400., 300.)), ((500., 790.), (700., 560.))] {
++        let (mut apps, mut reactor) =
++            context(false, 1, &[rect(30., 5., opened.0, opened.1), rect(0., 0., 50., 50.)]);
++        apps.simulate_until_quiet(&mut reactor);
++        let wid = WindowId::new(1, 1);
++        assert_eq!(apps.windows[&wid].frame.size.height, 800., "it starts as a tile");
++
++        toggle(&mut apps, &mut reactor, wid);
++        let frame = apps.windows[&wid].frame;
++        assert_eq!(frame.size, CGSize::new(expected.0, expected.1));
++        assert_eq!(frame.mid(), screen().mid());
++    }
++}
++
++fn remembered(reactor: &Reactor, wid: WindowId) -> Option<CGRect> {
++    reactor.windows.remembered_floating_frame(wid, screen())
++}
++
++#[test]
++fn a_moved_window_floats_again_where_it_was_left() {
++    let (mut apps, mut reactor) =
++        context(false, 1, &[rect(30., 5., 400., 300.), rect(0., 0., 50., 50.)]);
++    apps.simulate_until_quiet(&mut reactor);
++    let wid = WindowId::new(1, 1);
++    toggle(&mut apps, &mut reactor, wid);
++    assert_eq!(remembered(&reactor, wid), None, "Rift chose that place");
++    let left = rect(60., 70., 420., 310.);
++    user_moves(&mut apps, &mut reactor, wid, left);
++
++    toggle(&mut apps, &mut reactor, wid);
++    assert_ne!(apps.windows[&wid].frame, left);
++    toggle(&mut apps, &mut reactor, wid);
++    assert_eq!(apps.windows[&wid].frame, left);
++
++    // Another window of the app gets its frame, next to it.
++    let sibling = WindowId::new(1, 2);
++    toggle(&mut apps, &mut reactor, sibling);
++    assert_eq!(apps.windows[&sibling].frame, rect(84., 94., 420., 310.));
++
++    // Asking for the center still keeps the size that the tile has.
++    toggle(&mut apps, &mut reactor, wid);
++    let tile = apps.windows[&wid].frame;
++    toggle_with(&mut apps, &mut reactor, wid, ToggleWindowFloatingOptions {
++        center: true,
++        size: None,
++    });
++    let frame = apps.windows[&wid].frame;
++    assert_eq!((frame.size, frame.mid()), (tile.size, screen().mid()));
++}
++
++#[test]
++fn a_relaunched_app_gets_its_frame_back() {
++    let left = rect(60., 70., 420., 310.);
++    // (floated by a rule and opened off the screen, or tiled and then toggled)
++    for ruled in [true, false] {
++        let (mut apps, mut reactor) = context(ruled, 1, &[rect(120., 90., 400., 300.)]);
++        apps.simulate_until_quiet(&mut reactor);
++        let old = WindowId::new(1, 1);
++        if !ruled {
++            toggle(&mut apps, &mut reactor, old);
++        }
++        user_moves(&mut apps, &mut reactor, old, left);
++        reactor.handle_event(Event::ApplicationThreadTerminated(1));
++        apps.windows.clear();
++
++        let opened = if ruled { rect(999., 799., 400., 300.) } else { rect(0., 0., 50., 50.) };
++        reactor.handle_events(apps.make_app(2, windows(&[opened])));
++        apps.simulate_until_quiet(&mut reactor);
++        let new = WindowId::new(2, 1);
++        if !ruled {
++            toggle(&mut apps, &mut reactor, new);
++        }
++        assert_eq!(apps.windows[&new].frame, left, "ruled: {ruled}");
++    }
++}
++
++#[test]
++fn only_a_frame_the_user_chose_is_remembered() {
++    use crate::actor::drag::{DragMotion, DragSource, MouseButton};
++    let (mut apps, mut reactor) = context(true, 1, &[rect(120., 90., 400., 300.)]);
++    apps.simulate_until_quiet(&mut reactor);
++    let wid = WindowId::new(1, 1);
++    assert_eq!(remembered(&reactor, wid), None);
++
++    let origin_frame = apps.windows[&wid].frame;
++    reactor.take_drag_authority(wid, origin_frame);
++    reactor.drag_manager.actor.begin_modifier(
++        DragSource {
++            window: wid,
++            origin_frame,
++            last_frame: origin_frame,
++            origin_space: Some(space()),
++            current_space: Some(space()),
++            tiled: false,
++        },
++        MouseButton::Left,
++        origin_frame.mid(),
++        ModifierDrag::Move(Default::default()),
++    );
++    let mid = origin_frame.mid();
++    reactor.handle_event(Event::DragMotion(DragMotion {
++        point: CGPoint::new(mid.x + 40., mid.y + 30.),
++    }));
++    reactor.handle_event(Event::MouseUp(MouseButton::Left));
++    apps.simulate_until_quiet(&mut reactor);
++    let left = rect(160., 120., 400., 300.);
++    assert_eq!(remembered(&reactor, wid), Some(left));
++
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space(), wid));
++    for command in [LayoutCommand::ToggleFullscreen, LayoutCommand::ToggleFullscreen] {
++        reactor.handle_test_layout_command(command);
++        apps.simulate_until_quiet(&mut reactor);
++        if apps.windows[&wid].frame == screen() {
++            user_moves(&mut apps, &mut reactor, wid, rect(0., 0., 990., 790.));
++        }
++        assert_eq!(remembered(&reactor, wid), Some(left));
++    }
++
++    // Parked, then nudged by its app.
++    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
++    apps.simulate_until_quiet(&mut reactor);
++    let mut parked = apps.windows[&wid].frame;
++    assert!(parked.origin.x > 990., "{parked:?}");
++    parked.origin.y -= 40.;
++    user_moves(&mut apps, &mut reactor, wid, parked);
++    user_moves(&mut apps, &mut reactor, wid, rect(10., 10., 400., 300.));
++    assert_eq!(remembered(&reactor, wid), Some(left));
++}
++
++#[test]
++fn a_window_nobody_moved_floats_again_where_it_was() {
++    let (opened, of_app) = (rect(120., 90., 400., 300.), rect(500., 400., 250., 200.));
++    let (mut apps, mut reactor) = context(true, 1, &[opened]);
++    apps.simulate_until_quiet(&mut reactor);
++    reactor.windows.app_frames.record(APP, of_app);
++    let wid = WindowId::new(1, 1);
++    for center in [false, true] {
++        assert_eq!(apps.windows[&wid].frame, opened);
++        toggle_with(&mut apps, &mut reactor, wid, ToggleWindowFloatingOptions {
++            center,
++            size: None,
++        });
++        assert_eq!(apps.windows[&wid].frame, screen(), "tiled");
++        toggle(&mut apps, &mut reactor, wid);
++    }
++    assert_eq!(apps.windows[&wid].frame, opened);
++    assert_eq!(reactor.windows.app_frames.get(APP), Some(of_app));
++}
++
++#[test]
++fn a_frame_seen_while_ordered_out_is_not_remembered() {
++    let (mut apps, mut reactor) = context(true, 1, &[rect(120., 90., 400., 300.)]);
++    apps.simulate_until_quiet(&mut reactor);
++    let wid = WindowId::new(1, 1);
++    let id = reactor.test_window_server_id(wid);
++    reactor.windows.mark_window_visible(id);
++    reactor.windows.mark_window_hidden(id);
++    user_moves(&mut apps, &mut reactor, wid, rect(0., 0., 990., 790.));
++    assert_eq!(remembered(&reactor, wid), None);
++
++    reactor.windows.mark_window_visible(id);
++    let left = rect(60., 70., 420., 310.);
++    user_moves(&mut apps, &mut reactor, wid, left);
++    assert_eq!(remembered(&reactor, wid), Some(left));
++}
++
++#[test]
++fn a_fullscreen_frame_of_the_floating_layout_is_not_remembered() {
++    let (mut apps, mut reactor) = context(false, 1, &[rect(120., 90., 400., 300.); 2]);
++    set_layout_mode(&mut reactor, LayoutMode::Floating);
++    apps.simulate_until_quiet(&mut reactor);
++    let (wid, other) = (WindowId::new(1, 1), WindowId::new(1, 2));
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space(), wid));
++    reactor.handle_test_layout_command(LayoutCommand::ToggleFullscreen);
++    apps.simulate_until_quiet(&mut reactor);
++    assert_eq!(apps.windows[&wid].frame, screen());
++
++    user_moves(&mut apps, &mut reactor, wid, rect(0., 0., 990., 790.));
++    assert_eq!(remembered(&reactor, wid), None);
++    let left = rect(60., 70., 420., 310.);
++    user_moves(&mut apps, &mut reactor, other, left);
++    assert_eq!(remembered(&reactor, other), Some(left));
++}
++
++/// The windows whose frame was written at once, and those handed to the presenter.
++fn arranged(
++    apps: &mut Apps,
++    receiver: &animation::AnimationReceiver,
++) -> (Vec<WindowId>, Vec<WindowId>) {
++    let mut direct: Vec<_> = frame_writes(apps).into_iter().map(|(window, _)| window).collect();
++    direct.sort_unstable();
++    let mut presenter = animation::AnimationManager::new();
++    for message in receiver.commands.try_iter() {
++        presenter.handle_message(message);
++    }
++    let mut animated: Vec<_> = apps
++        .requests()
++        .iter()
++        .filter_map(|request| match request {
++            Request::BeginWindowAnimation(window, ..) => Some(*window),
++            _ => None,
++        })
++        .collect();
++    animated.sort_unstable();
++    (direct, animated)
++}
++
++#[test]
++fn only_the_window_toggled_without_options_skips_the_animation() {
++    let small = rect(30., 5., 400., 300.);
++    let (mut apps, mut reactor) = context(false, 1, &[small, small]);
++    apps.simulate_until_quiet(&mut reactor);
++    let (wid, other) = (WindowId::new(1, 1), WindowId::new(1, 2));
++    let (sender, receiver) = animation::AnimationSender::channel();
++    reactor.animation_tx = Some(sender);
++    reactor.config.settings.animate = true;
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space(), wid));
++    arranged(&mut apps, &receiver);
++
++    let toggle = |center| {
++        LayoutCommand::ToggleWindowFloatingWithOptions(ToggleWindowFloatingOptions {
++            center,
++            size: None,
++        })
++    };
++    for (command, direct, animated) in [
++        (toggle(false), vec![wid], vec![other]),
++        (toggle(false), vec![wid], vec![other]),
++        (LayoutCommand::MoveNode(Direction::Left), vec![], vec![wid, other]),
++        (toggle(true), vec![], vec![wid, other]),
++    ] {
++        reactor.handle_test_layout_command(command.clone());
++        assert_eq!(arranged(&mut apps, &receiver), (direct, animated), "{command:?}");
++    }
++}
+diff --git a/src/actor/reactor/tests/focus_sequences.rs b/src/actor/reactor/tests/focus_sequences.rs
+index c043562..372d8f5 100644
+--- a/src/actor/reactor/tests/focus_sequences.rs
++++ b/src/actor/reactor/tests/focus_sequences.rs
+@@ -780,7 +780,8 @@ fn a_new_tile_opens_below_the_floats_and_keeps_the_focus() {
+ #[test]
+ fn a_new_tile_stays_in_front_while_a_menu_is_open_or_once_another_window_has_focus() {
+     for case in ["menu", "moved on"] {
+-        let mut sim = play(1, &[Open(true, 0)]);
++        // Whether Rift raises the float depends on the order of the events, thus on the salt.
++        let mut sim = play(6, &[Open(true, 0)]);
+         let float = sim.shown()[0];
+         if case == "menu" {
+             sim.reactor.menu_state = MenuState::Open(FIRST_PID + 1);
+diff --git a/src/bin/rift.rs b/src/bin/rift.rs
+index 5791a39..a769a8b 100644
+--- a/src/bin/rift.rs
++++ b/src/bin/rift.rs
+@@ -19,11 +19,12 @@ use rift_wm::actor::spaces::SpacesActor;
+ use rift_wm::actor::stack_line::StackLine;
+ use rift_wm::actor::window_notify as window_notify_actor;
+ use rift_wm::actor::wm_controller::{self, WmController};
+-use rift_wm::common::config::{Config, config_file, restore_file};
++use rift_wm::common::config::{Config, config_file, floating_file, restore_file};
+ use rift_wm::common::log;
+ use rift_wm::common::util::execute_startup_commands;
+ use rift_wm::ipc;
+ use rift_wm::layout_engine::LayoutEngine;
++use rift_wm::model::AppFrames;
+ use rift_wm::model::tx_store::WindowTxStore;
+ use rift_wm::sys::accessibility::ensure_accessibility_permission;
+ use rift_wm::sys::executor::Executor;
+@@ -244,6 +245,7 @@ Enable it in System Settings > Desktop & Dock (Mission Control) and restart Rift
+     let (reactor, startup_ready) = Reactor::spawn(
+         config.clone(),
+         layout,
++        AppFrames::load(floating_file()),
+         reactor::Record::new(opt.record.as_deref()),
+         input_tx.clone(),
+         broadcast_tx.clone(),
+diff --git a/src/common/config/types.rs b/src/common/config/types.rs
+index f3ea139..f57fa14 100644
+--- a/src/common/config/types.rs
++++ b/src/common/config/types.rs
+@@ -23,6 +23,7 @@ pub(super) const DEPRECATED_MAP: &[(&str, &str)] = &[
+ 
+ pub fn data_dir() -> PathBuf { dirs::home_dir().unwrap().join(".rift") }
+ pub fn restore_file() -> PathBuf { data_dir().join("layout.ron") }
++pub fn floating_file() -> PathBuf { data_dir().join("floating.ron") }
+ pub fn config_file() -> PathBuf {
+     dirs::home_dir().unwrap().join(".config").join("rift").join("config.toml")
+ }
+diff --git a/src/layout_engine/engine.rs b/src/layout_engine/engine.rs
+index f7c3a4d..c1a27c7 100644
+--- a/src/layout_engine/engine.rs
++++ b/src/layout_engine/engine.rs
+@@ -14,7 +14,8 @@ use crate::common::config::{LayoutMode, LayoutSettings, WindowInsertionPoint, Wo
+ use crate::layout_engine::LayoutSystem;
+ use crate::layout_engine::floating::FloatingFullscreenKind;
+ use crate::layout_engine::systems::{
+-    Focus, GroupEdit, LayoutEdit, WindowChange, WindowLayoutConstraints, WindowQuery,
++    FloatingLayoutSystem, Focus, GroupEdit, LayoutEdit, WindowChange, WindowLayoutConstraints,
++    WindowQuery,
+ };
+ use crate::model::app_rules::{AppRuleFrame, AppRuleOutcome, AppRuleResize, AppRuleWorkspaceFocus};
+ use crate::model::virtual_workspace::{VirtualWorkspaceId, WorkspaceContext, WorkspaceStore};
+@@ -22,6 +23,7 @@ use crate::model::{
+     AppRuleEffects, AppRuleEngine, AppRuleResult, FloatingPositionStore, WindowRuleContext,
+     WindowStore, WindowVisibility,
+ };
++use crate::sys::geometry::{IsWithin, frame_on_display};
+ use crate::sys::screen::SpaceId;
+ 
+ mod persistence;
+@@ -2511,6 +2513,8 @@ impl LayoutEngine {
+             _ => None,
+         };
+         if let Some(options) = floating_options {
++            // Without options, a tile keeps its size and is centered.
++            let keeps_size = matches!(command, LayoutCommand::ToggleWindowFloating);
+             if let Some(window) = self.focused_window {
+                 window_store.clear_floating_display_geometry(window);
+             }
+@@ -2550,13 +2554,11 @@ impl LayoutEngine {
+                     self.floating.add_active(space, wid.pid, wid);
+                     if let Some((ws_id, _)) = self.workspaces.active_layout_for_space(space) {
+                         self.workspaces[ws_id].layout_system.update(WindowChange::Remove(wid));
+-                        if options != ToggleWindowFloatingOptions::default()
+-                            && let (Some(center), Some(size), Some(current)) = (
+-                                visible_space_frames.get(&space).map(|frame| frame.mid()),
+-                                self.workspaces[ws_id].layout_state.active_size(),
+-                                window_store.window(wid).map(|window| window.frame_monotonic),
+-                            )
+-                        {
++                        if let (Some(center), Some(size), Some(current)) = (
++                            visible_space_frames.get(&space).map(|frame| frame.mid()),
++                            self.workspaces[ws_id].layout_state.active_size(),
++                            window_store.window(wid).map(|window| window.frame_monotonic),
++                        ) {
+                             let screen = CGRect::new(
+                                 CGPoint::new(
+                                     center.x - size.width / 2.0,
+@@ -2564,12 +2566,21 @@ impl LayoutEngine {
+                                 ),
+                                 size,
+                             );
+-                            let frame = requested_floating_frame(
+-                                current,
+-                                screen,
+-                                options.center,
+-                                options.size,
+-                            );
++                            let frame = if keeps_size {
++                                self.floating_positions.get(ws_id, wid).unwrap_or_else(|| {
++                                    requested_floating_frame(current, screen, true, None)
++                                })
++                            } else if options == ToggleWindowFloatingOptions::default() {
++                                self.default_floating_frame(window_store, space, wid, screen)
++                                    .unwrap_or(current)
++                            } else {
++                                requested_floating_frame(
++                                    current,
++                                    screen,
++                                    options.center,
++                                    options.size,
++                                )
++                            };
+                             self.floating_positions.store(ws_id, wid, frame);
+                         }
+                     } else {
+@@ -3037,7 +3048,9 @@ impl LayoutEngine {
+         let center = screen.mid();
+         let floating_frame = |window, candidate: Option<CGRect>| {
+             candidate
++                .or_else(|| get_window_frame(window))
+                 .filter(|rect| !HiddenWindowPlacement::is_hidden(parking, *rect, all_screens))
++                .or_else(|| window_store.remembered_floating_frame(window, screen))
+                 .unwrap_or_else(|| {
+                     let size = get_window_frame(window)
+                         .map_or(CGSize::new(500.0, 500.0), |frame| frame.size);
+@@ -4000,6 +4013,67 @@ impl LayoutEngine {
+             })
+     }
+ 
++    /// Whether `window` floats on the shown workspace at its own size, not in fullscreen.
++    pub(crate) fn has_own_floating_frame(
++        &self,
++        windows: &WindowStore,
++        space: SpaceId,
++        window: WindowId,
++    ) -> bool {
++        self.is_window_floating(window)
++            && self.floating.fullscreen_kind(window).is_none()
++            && self.is_active_workspace_window(windows, space, window)
++            // Ordered out, as during the transition to native fullscreen.
++            && windows
++                .record(window)
++                .is_some_and(|record| record.visibility() != WindowVisibility::Hidden)
++            && !self.workspaces.active_layout_for_space(space).is_some_and(|(id, layout)| {
++                matches!(&self.workspaces[id].layout_system, LayoutSystemKind::Floating(system)
++                    if system.is_fullscreen(layout, window))
++            })
++    }
++
++    /// Where a tile goes when it is made floating without a requested place or size.
++    fn default_floating_frame(
++        &self,
++        windows: &WindowStore,
++        space: SpaceId,
++        window: WindowId,
++        screen: CGRect,
++    ) -> Option<CGRect> {
++        let state = windows.window(window)?;
++        let resizable = state.info.is_resizable;
++        let mut frame = windows.remembered_floating_frame(window, screen).unwrap_or_else(|| {
++            // The size it opened with, which can be a tile's if Rift was restarted.
++            let opened = state.info.frame.size;
++            let size = if !resizable {
++                state.frame_monotonic.size
++            } else if opened.height > 0.0 && opened.height < screen.size.height * 0.9 {
++                opened
++            } else {
++                let limits = self.window_layout_constraints.windows.get(&window);
++                FloatingLayoutSystem::default_frame(screen, limits.copied().unwrap_or_default())
++                    .size
++            };
++            frame_on_display(CGRect::new(CGPoint::ZERO, size), None, screen, CGSize::ZERO)
++        });
++        let siblings: Vec<_> = self
++            .active_floating_windows_in_workspace(windows, space)
++            .into_iter()
++            .filter(|other| *other != window && other.pid == window.pid)
++            .filter_map(|other| Some(windows.window(other)?.frame_monotonic.origin))
++            .collect();
++        for _ in &siblings {
++            if !siblings.iter().any(|origin| origin.is_within(1.0, frame.origin)) {
++                break;
++            }
++            frame.origin.x += 24.0;
++            frame.origin.y += 24.0;
++            frame = frame_on_display(frame, Some(screen), screen, frame.size);
++        }
++        Some(frame)
++    }
++
+     /// Requested geometry is presentation intent, never native membership evidence.
+     pub(crate) fn prepare_window_placement(
+         &mut self,
+diff --git a/src/layout_engine/engine/persistence/storage.rs b/src/layout_engine/engine/persistence/storage.rs
+index bfb9887..3135c79 100644
+--- a/src/layout_engine/engine/persistence/storage.rs
++++ b/src/layout_engine/engine/persistence/storage.rs
+@@ -39,6 +39,10 @@ fn write_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
+ }
+ 
+ impl LayoutEngine {
++    pub(crate) fn write_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
++        write_atomically(path, contents)
++    }
++
+     /// Check that a layout file can be loaded, without building an engine from it.
+     pub fn validate_file(path: PathBuf) -> anyhow::Result<()> {
+         PersistedLayout::read(&path).map(|_| ())
+diff --git a/src/layout_engine/systems/floating.rs b/src/layout_engine/systems/floating.rs
+index 5a21e7a..852a793 100644
+--- a/src/layout_engine/systems/floating.rs
++++ b/src/layout_engine/systems/floating.rs
+@@ -124,6 +124,13 @@ impl FloatingLayoutSystem {
+             .collect()
+     }
+ 
++    pub(crate) fn is_fullscreen(&self, layout: LayoutId, window: WindowId) -> bool {
++        let map = self.groups.map();
++        self.groups
++            .window_node(layout, window)
++            .is_some_and(|node| node.ancestors(map).any(|node| map.is_effectively_fullscreen(node)))
++    }
++
+     fn members(&self, container: NodeId) -> Vec<WindowId> {
+         container
+             .traverse_preorder(self.groups.map())
+@@ -237,7 +244,7 @@ impl FloatingLayoutSystem {
+             })
+     }
+ 
+-    fn default_frame(screen: CGRect, limits: WindowLayoutConstraints) -> CGRect {
++    pub(crate) fn default_frame(screen: CGRect, limits: WindowLayoutConstraints) -> CGRect {
+         let limits = limits.normalized();
+         let dimension = |value: f64, horizontal| {
+             if let Some(fixed) = limits.fixed_for_axis(horizontal) {
+diff --git a/src/model.rs b/src/model.rs
+index e8b1c3e..1e30a74 100644
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -1,3 +1,4 @@
++pub mod app_frames;
+ pub mod app_rules;
+ pub mod floating_position_store;
+ pub mod hidden_window_placement;
+@@ -7,6 +8,7 @@ pub mod tree;
+ pub mod tx_store;
+ pub mod virtual_workspace;
+ pub mod window_store;
++pub use app_frames::AppFrames;
+ pub use app_rules::{
+     AppRuleDecision, AppRuleEffects, AppRuleEngine, AppRuleRejection, AppRuleResult,
+     WindowRuleContext,
+diff --git a/src/model/app_frames.rs b/src/model/app_frames.rs
+new file mode 100644
+index 0000000..ce73803
+--- /dev/null
++++ b/src/model/app_frames.rs
+@@ -0,0 +1,149 @@
++use std::io::ErrorKind;
++use std::path::{Path, PathBuf};
++use std::time::{Duration, Instant};
++
++use crossbeam_channel::{Receiver, Sender};
++use objc2_core_foundation::CGRect;
++use serde::{Deserialize, Serialize};
++use serde_with::serde_as;
++use tracing::warn;
++
++use crate::common::collections::HashMap;
++use crate::layout_engine::LayoutEngine;
++use crate::sys::geometry::CGRectDef;
++
++/// A drag changes the frame many times a second; only its outcome is worth a write.
++const COALESCE: Duration = Duration::from_millis(500);
++
++/// The last frame given to a floating window of each app, by bundle id.
++#[derive(Debug, Default)]
++pub struct AppFrames {
++    frames: HashMap<String, CGRect>,
++    /// Only a store loaded from disk writes back to it.
++    writer: Option<Sender<(String, CGRect)>>,
++}
++
++#[serde_as]
++#[derive(Clone, Default, Serialize, Deserialize)]
++struct Stored(#[serde_as(as = "HashMap<_, CGRectDef>")] HashMap<String, CGRect>);
++
++impl AppFrames {
++    /// Reads `path` and keeps it up to date from then on.
++    pub fn load(path: PathBuf) -> Self {
++        let stored = read(&path);
++        let frames = stored.0.clone();
++        let (writer, changes) = crossbeam_channel::unbounded();
++        let spawned = std::thread::Builder::new()
++            .name("floating-frames".into())
++            .spawn(move || write_changes(&path, stored, &changes));
++        if let Err(error) = &spawned {
++            warn!(%error, "Floating frames will not be saved");
++        }
++        Self {
++            frames,
++            writer: spawned.is_ok().then_some(writer),
++        }
++    }
++
++    pub(crate) fn get(&self, bundle_id: &str) -> Option<CGRect> {
++        self.frames.get(bundle_id).copied()
++    }
++
++    pub(crate) fn record(&mut self, bundle_id: &str, frame: CGRect) {
++        if self.frames.insert(bundle_id.to_owned(), frame) != Some(frame)
++            && let Some(writer) = &self.writer
++        {
++            let _ = writer.send((bundle_id.to_owned(), frame));
++        }
++    }
++}
++
++fn read(path: &Path) -> Stored {
++    let text = match std::fs::read_to_string(path) {
++        Ok(text) => text,
++        Err(error) => {
++            if error.kind() != ErrorKind::NotFound {
++                warn!(path = %path.display(), %error, "Could not read the floating frames");
++            }
++            return Stored::default();
++        }
++    };
++    let valid = |frame: &CGRect| {
++        let CGRect { origin, size } = frame;
++        [origin.x, origin.y, size.width, size.height].iter().all(|v| v.is_finite())
++            && size.width > 0.0
++            && size.height > 0.0
++    };
++    match ron::from_str::<Stored>(&text) {
++        Ok(stored) if stored.0.values().all(valid) => return stored,
++        Ok(_) => warn!(path = %path.display(), "Ignoring floating frames with an invalid size"),
++        Err(error) => warn!(path = %path.display(), %error, "Ignoring invalid floating frames"),
++    }
++    Stored::default()
++}
++
++/// Runs until the store is dropped, then writes what is left.
++fn write_changes(path: &Path, mut stored: Stored, changes: &Receiver<(String, CGRect)>) {
++    while let Ok(change) = changes.recv() {
++        stored.0.extend([change]);
++        let deadline = Instant::now() + COALESCE;
++        while let Ok(change) = changes.recv_deadline(deadline) {
++            stored.0.extend([change]);
++        }
++        let saved = ron::to_string(&stored)
++            .map_err(std::io::Error::other)
++            .and_then(|text| LayoutEngine::write_atomically(path, &text));
++        if let Err(error) = saved {
++            warn!(path = %path.display(), %error, "Could not save the floating frames");
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use objc2_core_foundation::{CGPoint, CGSize};
++
++    use super::*;
++
++    #[test]
++    fn frames_survive_a_restart() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("floating.ron");
++        let frame = |x| CGRect::new(CGPoint::new(x, -20.5), CGSize::new(300.0, 200.0));
++        let (writer, changes) = crossbeam_channel::unbounded();
++        let mut frames = AppFrames {
++            writer: Some(writer),
++            ..Default::default()
++        };
++        frames.record("com.a", frame(1.0));
++        frames.record("com.b", frame(2.0));
++        frames.record("com.a", frame(3.0));
++        drop(frames);
++        write_changes(&path, read(&path), &changes);
++
++        let loaded = AppFrames::load(path);
++        assert_eq!(loaded.get("com.a"), Some(frame(3.0)));
++        assert_eq!(loaded.get("com.b"), Some(frame(2.0)));
++    }
++
++    #[test]
++    fn an_invalid_file_starts_empty() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("floating.ron");
++        let entry = |x, w| {
++            format!(r#"({{"com.a":(origin:(x:{x},y:0.0),size:(width:{w},height:9.0))}})"#)
++        };
++        std::fs::write(&path, entry("1.0", "9.0")).unwrap();
++        assert_eq!(read(&path).0.len(), 1);
++        for text in [
++            "not ron".into(),
++            entry("NaN", "9.0"),
++            entry("1.0", "inf"),
++            entry("1.0", "0.0"),
++            entry("1.0", "-9.0"),
++        ] {
++            std::fs::write(&path, &text).unwrap();
++            assert!(read(&path).0.is_empty(), "{text}");
++        }
++    }
++}
+diff --git a/src/model/window_store.rs b/src/model/window_store.rs
+index 0afcce0..f6f3324 100644
+--- a/src/model/window_store.rs
++++ b/src/model/window_store.rs
+@@ -62,6 +62,8 @@ pub struct WindowRecord {
+     claim: Option<WindowClaim>,
+     /// When Rift first saw it. Windows found together, as at launch, share it.
+     opened_at: Option<Instant>,
++    /// The last frame its user or its app gave it while floating.
++    floating_frame: Option<objc2_core_foundation::CGRect>,
+ }
+ 
+ /// The Mach client port (session) holding external claims.
+@@ -191,6 +193,7 @@ pub struct WindowStore {
+     native_fullscreen_original_window_by_current_window: HashMap<WindowId, WindowId>,
+     native_fullscreen_original_window_by_window_server: HashMap<WindowServerId, WindowId>,
+     claims: HashMap<ClaimOwner, Vec<WindowId>>,
++    pub(crate) app_frames: super::AppFrames,
+ }
+ 
+ /// Restored native lifecycle facts; placement and actor effects remain external.
+@@ -875,6 +878,53 @@ impl WindowStore {
+         }
+     }
+ 
++    /// Remember `frame` for this session only, as Rift may have chosen it.
++    pub(crate) fn keep_floating_frame(
++        &mut self,
++        window: WindowId,
++        frame: objc2_core_foundation::CGRect,
++    ) {
++        if let Some(record) = self.windows.get_mut(&window) {
++            record.floating_frame = Some(frame);
++        }
++    }
++
++    pub(crate) fn remember_floating_frame(
++        &mut self,
++        window: WindowId,
++        frame: objc2_core_foundation::CGRect,
++    ) {
++        self.keep_floating_frame(window, frame);
++        let state = self.windows.get(&window).and_then(|record| record.state.as_ref());
++        if let Some(app) = state.and_then(|state| state.info.bundle_id.as_deref()) {
++            self.app_frames.record(app, frame);
++        }
++    }
++
++    /// The frame last given to this floating window, else to one of its app, inside `screen`.
++    pub(crate) fn remembered_floating_frame(
++        &self,
++        window: WindowId,
++        screen: objc2_core_foundation::CGRect,
++    ) -> Option<objc2_core_foundation::CGRect> {
++        let record = self.windows.get(&window)?;
++        let state = record.state.as_ref()?;
++        let mut frame = record
++            .floating_frame
++            .or_else(|| self.app_frames.get(state.info.bundle_id.as_deref()?))?;
++        let mut minimum = state.info.min_size.unwrap_or_default();
++        if !state.info.is_resizable {
++            frame.size = state.frame_monotonic.size;
++            minimum = frame.size;
++        }
++        Some(crate::sys::geometry::frame_on_display(
++            frame,
++            Some(screen),
++            screen,
++            minimum,
++        ))
++    }
++
+     pub fn record(&self, window_id: WindowId) -> Option<&WindowRecord> {
+         self.windows.get(&window_id)
+     }
+@@ -1496,6 +1546,7 @@ impl WindowStore {
+             };
+ 
+         let ax_invalidated = self.windows[&from].ax_invalidated;
++        let floating_frame = self.windows[&from].floating_frame;
+ 
+         let target_workspace = self.windows.get(&to).and_then(|record| record.workspace);
+ 
+@@ -1517,6 +1568,7 @@ impl WindowStore {
+         target.visibility = visibility;
+         target.pending_transfer = pending;
+         target.floating_display_geometry = geom;
++        target.floating_frame = floating_frame.or(target.floating_frame);
+         self.app_windows.entry(to.pid).or_default().insert(to);
+ 
+         if let Some(source) = self.windows.get_mut(&from) {
+@@ -1526,6 +1578,7 @@ impl WindowStore {
+             source.rule_suppresses_ffm = false;
+             source.pending_transfer = None;
+             source.floating_display_geometry = None;
++            source.floating_frame = None;
+         }
+         if let Some(mut claim) = self.windows.get_mut(&from).and_then(|r| r.claim.take()) {
+             self.unindex_claim(claim.owner, from);

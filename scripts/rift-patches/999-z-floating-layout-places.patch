@@ -1,0 +1,318 @@
+fix: put windows back in the floating layout where they were left
+
+Switching a workspace to the floating layout forgot every place, then shrank
+and centered all its windows. Those that already float now stay where they are,
+the others go back to the frame they had there, else to the one of their app.
+Only windows without any known frame are spread in a cascade.
+
+diff --git a/src/actor/reactor/tests/floating_layout.rs b/src/actor/reactor/tests/floating_layout.rs
+index a9eac4c..91b92b4 100644
+--- a/src/actor/reactor/tests/floating_layout.rs
++++ b/src/actor/reactor/tests/floating_layout.rs
+@@ -127,3 +127,97 @@ fn a_floating_workspace_comes_back_as_it_was_left() {
+     }
+     window_server::set_space_window_list_for_connection_override(None);
+ }
++
++const APP: &str = "com.test.spread";
++
++fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
++    CGRect::new(CGPoint::new(x, y), CGSize::new(w, h))
++}
++
++/// Two tiles of one app, then a window that a rule floats, in a workspace of 1000 by 800.
++fn tiles_and_a_float() -> (Apps, Reactor, [WindowId; 3]) {
++    let mut reactor = test_reactor_with_workspace_settings(&VirtualWorkspaceSettings {
++        app_rules: vec![AppWorkspaceRule {
++            title_substring: Some("Float".into()),
++            floating: Some(true),
++            ..Default::default()
++        }],
++        ..Default::default()
++    });
++    let mut apps = Apps::new();
++    let screen = rect(0., 0., 1000., 800.);
++    reactor.handle_event(space_state_event(vec![screen], vec![Some(SpaceId::new(1))]));
++    let info = |title| make_window_info(rect(120., 90., 900., 750.), None, title, Some(APP));
++    let mut float = info("Float");
++    float.bundle_id = Some("com.test.float".into());
++    reactor.handle_events(apps.make_app(1, vec![info("Tile"), info("Tile")]));
++    reactor.handle_events(apps.make_app(2, vec![float]));
++    apps.simulate_until_quiet(&mut reactor);
++    set_layout(&mut apps, &mut reactor, LayoutMode::MasterStack);
++    (apps, reactor, [WindowId::new(1, 1), WindowId::new(1, 2), WindowId::new(2, 1)])
++}
++
++fn set_layout(apps: &mut Apps, reactor: &mut Reactor, mode: LayoutMode) {
++    reactor.handle_test_layout_command(LayoutCommand::SetWorkspaceLayout { workspace: None, mode });
++    apps.simulate_until_quiet(reactor);
++}
++
++#[test]
++fn windows_come_back_where_the_floating_layout_left_them() {
++    let (mut apps, mut reactor, [moved, other, float]) = tiles_and_a_float();
++    let floating = apps.windows[&float].frame;
++    set_layout(&mut apps, &mut reactor, LayoutMode::Floating);
++    assert_eq!(apps.windows[&float].frame, floating, "larger than a new window may be");
++
++    let left = rect(10., 20., 950., 700.);
++    apps.windows.get_mut(&moved).unwrap().frame = left;
++    let up = Some(MouseState::Up);
++    reactor.handle_event(Event::WindowFrameChanged(moved, left, None, Requested(false), up));
++    apps.simulate_until_quiet(&mut reactor);
++    let place = apps.windows[&other].frame;
++
++    for _ in 0..2 {
++        set_layout(&mut apps, &mut reactor, LayoutMode::MasterStack);
++        assert_eq!(apps.windows[&float].frame, floating);
++        assert_ne!(apps.windows[&moved].frame, left);
++        assert_ne!(apps.windows[&other].frame, place);
++        set_layout(&mut apps, &mut reactor, LayoutMode::Floating);
++        for (window, frame) in [(moved, left), (other, place), (float, floating)] {
++            assert_eq!(apps.windows[&window].frame, frame);
++        }
++    }
++    // They go there at once, through no other place.
++    set_layout(&mut apps, &mut reactor, LayoutMode::MasterStack);
++    reactor.handle_test_layout_command(LayoutCommand::SetWorkspaceLayout {
++        workspace: None,
++        mode: LayoutMode::Floating,
++    });
++    let mut writes = frame_writes(&mut apps);
++    writes.sort_by_key(|&(window, _)| window);
++    assert_eq!(writes, [(moved, left), (other, place)]);
++    // Only what the user chose is saved for the app.
++    assert_eq!(reactor.windows.app_frames.get(APP), Some(left));
++}
++
++#[test]
++fn one_window_takes_the_frame_of_its_app_and_the_others_cascade() {
++    let (mut apps, mut reactor, [first, second, _]) = tiles_and_a_float();
++    let left = rect(10., 20., 950., 700.);
++    reactor.windows.app_frames.record(APP, left);
++    set_layout(&mut apps, &mut reactor, LayoutMode::Floating);
++    let frames = [first, second].map(|window| apps.windows[&window].frame);
++    assert_eq!(frames.iter().filter(|&&frame| frame == left).count(), 1, "{frames:?}");
++    let centered = |frame: &&CGRect| frame.mid() == CGPoint::new(500., 400.);
++    assert_eq!(frames.iter().filter(centered).count(), 1, "{frames:?}");
++}
++
++#[test]
++fn windows_without_a_known_frame_cascade() {
++    let (mut apps, mut reactor, [first, second, float]) = tiles_and_a_float();
++    reactor.handle_event(Event::WindowDestroyed(float));
++    apps.windows.remove(&float);
++    set_layout(&mut apps, &mut reactor, LayoutMode::Floating);
++    let mut frames = [first, second].map(|window| apps.windows[&window].frame);
++    frames.sort_by(|a, b| a.origin.x.total_cmp(&b.origin.x));
++    assert_eq!(frames, [rect(182., 102., 600., 560.), rect(318., 138., 400., 560.)]);
++}
+diff --git a/src/layout_engine/engine.rs b/src/layout_engine/engine.rs
+index c1a27c7..a659d2f 100644
+--- a/src/layout_engine/engine.rs
++++ b/src/layout_engine/engine.rs
+@@ -658,8 +658,15 @@ impl LayoutEngine {
+         };
+         self.forget_native_layout_for_workspace(workspace_id);
+ 
++        let mut floating_places = HashMap::default();
+         if current_mode == LayoutMode::Floating || mode == LayoutMode::Floating {
+             for &wid in &window_order {
++                if self.floating.is_floating(wid)
++                    && self.floating.fullscreen_kind(wid).is_none()
++                    && let Some(frame) = self.floating_positions.get(workspace_id, wid)
++                {
++                    floating_places.insert(wid, frame);
++                }
+                 self.floating_positions.remove_window(wid);
+                 if mode == LayoutMode::Floating {
+                     self.floating.set_aside(wid);
+@@ -691,6 +698,11 @@ impl LayoutEngine {
+ 
+         for wid in window_order {
+             workspace.layout_system.update(WindowChange::Add(new_layout, wid, None));
++            if let LayoutSystemKind::Floating(system) = &mut workspace.layout_system
++                && let Some(&frame) = floating_places.get(&wid)
++            {
++                system.store_frame(wid, frame);
++            }
+             if window_store.is_temporarily_unavailable(wid) {
+                 workspace.layout_system.set_window_participation(wid, false);
+             }
+@@ -3068,11 +3080,16 @@ impl LayoutEngine {
+                 if let LayoutSystemKind::Floating(system) =
+                     &mut self.workspaces[active_workspace_id].layout_system
+                 {
+-                    system.initialize_frames(layout, screen, constraints, &|wid| {
++                    let live = |wid| {
+                         get_window_frame(wid).filter(|frame| {
+                             !HiddenWindowPlacement::is_hidden(parking, *frame, all_screens)
+                         })
+-                    });
++                    };
++                    let remembered = |wid| {
++                        let frame = window_store.remembered_floating_frame(wid, screen)?;
++                        Some((frame, window_store.remembers_own_frame(wid)))
++                    };
++                    system.initialize_frames(layout, screen, constraints, &live, &remembered);
+                 }
+                 let system = &self.workspaces[active_workspace_id].layout_system;
+                 let frames = groups.and_then(|groups| {
+@@ -3562,6 +3579,17 @@ impl LayoutEngine {
+                 };
+                 let space = self.workspaces[workspace_id].space;
+ 
++                let workspace = &self.workspaces[workspace_id];
++                if *mode != LayoutMode::Floating
++                    && let LayoutSystemKind::Floating(system) = &workspace.layout_system
++                    && let Some(layout) = workspace.active_layout()
++                {
++                    for (wid, frame) in system.own_frames(layout) {
++                        if !self.floating.floats_outside_layout(wid) {
++                            window_store.keep_floating_frame(wid, frame);
++                        }
++                    }
++                }
+                 if !self.switch_workspace_layout_mode(window_store, space, workspace_id, *mode) {
+                     return EventResponse::default();
+                 }
+diff --git a/src/layout_engine/systems/floating.rs b/src/layout_engine/systems/floating.rs
+index 852a793..a62d321 100644
+--- a/src/layout_engine/systems/floating.rs
++++ b/src/layout_engine/systems/floating.rs
+@@ -8,10 +8,11 @@ use super::{
+     WindowLayoutConstraints, WindowQuery,
+ };
+ use crate::actor::app::{WindowId, pid_t};
+-use crate::common::collections::HashMap;
++use crate::common::collections::{HashMap, HashSet};
+ use crate::common::config::WindowInsertionPoint;
+ use crate::layout_engine::{Direction, LayoutId, LayoutKind};
+ use crate::model::tree::{NodeId, Placement};
++use crate::sys::geometry::IsWithin;
+ 
+ /// Geometry is shared by all arrangements of a floating window.
+ #[serde_with::serde_as]
+@@ -324,16 +325,43 @@ impl FloatingLayoutSystem {
+         screen: CGRect,
+         constraints: &HashMap<WindowId, WindowLayoutConstraints>,
+         get_frame: &impl Fn(WindowId) -> Option<CGRect>,
++        // The frame to go back to, and whether it is the window's own or the one of its app.
++        remembered: &impl Fn(WindowId) -> Option<(CGRect, bool)>,
+     ) {
+-        let count = if self.spread_on_initialization {
+-            self.groups.windows_with_nodes(layout).count()
+-        } else {
+-            0
+-        };
+-        for (index, (_, wid)) in self.groups.windows_with_nodes(layout).enumerate() {
+-            if self.frame(wid).is_some() {
+-                continue;
++        let mut unplaced: Vec<_> = self
++            .groups
++            .windows_with_nodes(layout)
++            .map(|(_, wid)| wid)
++            .filter(|&wid| self.frame(wid).is_none())
++            .collect();
++        if self.spread_on_initialization {
++            let mut served = HashSet::default();
++            // An app's frame goes to one window, once those with their own frame are placed.
++            for own in [true, false] {
++                unplaced.retain(|&wid| {
++                    let Some((frame, _)) = remembered(wid).filter(|found| found.1 == own) else {
++                        return true;
++                    };
++                    let taken = !own
++                        && (served.contains(&wid.pid)
++                            || self.geometry.iter().any(|(other, geometry)| {
++                                other.pid == wid.pid
++                                    && geometry.frame.is_some_and(|other| {
++                                        other.origin.is_within(1.0, frame.origin)
++                                    })
++                            }));
++                    if !taken {
++                        self.geometry.entry(wid).or_default().frame = Some(frame);
++                        if !own {
++                            served.insert(wid.pid);
++                        }
++                    }
++                    taken
++                });
+             }
++        }
++        let count = unplaced.len();
++        for (index, wid) in unplaced.into_iter().enumerate() {
+             let frame = self.initial_frame(
+                 screen,
+                 constraints.get(&wid).copied().unwrap_or_default(),
+@@ -348,6 +376,23 @@ impl FloatingLayoutSystem {
+ 
+     pub fn frame(&self, wid: WindowId) -> Option<CGRect> { self.geometry.get(&wid)?.frame }
+ 
++    /// The place of each window alone: a hidden stack member keeps the one it had before the
++    /// stack, and a fullscreen window has none.
++    pub(crate) fn own_frames(&self, layout: LayoutId) -> Vec<(WindowId, CGRect)> {
++        let map = self.groups.map();
++        self.groups
++            .windows_with_nodes(layout)
++            .filter(|(node, _)| {
++                !node.ancestors(map).any(|node| map.is_effectively_fullscreen(node))
++            })
++            .filter_map(|(node, wid)| {
++                let geometry = self.geometry.get(&wid)?;
++                let restore = geometry.restore.filter(|_| !self.groups.node_is_visible(node));
++                Some((wid, restore.or(geometry.frame)?))
++            })
++            .collect()
++    }
++
+     fn restore_frame(&mut self, window: WindowId) {
+         if let Some(geometry) = self.geometry.get_mut(&window)
+             && let Some(frame) = geometry.restore.take()
+@@ -769,6 +814,20 @@ mod tests {
+         assert_eq!(system.frame(w(3)), Some(rect(520., 40.)));
+     }
+ 
++    #[test]
++    fn a_stack_hides_no_place_and_fullscreen_is_not_one() {
++        let (mut system, layout) = fixture();
++        system.join_selection_with_direction(layout, Direction::Right);
++        stack(&mut system, layout);
++        let moved = rect(100., 80.);
++        system.store_frame(w(1), moved);
++        system.focus(layout, Focus::Select(w(3))).handled;
++        system.edit(layout, LayoutEdit::Fullscreen { within_gaps: false }).into_windows();
++        let mut frames = system.own_frames(layout);
++        frames.sort_by_key(|&(window, _)| window);
++        assert_eq!(frames, [(w(1), moved), (w(2), rect(270., 40.)), (w(4), rect(770., 40.))]);
++    }
++
+     #[test]
+     fn directional_focus_reaches_hidden_members_and_neighboring_windows() {
+         let (mut system, layout) = fixture();
+diff --git a/src/model/window_store.rs b/src/model/window_store.rs
+index f6f3324..09dba61 100644
+--- a/src/model/window_store.rs
++++ b/src/model/window_store.rs
+@@ -62,7 +62,8 @@ pub struct WindowRecord {
+     claim: Option<WindowClaim>,
+     /// When Rift first saw it. Windows found together, as at launch, share it.
+     opened_at: Option<Instant>,
+-    /// The last frame its user or its app gave it while floating.
++    /// The last frame its user or its app gave it while floating, or the one it had when its
++    /// workspace left the floating layout.
+     floating_frame: Option<objc2_core_foundation::CGRect>,
+ }
+ 
+@@ -901,6 +902,11 @@ impl WindowStore {
+         }
+     }
+ 
++    /// Whether `remembered_floating_frame` is the window's own, not the one of its app.
++    pub(crate) fn remembers_own_frame(&self, window: WindowId) -> bool {
++        self.windows.get(&window).is_some_and(|record| record.floating_frame.is_some())
++    }
++
+     /// The frame last given to this floating window, else to one of its app, inside `screen`.
+     pub(crate) fn remembered_floating_frame(
+         &self,

@@ -119,7 +119,57 @@ app_rules = [
     # lost behind the tiles, out of reach of Option+J. The title leaves out popups.
     { ax_subrole = "AXDialog", title_regex = ".", manage = true, floating = true },
     # Its popup closes as soon as the mouse focuses another window
-    { app_id = "org.p0deje.Maccy", disable_focus_follows_mouse = true },
+    { app_id = "org.p0deje.Maccy", disable_focus_follows_mouse = true, floating = true },
+    # The windows of the other menu bar apps
+    { app_id = "com.vorssaint.utils", floating = true },
+    { app_id = "org.localsend.localsendApp", floating = true },
+    { app_id = "org.pqrs.Karabiner-Elements.Settings", floating = true },
+    # Apple's apps
+    { app_id = "com.apple.iCal", floating = true },
+    { app_id = "com.apple.reminders", floating = true },
+    { app_id = "com.apple.AddressBook", floating = true },
+    { app_id = "com.apple.clock", floating = true },
+    { app_id = "com.apple.weather", floating = true },
+    { app_id = "com.apple.stocks", floating = true },
+    { app_id = "com.apple.Home", floating = true },
+    { app_id = "com.apple.findmy", floating = true },
+    { app_id = "com.apple.MobileSMS", floating = true }, # Messages
+    { app_id = "com.apple.mobilephone", floating = true },
+    { app_id = "com.apple.Passwords", floating = true },
+    { app_id = "com.apple.VoiceMemos", floating = true },
+    { app_id = "com.apple.PhotoBooth", floating = true },
+    { app_id = "com.apple.Stickies", floating = true },
+    { app_id = "com.apple.Dictionary", floating = true },
+    { app_id = "com.apple.helpviewer", floating = true }, # Tips
+    { app_id = "com.apple.ScreenContinuity", floating = true }, # iPhone Mirroring
+    { app_id = "com.apple.Maps", floating = true },
+    { app_id = "com.apple.Notes", floating = true },
+    { app_id = "com.apple.Music", floating = true },
+    { app_id = "com.apple.Photos", floating = true },
+    { app_id = "com.apple.TV", floating = true },
+    { app_id = "com.apple.podcasts", floating = true },
+    { app_id = "com.apple.iBooksX", floating = true }, # Books
+    { app_id = "com.apple.news", floating = true },
+    { app_id = "com.apple.freeform", floating = true },
+    { app_id = "com.apple.journal", floating = true },
+    { app_id = "com.apple.games", floating = true },
+    { app_id = "com.apple.systempreferences", floating = true },
+    { app_id = "com.apple.shortcuts", floating = true },
+    { app_id = "com.apple.Image_Capture", floating = true },
+    { app_id = "com.apple.Chess", floating = true },
+    { app_id = "com.apple.DiskUtility", floating = true },
+    { app_id = "com.apple.DigitalColorMeter", floating = true },
+    { app_id = "com.apple.audio.AudioMIDISetup", floating = true },
+    { app_id = "com.apple.ColorSyncUtility", floating = true },
+    { app_id = "com.apple.airport.airportutility", floating = true },
+    { app_id = "com.apple.BluetoothFileExchange", floating = true },
+    { app_id = "com.apple.printcenter", floating = true },
+    { app_id = "com.apple.Magnifier", floating = true },
+    { app_id = "com.apple.ScreenSharing", floating = true },
+    { app_id = "com.apple.VoiceOverUtility", floating = true },
+    { app_id = "com.apple.MigrateAssistant", floating = true },
+    { app_id = "com.apple.keychainaccess", floating = true },
+    { app_id = "com.apple.wifi.diagnostics", floating = true },
     { app_id = "com.apple.AppStore", floating = true },
     { app_id = "com.apple.SystemProfiler", floating = true },
     { app_id = "com.apple.calculator", floating = true },
@@ -178,7 +228,9 @@ if (front.bundleIdentifier.js === "netdcy.FlowVision") {
 }
 for (; tabs > 0; tabs--) { close(); if (tabs > 1) delay(0.15) }
 '''] }
-"modshift + Space" = { toggle_window_floating = { center = true } }
+# Floats where and as large as it last did. To go back to the tile's size in the center, use the line below instead.
+"modshift + Space" = { toggle_window_floating = {} }
+# "modshift + Space" = { toggle_window_floating = { center = true } }
 
 # Layouts: tile, monocle, floating
 "mod + T" = { set_workspace_layout = { mode = "master_stack" } }

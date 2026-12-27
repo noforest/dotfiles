@@ -1,0 +1,309 @@
+feat: mark a focused floating window in the menu bar
+
+Draw dwm's small hollow square left of the layout symbol when the focused
+window floats, by shortcut or by rule. The gap always leaves room for it, so
+the bar keeps its width, and a focus change alone now refreshes the menu.
+
+diff --git a/src/actor/menu_bar.rs b/src/actor/menu_bar.rs
+index 1708f59..626b467 100644
+--- a/src/actor/menu_bar.rs
++++ b/src/actor/menu_bar.rs
+@@ -31,6 +31,8 @@ pub struct Workspace {
+     pub window_count: usize,
+     pub windows: Vec<CGRect>,
+     pub has_fullscreen: bool,
++    /// The focused window is one of this workspace's and floats outside the floating layout.
++    pub focused_floats: bool,
+ }
+ 
+ /// Menu-bar-only projection; workspace indices remain local to each space.
+@@ -57,11 +59,12 @@ impl Update {
+             .unwrap_or_default()
+     }
+ 
+-    /// Whether both show the same active workspace on each display and the same context display.
++    /// Whether both show the same active workspace on each display, the same context display
++    /// and the same floating mark, none of which should wait for the debounce.
+     fn same_active_workspaces(&self, other: &Self) -> bool {
+-        fn active(display: &DisplayWorkspaces) -> Option<&str> {
++        fn active(display: &DisplayWorkspaces) -> Option<(&str, bool)> {
+             let active = display.workspaces.iter().find(|workspace| workspace.is_active);
+-            active.map(|workspace| workspace.id.as_str())
++            active.map(|workspace| (workspace.id.as_str(), workspace.focused_floats))
+         }
+         self.displays.len() == other.displays.len()
+             && self.displays.iter().zip(&other.displays).all(|(a, b)| {
+@@ -432,6 +435,7 @@ pub(crate) fn sig(update: &Update) -> u64 {
+             workspace.is_urgent.hash(&mut hash);
+             workspace.window_count.hash(&mut hash);
+             workspace.has_fullscreen.hash(&mut hash);
++            workspace.focused_floats.hash(&mut hash);
+             workspace.windows.len().hash(&mut hash);
+             for window in &workspace.windows {
+                 let frame = *window;
+@@ -463,6 +467,7 @@ mod tests {
+             window_count: 1,
+             windows: Vec::new(),
+             has_fullscreen: false,
++            focused_floats: false,
+         }
+     }
+ 
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index f9c5593..f8fa130 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -431,6 +431,7 @@ pub struct Reactor {
+     menu_state: MenuState,
+     menu_tx: Option<menu_bar::Sender>,
+     last_menu_projection_signature: Option<u64>,
++    menu_focused_float: Option<WindowId>,
+     mission_control_state: MissionControlState,
+     window_inventory_manager: managers::WindowInventoryManager,
+     stale_cleanup_state: StaleCleanupState,
+@@ -558,6 +559,7 @@ impl Reactor {
+             menu_state: MenuState::Closed,
+             menu_tx: None,
+             last_menu_projection_signature: None,
++            menu_focused_float: None,
+             mission_control_state: MissionControlState::Inactive,
+             window_inventory_manager: managers::WindowInventoryManager {
+                 next_request_id: 0,
+@@ -3227,6 +3229,9 @@ impl Reactor {
+                 self.refresh_stack_tabs(space);
+             }
+         }
++        // A focus change alone arranges nothing, but it can move the floating mark.
++        let float = self.focused_float();
++        changes.refresh_menu |= std::mem::replace(&mut self.menu_focused_float, float) != float;
+         if arrange || changes.refresh_menu {
+             self.maybe_send_menu_update();
+         }
+diff --git a/src/actor/reactor/query.rs b/src/actor/reactor/query.rs
+index cf80977..814466a 100644
+--- a/src/actor/reactor/query.rs
++++ b/src/actor/reactor/query.rs
+@@ -324,6 +324,11 @@ impl Reactor {
+         menu_tx.send(menu_bar::Event::Update(update));
+     }
+ 
++    pub(super) fn focused_float(&self) -> Option<WindowId> {
++        let engine = &self.layout_manager.layout_engine;
++        engine.focused_window().filter(|&window| engine.is_window_floating(window))
++    }
++
+     /// Eligible workspaces with selection indices, optionally only those `owner` owns.
+     fn visible_workspace_view<'a>(
+         &'a self,
+@@ -342,7 +347,7 @@ impl Reactor {
+     /// but each display's menu entry lists only its own, or the others would repeat.
+     /// Indices stay catalog positions, which is what switching resolves them against.
+     fn menu_workspaces(&self, space: SpaceId, visible: &[SpaceId]) -> Vec<menu_bar::Workspace> {
+-        use crate::common::config::{MenuBarDisplayMode, WorkspaceDisplayStyle};
++        use crate::common::config::{LayoutMode, MenuBarDisplayMode, WorkspaceDisplayStyle};
+         let settings = &self.config.settings.ui.menu_bar;
+         let show_layout =
+             settings.enabled && settings.display_style == WorkspaceDisplayStyle::Layout;
+@@ -351,6 +356,7 @@ impl Reactor {
+         let show_fullscreen = settings.show_fullscreen_indicator;
+         let engine = &self.layout_manager.layout_engine;
+         let store = engine.workspaces();
++        let float = self.focused_float().and_then(|wid| self.windows.workspace_for_window(wid));
+         self.visible_workspace_view(space, Some(space), visible)
+             .map(|(index, id)| {
+                 let workspace = &store[id];
+@@ -403,6 +409,9 @@ impl Reactor {
+                     window_count,
+                     windows: frames,
+                     has_fullscreen,
++                    focused_floats: is_active
++                        && float == Some(id)
++                        && workspace.layout_mode() != LayoutMode::Floating,
+                     layout_mode: workspace.layout_mode().to_string(),
+                 }
+             })
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 526632b..ff65573 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -13395,6 +13395,45 @@ fn menu_bar_ignores_fullscreen_toggle_on_empty_workspace() {
+     assert!(!flags[0] && !flags[1], "{flags:?}");
+ }
+ 
++#[test]
++fn menu_bar_follows_focus_between_tiled_and_floating_windows() {
++    let (mut apps, mut reactor) = test_context();
++    let screen = CGRect::new(CGPoint::new(0., 0.), CGSize::new(1000., 1000.));
++    let space = SpaceId::new(1);
++    apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(2));
++    let (tile, float) = (WindowId::new(1, 1), WindowId::new(1, 2));
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, float));
++    let (tx, mut rx) = crate::actor::channel();
++    reactor.menu_tx = Some(tx);
++    // Only what the reactor publishes on its own: nothing here asks for a menu update.
++    let mut published = move || {
++        std::iter::from_fn(|| rx.try_recv().ok())
++            .filter_map(|(_, event)| match event {
++                menu_bar::Event::Update(update) => {
++                    Some(update.displays[0].workspaces[0].focused_floats)
++                }
++                _ => None,
++            })
++            .last()
++    };
++
++    reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
++    assert_eq!(published(), Some(true));
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, tile));
++    assert_eq!(published(), Some(false));
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, tile));
++    assert_eq!(published(), None);
++    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, float));
++    assert_eq!(published(), Some(true));
++
++    // The floating layout's symbol already says it.
++    reactor.handle_test_layout_command(LayoutCommand::SetWorkspaceLayout {
++        workspace: None,
++        mode: crate::common::config::LayoutMode::Floating,
++    });
++    assert_eq!(published(), Some(false));
++}
++
+ #[test]
+ fn menu_bar_reports_floating_fullscreen() {
+     let (mut reactor, _wid, _space, _screen, _frame) = reactor_with_floating_window();
+diff --git a/src/ui/menu_bar.rs b/src/ui/menu_bar.rs
+index f0d563a..2fd6376 100644
+--- a/src/ui/menu_bar.rs
++++ b/src/ui/menu_bar.rs
+@@ -111,7 +111,7 @@ pub struct MenuIcon {
+     mtm: MainThreadMarker,
+     prev_width: f64,
+     render_key: Option<MenuIconRenderKey>,
+-    rendered_layout_symbol: Option<LayoutSymbol>,
++    rendered_layout_symbol: Option<(LayoutSymbol, bool)>,
+     rendered_binding_mode: String,
+     text_indicator: Option<TextIndicator>,
+ }
+@@ -696,13 +696,14 @@ enum LayoutSymbol {
+ fn layout_symbol(
+     displays: &[DisplayWorkspaces],
+     settings: &MenuBarSettings,
+-) -> Option<LayoutSymbol> {
++) -> Option<(LayoutSymbol, bool)> {
+     let workspace = active_status_workspace(displays).filter(|_| settings.show_layout_symbol)?;
+-    Some(match workspace.layout_mode.as_str() {
++    let symbol = match workspace.layout_mode.as_str() {
+         "stack" => LayoutSymbol::Stack(workspace.window_count),
+         "floating" => LayoutSymbol::Floating,
+         _ => LayoutSymbol::Tiled,
+-    })
++    };
++    Some((symbol, workspace.focused_floats))
+ }
+ 
+ fn status_title<'a>(
+@@ -748,6 +749,8 @@ struct MenuIconLayout {
+     separators: Vec<f64>,
+     separator_line: Option<CachedTextLine>,
+     binding_mode: Option<(f64, CachedTextLine)>,
++    /// Stroke path of the hollow square saying the focused window floats.
++    float_mark: Option<CGRect>,
+ }
+ 
+ struct WorkspaceRenderData {
+@@ -1621,6 +1624,7 @@ mod layout_library_tests {
+             window_count: 0,
+             windows: Vec::new(),
+             has_fullscreen: false,
++            focused_floats: false,
+         }
+     }
+ 
+@@ -1775,6 +1779,21 @@ mod layout_library_tests {
+             assert_eq!(cell.bg_rect.max().x, layout.size.width);
+             // Two digits widen the cell.
+             assert_eq!(cell.bg_rect.size.width > 20.0, mode == "stack");
++            assert!(layout.float_mark.is_none());
++
++            // The floating mark fits between the numbers and the symbol without moving either.
++            let (bar, symbol_cell) = (layout.size, cell.bg_rect);
++            displays[0].workspaces[0].focused_floats = true;
++            let mut marked = build_layout(&render_inputs(&displays, &settings), &attrs);
++            add_layout_symbol(&mut marked, layout_symbol(&displays, &settings));
++            displays[0].workspaces[0].focused_floats = false;
++            assert_eq!(marked.size, bar);
++            assert_eq!(marked.workspaces.last().unwrap().bg_rect, symbol_cell);
++            let mark = marked.float_mark.unwrap();
++            let half = BORDER_WIDTH / 2.0;
++            assert!(mark.origin.x - half > labels);
++            assert!(mark.max().x + half < symbol_cell.origin.x);
++            assert_eq!(mark.max().y + half, bar.height);
+         }
+     }
+ 
+@@ -2210,6 +2229,7 @@ impl MenuBarPreview {
+             window_count: windows.len(),
+             windows,
+             has_fullscreen: name == "Reading",
++            focused_floats: false,
+         })
+         .collect();
+         // The containing native material owns the backdrop. Clear only the
+@@ -2238,6 +2258,7 @@ impl MenuBarPreview {
+                         window_count: 1,
+                         windows: vec![frame(0.0, 0.0, 1200.0, 800.0)],
+                         has_fullscreen: false,
++                        focused_floats: false,
+                     }],
+                 },
+             ],
+@@ -2434,13 +2455,16 @@ fn build_layout(
+         separators,
+         separator_line,
+         binding_mode: None,
++        float_mark: None,
+         size: CGSize::new(width, height),
+     }
+ }
+ 
+ /// Append a cell picturing the active layout, drawn like an inactive label.
+-fn add_layout_symbol(layout: &mut MenuIconLayout, symbol: Option<LayoutSymbol>) {
+-    let Some(symbol) = symbol else { return };
++fn add_layout_symbol(layout: &mut MenuIconLayout, symbol: Option<(LayoutSymbol, bool)>) {
++    let Some((symbol, focused_floats)) = symbol else {
++        return;
++    };
+     let count = match symbol {
+         LayoutSymbol::Stack(count) if count > 0 => count.to_string(),
+         // Only cells with a label line are drawn as labels.
+@@ -2452,7 +2476,14 @@ fn add_layout_symbol(layout: &mut MenuIconLayout, symbol: Option<LayoutSymbol>)
+     };
+     // Digits have no descender: center them on their own height.
+     (line.ascent, line.descent) = (font.capHeight(), 0.0);
+-    let x = layout.size.width + 7.0;
++    // The gap always holds the mark (5 pt, 1.5 pt margins), so focus changes never move the bar.
++    if focused_floats {
++        layout.float_mark = Some(CGRect::new(
++            CGPoint::new(layout.size.width + 2.0, layout.size.height - 4.5),
++            CGSize::new(4.0, 4.0),
++        ));
++    }
++    let x = layout.size.width + 8.0;
+     let size = CGSize::new(label_cell_width(line.width + 6.0).max(20.0), layout.size.height);
+     layout.size.width = x + size.width;
+     let (w, h) = (size.width - 4.5, size.height - 4.5);
+@@ -2692,6 +2723,13 @@ fn draw_menu_icon(cg: &CGContext, bounds: CGRect, layout: &MenuIconLayout, clear
+         }
+     }
+ 
++    if let Some(mut mark) = layout.float_mark {
++        mark.origin.y += y_offset;
++        foreground.setStroke();
++        CGContext::set_line_width(Some(cg), BORDER_WIDTH);
++        CGContext::stroke_rect(Some(cg), mark);
++    }
++
+     if let Some((x, line)) = &layout.binding_mode {
+         foreground.setFill();
+         let baseline = centered_origin(y_offset, layout.size.height, line.ascent + line.descent)

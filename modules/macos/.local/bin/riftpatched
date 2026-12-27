@@ -1,0 +1,13 @@
+#!/bin/sh
+# Rebuilds and/or starts the patched Rift of scripts/rift-patched.sh.
+script="$(dirname "$(readlink -f "$0")")/../../../../scripts/rift-patched.sh"
+if [ $# -eq 0 ]; then
+    cat >&2 <<EOF
+usage: riftpatched --start           start it, or restart it (after "Quit" too)
+       riftpatched --build           rebuild and install it, takes a few minutes
+       riftpatched --build --start   both
+       riftpatched --check           only say whether the patches still apply
+EOF
+    exit 2
+fi
+exec "$script" "$@"
