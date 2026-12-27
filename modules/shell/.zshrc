@@ -109,6 +109,7 @@ alias yay='PATH=/usr/bin:$PATH yay'
 (( $+commands[vlc-resume] )) && alias vlc="vlc-resume"
 alias pdf2image="pdftoppm"
 alias pdf2ocr="ocrmypdf -l fra+eng"
+[[ $OSTYPE == darwin* ]] && alias pdf="open -a okular"
 (( $+commands[pdf] )) && alias okular="pdf"  # NOTE: script located at /usr/local/bin/pdf
 alias sudo='sudo '
 alias nv='nvim'

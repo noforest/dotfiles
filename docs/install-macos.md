@@ -172,6 +172,44 @@ defaults delete -g KeyRepeat
 defaults delete -g ApplePressAndHoldEnabled
 ```
 
+### No alert sound
+
+What an app plays at the end of a document or on an error. After logging out and back in:
+
+```sh
+defaults write -g com.apple.sound.beep.volume -float 0
+```
+
+`defaults delete -g com.apple.sound.beep.volume` brings it back.
+
+### Okular, FlowVision and zathura: PDFs and images
+
+Optional. Okular opens PDFs and FlowVision images, each in the tabs of one window. zathura
+is what nvim opens its PDFs with. The configs of Okular and zathura come with the links.
+
+Okular is not in Homebrew: take the latest `macos-arm64` image from
+[KDE's builds](https://cdn.kde.org/ci-builds/graphics/okular/), signed by KDE, and drag it
+to Applications. Updates are by hand too.
+
+```sh
+brew install --cask flowvision
+brew tap homebrew-zathura/zathura
+brew install homebrew-zathura/zathura/zathura homebrew-zathura/zathura/zathura-pdf-mupdf
+# again after each update of zathura, it finds no PDF plugin otherwise
+mkdir -p "$(brew --prefix zathura)/lib/zathura"
+ln -sf "$(brew --prefix zathura-pdf-mupdf)/libpdf-mupdf.dylib" "$(brew --prefix zathura)/lib/zathura/"
+```
+
+The tabs, before the first launch of each app:
+
+```sh
+printf '[General]\nShellOpenFileInTabs=true\n' > ~/Library/Preferences/okularpartrc
+defaults write netdcy.FlowVision AppleWindowTabbingMode -string always
+```
+
+To make them the default: Get Info on a PDF, Open with, Okular, Change All, then FlowVision
+on a PNG, a JPEG and a GIF. yazi and `open` follow.
+
 ### Karabiner: brackets on ^ and $, Caps Lock as Escape
 
 Optional, whichever window manager runs. With
@@ -191,6 +229,10 @@ Open Karabiner-Elements once and allow what it asks for. Its config comes with t
 links: the brackets, Caps Lock as Escape (macOS's own setting does not reach
 Karabiner's keyboard), the ISO type, and "Swap ISO layout-specific keys", without
 which `@ #` and `< >` trade places on the built-in keyboard.
+
+In Preview and Skim, `A` fits the page and `S` the width, as in Okular, except while
+typing in a text field. In Skim, left and right turn the page. The rules are made for an
+AZERTY keyboard.
 
 `karabiner.json` is a copy and not a link, Karabiner would no longer see it change.
 What you change in its window goes back into the repository with `./dot sync`, and
@@ -401,7 +443,14 @@ A new window opens in the stack, on the right.
 
 At login Rift opens a terminal on tag 2, in the tmux session `main`, and Firefox
 on tag 1, as dwm does (`run_on_start`). Some apps always open on their own tag:
-Firefox on 1, VS Code on 3, Preview on 4, VLC on 5 and ProtonVPN on 8.
+Firefox on 1, VS Code on 3, Okular, FlowVision, Skim and Preview on 4, VLC on 5 and ProtonVPN on 8.
+
+Opening an app that already runs on another tag does not go there: its tag is
+highlighted in the menu bar, as in dwm. `urgent_style` and `urgent_color` change the
+look, or Rift's Settings window (`rift-cli settings`), under Menu Bar.
+
+The mouse gives focus to a window without bringing it forward, Option+J and K bring a
+floating one forward. A click does too: macOS does that itself.
 
 #### Install
 
@@ -421,9 +470,12 @@ Then, by hand:
 #### Patched build
 
 `scripts/rift-patches` holds what Rift 0.9.4 lacks, each explained at the top of its
-file: no wallpaper between two tags or when an app opens, new apps and floating
-windows stay in front while the pointer moves, Option+J and K work in monocle, and the
-menu bar shows the tag at once, with its layout. The config needs this build, so
+file: no wallpaper between two tags or when an app opens, new apps stay in front while
+the pointer moves, the mouse never changes the order of the windows, Option+J and K go
+through the tiles and the floating windows in every layout, an app that a rule sends to
+another tag shows as little as possible on the current one, and the
+menu bar shows the tag at once, with its layout, and highlights the tag of an app that
+comes forward from another one. The config needs this build, so
 bootstrap makes it when you choose Rift. By hand, to build it and start it
 (needs `brew install rust` and a few minutes):
 
@@ -434,6 +486,10 @@ scripts/rift-patched.sh
 It is a second app, RiftPatched, in `~/.local/share/rift-patched`, with the same
 config. macOS ties the permission to the exact build, so give it again after each
 one: remove RiftPatched from that page, then add it, without a restart.
+
+To give it only once, make a certificate before building, the script then signs with it:
+Keychain Access > Certificate Assistant > Create a Certificate, name `RiftPatched`, type
+Code Signing.
 
 It always builds Rift 0.9.4, `brew upgrade rift` does not change it: a newer Rift
 needs the patches redone. Then set `version` at the top of the script. If a patch no longer applies or a test fails, the script stops and the running

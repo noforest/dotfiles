@@ -1,0 +1,58 @@
+<?xml version='1.0'?>
+<!DOCTYPE gui SYSTEM 'kpartgui.dtd'>
+<gui name="okular_shell" version="11">
+ <MenuBar>
+  <Menu name="file">
+   <DefineGroup append="open_merge" name="file_open"/>
+   <DefineGroup append="save_merge" name="file_save"/>
+   <DefineGroup append="print_merge" name="file_print"/>
+   <Action append="open_merge" name="undo-close-tab"/>
+  </Menu>
+  <!-- A menu left empty is taken off the menu bar at every tab switch, which makes it flash.
+       An action of the window in each keeps them there. -->
+  <Menu name="edit">
+   <text translationDomain="okular">&amp;Edit</text>
+   <Merge/>
+   <Separator/>
+   <Action name="undo-close-tab"/>
+  </Menu>
+  <Menu name="go">
+   <text translationDomain="okular">&amp;Go</text>
+   <Merge/>
+   <Separator/>
+   <Action name="tab-previous"/>
+   <Action name="tab-next"/>
+  </Menu>
+  <Menu name="bookmarks">
+   <text translationDomain="okular">&amp;Bookmarks</text>
+   <Merge/>
+   <Separator/>
+   <Action name="okular_lock_sidebar"/>
+  </Menu>
+  <Menu name="tools">
+   <text translationDomain="okular">&amp;Tools</text>
+   <Merge/>
+   <Separator/>
+   <Action name="open_kcommand_bar"/>
+  </Menu>
+  <!--Menu name="view" >
+   <Action name="fullscreen" />
+  </Menu-->
+  <Menu name="settings">
+   <DefineGroup append="show_merge" name="show_merge"/>
+   <DefineGroup append="configure_merge" name="configure_merge"/>
+  </Menu>
+  <Merge/>
+  <Menu name="help">
+   <DefineGroup append="about_merge" name="about_merge"/>
+  </Menu>
+ </MenuBar>
+ <ToolBar name="mainToolBar" noMerge="1">
+  <text>Main Toolbar</text>
+  <!--Action name="file_open_recent" /-->
+  <!--Action name="file_print" /-->
+ </ToolBar>
+ <ActionProperties scheme="Default">
+  <Action name="fullscreen" shortcut="Ctrl+Shift+F; "/>
+ </ActionProperties>
+</gui>

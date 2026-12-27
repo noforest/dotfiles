@@ -34,6 +34,7 @@ pdf = [
 	{ run = 'firefox %s1', desc = "Firefox",          orphan = true, for = "linux" },
 	{ run = 'jopdf %s1',   desc = "Jopdf",            orphan = true, for = "linux" },
 	{ run = 'open %s', desc = "Default app", for = "macos" },
+	{ run = 'open -a okular %s', desc = "Okular", for = "macos" },
 ]
 image = [
 	# omaview is Omarchy's own viewer, so it only takes over on the Omarchy Mac.
