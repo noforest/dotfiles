@@ -6,6 +6,8 @@ font-family = RobotoMono Nerd Font
 
 # Read when Ghostty starts: quit it to see a change
 background-opacity = 0.90
+# In nvim too, whose theme paints its own background
+background-opacity-cells = true
 
 # The three modifiers do what they do on Linux: Option is Super (the window
 # manager), Command is Alt (tmux) and Control is the terminal. Copy and paste are
