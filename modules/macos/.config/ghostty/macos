@@ -4,6 +4,9 @@
 font-family = ""
 font-family = RobotoMono Nerd Font
 
+# Read when Ghostty starts: quit it to see a change
+background-opacity = 0.90
+
 # The three modifiers do what they do on Linux: Option is Super (the window
 # manager), Command is Alt (tmux) and Control is the terminal. Copy and paste are
 # on Command too, as in every Mac app. Right Option still types { [ | ~.
