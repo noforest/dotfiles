@@ -444,9 +444,13 @@ rely on the Accessibility permission below. If a key does nothing, look for
 
 A new window opens in the stack, on the right.
 
-At login Rift opens a terminal on tag 2, in the tmux session `main`, and Firefox
-on tag 1, as dwm does (`run_on_start`). Some apps always open on their own tag:
-Firefox on 1, VS Code on 3, Okular, FlowVision, Skim and Preview on 4, VLC on 5 and ProtonVPN on 8.
+At login Rift stays on tag 1 and opens Firefox there, a terminal on tag 2 in the tmux
+session `main`, Mail on tag 9 and Bitwarden hidden in the menu bar (`run_on_start`).
+Some apps always open on their own tag: Firefox on 1, VS Code on 3, Okular, FlowVision,
+Skim and Preview on 4, VLC on 5, Bitwarden and ProtonVPN on 8 and Mail on 9.
+
+In Bitwarden's settings, turn off its own start at login and keep it running in the
+background: macOS would otherwise start it first, with its window open on tag 8.
 
 Opening an app that already runs on another tag does not go there: its tag is
 highlighted in the menu bar, as in dwm. `urgent_style` and `urgent_color` change the
