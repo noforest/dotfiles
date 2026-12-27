@@ -18,11 +18,27 @@ die() { echo "$*" >&2; exit 1; }
 case "${1:-}" in ""|--check) ;; *) die "usage: $0 [--check]" ;; esac
 command -v cargo >/dev/null || die "Rust is missing: brew install rust"
 version=0.9.4
+commit=6b60cd1fe42a8fef8dcdc254ca48c6ee6b3f0370 # of the tag v$version
 
 tmp=$(mktemp -d)
 trap '/bin/rm -rf "$tmp"' EXIT
-git -c advice.detachedHead=false clone -q --depth 1 --branch "v$version" https://github.com/acsandmann/rift.git "$tmp/src"
+mkdir "$tmp/src"
 cd "$tmp/src"
+# The archive has the source and every dependency, to build without a network. Without it,
+# the fork has the same commit in case the original is gone.
+offline="$home/rift-$version-offline.tar.xz"
+if [ -e "$offline" ]; then
+    tar -xf "$offline" --strip-components 1
+    echo "source: $offline"
+else
+    git init -q
+    for url in https://github.com/acsandmann/rift.git https://github.com/noforest/rift.git ""; do
+        [ -n "$url" ] || die "Rift $version cannot be downloaded, and there is no $offline"
+        ! GIT_TERMINAL_PROMPT=0 git fetch -q --depth 1 "$url" "$commit" || break
+    done
+    git -c advice.detachedHead=false checkout -q FETCH_HEAD
+    echo "source: $url"
+fi
 for p in "$patches"/*.patch; do
     [ -e "$p" ] || die "No patch left, Homebrew's Rift is enough: rift service start"
     git apply "$p" || die "$(basename "$p") no longer applies to Rift $version. Nothing was changed.

@@ -1617,7 +1617,8 @@ macos_tiler() {
         AeroSpace) brew_get cask nikitabobko/tap/aerospace AeroSpace.app &&
                    brew_get formula asmvik/formulae/skhd &&
                    brew_get cask mediosz/tap/swipeaerospace SwipeAeroSpace.app ;;
-        rift)      brew_get formula acsandmann/tap/rift && brew_get formula rust ;;
+        # The patched build only needs Rust: go on if Homebrew's Rift is gone
+        rift)      brew_get formula acsandmann/tap/rift; brew_get formula rust ;;
         OmniWM)    v=$(sw_vers -productVersion)
                    [ "${v%%.*}" -ge 26 ] 2>/dev/null ||
                        { err "OmniWM needs macOS 26, this is ${v:-unknown}"; failed="$failed OmniWM"; return 1; }
