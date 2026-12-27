@@ -53,8 +53,7 @@ config-file = ?~/.config/ghostty/macos
 cursor-style = block
 cursor-invert-fg-bg=true
 # adjust-cell-height = 35%
-# background-opacity = 0.90
-background-opacity = 1
+background-opacity = 0.90
 background-blur = false
 
 mouse-hide-while-typing = true
