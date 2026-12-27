@@ -41,6 +41,13 @@ done
 [ "${1:-}" != --check ] || { echo "every patch applies to Rift $version"; exit 0; }
 
 export CARGO_TARGET_DIR="$tmp/target"
+# The one dependency that is not on crates.io: the same fallback
+lib=https://github.com/drewcrawford/dispatchr
+if ! GIT_TERMINAL_PROMPT=0 git ls-remote -q "$lib" HEAD >/dev/null; then
+    echo "dispatchr: from the fork"
+    export CARGO_NET_GIT_FETCH_WITH_CLI=true GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0=url.https://github.com/noforest/dispatchr.insteadOf GIT_CONFIG_VALUE_0="$lib"
+fi
 cargo test --locked --lib --bin rift
 cargo build --release --locked --package rift-wm --bin rift --bin rift-cli
 
