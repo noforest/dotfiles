@@ -474,6 +474,8 @@ may refuse the config. The terminal of tag 2 needs tmux, one of the terminal too
 Then, by hand:
 
 - Privacy & Security > Accessibility: allow RiftPatched.
+- Privacy & Security > Screen & System Audio Recording: allow RiftPatched. Without it, some
+  flashes come back between two tags. Then `riftpatched --start` to restart it.
 - Desktop & Dock > **Displays have separate Spaces**: on, the default.
 - Keep a single Space: Rift's workspaces live inside it.
 
@@ -501,6 +503,12 @@ To give it only once, make a certificate before building, the script then signs 
 Keychain Access > Certificate Assistant > Create a Certificate, name `RiftPatched`, type
 Code Signing.
 
+Then protect its key: a program that can use it can pass for RiftPatched and get its
+permissions. Keychain Access > login > Keys > private key `RiftPatched` > Access Control:
+"Confirm before allowing access", and empty the list below. During a build, or for
+`okular-menu.sh`, answer Allow, never Always Allow. At any other time, answer Deny.
+Delete old copies of RiftPatched too: one without the latest patches still has its permissions.
+
 It always builds Rift 0.9.4, `brew upgrade rift` does not change it: a newer Rift
 needs the patches redone. Then set `version` and `commit` at the top of the script. If a patch no longer applies or a test fails, the script stops and the running
 version stays. `scripts/rift-patched.sh --check` only tries the patches.
@@ -510,6 +518,9 @@ After that, `riftpatched --start` starts it, also after "Quit", and
 
 If the original repository is gone, the script takes the same source from the fork,
 and so for dispatchr, the one dependency that is not on crates.io. Keep both forks.
+
+The same version is also a branch of the fork, `patched-0.9.4`, for someone without these
+dotfiles: its README says how to install it. A new patch has to go there too.
 
 `rift service start` goes back to Homebrew's Rift, and so does `rift service restart`.
 Remove `show_layout_symbol` from the config first: only the patched build knows it.
