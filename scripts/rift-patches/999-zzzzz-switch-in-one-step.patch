@@ -1,0 +1,1356 @@
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 43b285c..be6e0a4 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -7,6 +7,7 @@
+ mod animation;
+ mod changes;
+ mod claims;
++mod cover;
+ mod events;
+ pub(crate) mod focus;
+ mod gesture;
+@@ -215,6 +216,8 @@ pub enum Event {
+     #[serde(skip)]
+     WindowServerMoved,
+     #[serde(skip)]
++    CoverDone(cover::Done),
++    #[serde(skip)]
+     OverviewSelectWorkspace {
+         display: String,
+         workspace: crate::model::VirtualWorkspaceId,
+@@ -1110,6 +1113,20 @@ impl Reactor {
+         let (animation_tx, animation_rx) = AnimationSender::channel();
+         reactor.animation_tx = Some(animation_tx);
+         let reactor = Rc::new(RefCell::new(reactor));
++        let events_tx = reactor.borrow().channels.events_tx.clone();
++        if !objc2_core_graphics::CGPreflightScreenCaptureAccess() {
++            tracing::info!("no Screen Recording access: workspace switches are not covered");
++        } else if let Some(events_tx) = events_tx {
++            let (jobs_tx, jobs) = std::sync::mpsc::channel();
++            reactor.borrow_mut().workspace_switch_manager.covers.jobs = Some(jobs_tx);
++            std::thread::Builder::new()
++                .name("rift-cover".into())
++                .spawn(move || {
++                    crate::sys::dispatch::set_current_thread_user_interactive();
++                    cover::run(jobs, events_tx);
++                })
++                .expect("cover thread");
++        }
+         let presenter = std::thread::Builder::new()
+             .name("rift-presenter".into())
+             .spawn(move || {
+@@ -1131,7 +1148,9 @@ impl Reactor {
+                 let reactor = reactor.borrow();
+                 let parks = reactor.workspace_switch_manager.held_parks.values();
+                 let parks = parks.filter_map(|held| held.due());
+-                reactor.focus.deadline().into_iter().chain(parks).min()
++                let covers = reactor.workspace_switch_manager.covers.up.values();
++                let covers = covers.map(|cover| cover.due());
++                reactor.focus.deadline().into_iter().chain(parks).chain(covers).min()
+             };
+             if deadline != armed_deadline {
+                 timer.set_next_fire(
+@@ -1224,6 +1243,17 @@ impl Reactor {
+ 
+     fn handle_loop_event(&mut self, event: Event) {
+         Self::note_windowserver_activity(&event);
++        if self.uncovers(&event) {
++            if !self.workspace_switch_manager.covers.up.is_empty() {
++                // Only the name: the rest may hold a title.
++                let event = format!("{event:?}");
++                let kind = event.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default();
++                self.workspace_switch_manager.covers.hide_all(kind);
++            }
++            if matches!(event, Event::SpaceStateChanged(_)) {
++                self.workspace_switch_manager.covers.shots.clear();
++            }
++        }
+         // Check before fast paths (mouse, gestures, queries that commit a
+         // presentation) and before queued invalidation reaches this thread.
+         if self.should_quarantine_unstable_topology(&event) {
+@@ -1258,6 +1288,10 @@ impl Reactor {
+                 self.raise_over_old_windows();
+                 return;
+             }
++            Event::CoverDone(done) => {
++                self.cover_done(done);
++                return;
++            }
+             Event::WindowServerReordered(wsid) => {
+                 self.note_reordered(wsid);
+                 if !self.watches_self_raise(wsid) {
+@@ -1492,7 +1526,13 @@ impl Reactor {
+         if matches!(event, Event::DragMotion(..)) {
+             self.handle_event_inner(event);
+         } else {
++            let command = matches!(event, Event::Command(_));
++            let last_switch = self.workspace_switch_manager.covers.last_switch();
+             self.handle_event_traced(event);
++            // Any other command changes what is beneath the image.
++            if command && last_switch == self.workspace_switch_manager.covers.last_switch() {
++                self.workspace_switch_manager.covers.hide_all("command");
++            }
+         }
+     }
+ 
+diff --git a/src/actor/reactor/animation/mod.rs b/src/actor/reactor/animation/mod.rs
+index 23b3e79..6ae979d 100644
+--- a/src/actor/reactor/animation/mod.rs
++++ b/src/actor/reactor/animation/mod.rs
+@@ -765,9 +765,11 @@ impl AnimationManager {
+                 .collect(),
+         );
+         let switching = presentation == Presentation::WorkspaceSwitch;
++        let capture = switching.then(|| reactor.cover_switch(space, layout)).flatten();
+         let held_parks = &mut reactor.workspace_switch_manager.held_parks;
+         if switching {
+             let held = held_parks.entry(space).or_default();
++            held.capture = held.capture.take().or(capture);
+             (held.returning, held.raised) = (false, false);
+         }
+         // Outside a switch too: an old window that moves during the hold is parked again.
+@@ -930,7 +932,9 @@ impl Reactor {
+             } else {
+                 Duration::ZERO
+             };
+-            if !held.parks.is_empty() && !held.reveals.is_empty() && Some(now) < held.due() {
++            let _ = held.capture.take_if(|capture| capture.until <= now);
++            let landing = !held.reveals.is_empty() && Some(now) < held.due();
++            if held.capture.is_some() || !held.parks.is_empty() && landing {
+                 return true;
+             }
+             // Only a wait that ran to its end gave the new windows the time to draw.
+@@ -952,6 +956,7 @@ impl Reactor {
+                 self.windows.note_drawn(window, now);
+             }
+         }
++        self.lift_covers(now);
+     }
+ 
+     /// Whether a window to show may have to be drawn again where the wallpaper is not seen yet:
+@@ -974,7 +979,7 @@ impl Reactor {
+ }
+ 
+ /// Apps clamp sizes, so only the centers tell.
+-fn is_in_place(frame: CGRect, target: CGRect) -> bool {
++pub(super) fn is_in_place(frame: CGRect, target: CGRect) -> bool {
+     frame.contains(target.mid()) || target.contains(frame.mid())
+ }
+ 
+diff --git a/src/actor/reactor/cover.rs b/src/actor/reactor/cover.rs
+new file mode 100644
+index 0000000..7871ce2
+--- /dev/null
++++ b/src/actor/reactor/cover.rs
+@@ -0,0 +1,545 @@
++//! Hides a workspace switch behind a still image of the new workspace: apps move their own
++//! windows, each in its own time. Everything works the same without the image.
++
++use std::ptr::NonNull;
++use std::sync::{Arc, mpsc};
++use std::time::{Duration, Instant};
++
++use cgs::compositor::{
++    CgsWindow, CgsWindowError, G_CONNECTION, WindowSurface, with_disabled_actions,
++};
++use objc2::rc::{Retained, autoreleasepool};
++use objc2::runtime::AnyObject;
++use objc2_core_foundation::{CFRetained, CGPoint, CGRect};
++use objc2_core_graphics::CGImage;
++use objc2_quartz_core::CALayer;
++use tracing::{debug, warn};
++
++use super::animation::is_in_place;
++use super::managers::HeldParks;
++use super::parking_occluders::COVER_LEVEL as STRIP_LEVEL;
++use super::{Event, Reactor, WindowId};
++use crate::actor;
++use crate::common::collections::HashMap;
++use crate::model::virtual_workspace::VirtualWorkspaceId;
++use crate::sys::geometry::{CGRectExt, SameAs};
++use crate::sys::screen::SpaceId;
++use crate::sys::skylight::{SLSHWCaptureWindowList, SLSWindowTags};
++use crate::sys::window_server::{self, OnScreen, WindowServerId};
++
++/// Just below the Dock and the menu bar, which stay as they are during a switch.
++const LEVEL: i32 = 19;
++/// A capture takes 12 to 50 ms. The parks do not wait longer for it.
++const CAPTURE_LIMIT: Duration = Duration::from_millis(100);
++const COVER_LIMIT: Duration = Duration::from_secs(1);
++/// A parked window keeps a strip of 1 pt on screen.
++const PARKED_STRIP: f64 = 4.;
++/// A terminal only takes whole cells of its tile.
++const CELL: f64 = 20.;
++
++type Windows = Vec<(WindowServerId, CGRect)>;
++
++pub(super) struct Still {
++    pub(super) image: CFRetained<CGImage>,
++    /// The windows in the image that Rift does not place, front to back.
++    pub(super) others: Vec<(u32, CGRect)>,
++}
++
++// A CGImage never changes and its reference count is atomic.
++unsafe impl Send for Still {}
++unsafe impl Sync for Still {}
++
++/// What a workspace looked like when it was left. In memory only.
++pub(super) struct Shot {
++    pub(super) still: Arc<Still>,
++    pub(super) look: Look,
++}
++
++/// What has to be the same for an image of a workspace to be shown again.
++pub(super) struct Look {
++    pub(super) windows: Windows,
++    screen: CGRect,
++    pub(super) scale: f64,
++}
++
++impl Look {
++    fn matches(&self, other: &Look) -> bool {
++        self.screen == other.screen
++            && self.scale == other.scale
++            && self.windows.len() == other.windows.len()
++            && self.windows.iter().zip(&other.windows).all(|((id, a), (other, b))| {
++                id == other
++                    && a.origin.same_as(b.origin)
++                    && (a.size.width - b.size.width).abs() < CELL
++                    && (a.size.height - b.size.height).abs() < CELL
++            })
++    }
++}
++
++/// An image being taken of the workspace that a switch left.
++pub(super) struct Capture {
++    id: u64,
++    workspace: VirtualWorkspaceId,
++    look: Look,
++    pub(super) until: Instant,
++}
++
++/// The image over a space, until the switch beneath it is over.
++pub(super) struct Cover {
++    id: u64,
++    new: Vec<WindowId>,
++    old: Vec<WindowServerId>,
++    /// Since when every new window is in place, and every old one parked.
++    shown: Option<Instant>,
++    gone: Option<Instant>,
++    settle: Duration,
++    limit: Instant,
++}
++
++impl Cover {
++    pub(super) fn due(&self) -> Instant {
++        let over = self.shown.zip(self.gone);
++        let over = over.map(|(shown, gone)| (shown + self.settle).max(gone + HeldParks::LANDING));
++        over.map_or(self.limit, |over| over.min(self.limit))
++    }
++
++    fn log_end(&self, why: &str) {
++        let ms = (Instant::now() + COVER_LIMIT).saturating_duration_since(self.limit).as_millis();
++        debug!(id = self.id, why, ms, "cover removed");
++    }
++}
++
++pub(super) enum Job {
++    Switch {
++        id: u64,
++        space: SpaceId,
++        screen: CGRect,
++        scale: f64,
++        until: Instant,
++        /// Or why not.
++        show: Result<Arc<Still>, &'static str>,
++        capture: Result<(), &'static str>,
++        /// Every window that Rift places there, and whether it is on the workspace left.
++        placed: HashMap<u32, bool>,
++    },
++    Hide(SpaceId),
++}
++
++/// What became of a `Job::Switch`.
++pub struct Done {
++    pub(super) id: u64,
++    pub(super) shown: bool,
++    pub(super) still: Option<Arc<Still>>,
++}
++
++impl std::fmt::Debug for Done {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "Done({}, shown: {})", self.id, self.shown)
++    }
++}
++
++#[derive(Default)]
++pub(super) struct Covers {
++    pub(super) jobs: Option<mpsc::Sender<Job>>,
++    last_id: u64,
++    pub(super) shots: HashMap<(SpaceId, VirtualWorkspaceId), Shot>,
++    pub(super) up: HashMap<SpaceId, Cover>,
++}
++
++impl Covers {
++    pub(super) fn last_switch(&self) -> u64 { self.last_id }
++
++    fn send(&self, job: Job) {
++        if let Some(jobs) = &self.jobs {
++            let _ = jobs.send(job);
++        }
++    }
++
++    pub(super) fn hide(&mut self, space: SpaceId, why: &str) {
++        if let Some(cover) = self.up.remove(&space) {
++            cover.log_end(why);
++            self.send(Job::Hide(space));
++        }
++    }
++
++    pub(super) fn hide_all(&mut self, why: &str) {
++        for space in self.up.keys().copied().collect::<Vec<_>>() {
++            self.hide(space, why);
++        }
++    }
++}
++
++impl Reactor {
++    /// Covers the switch about to be written if the new workspace still looks as it did, and
++    /// takes an image of the old one, unless it is itself still settling.
++    pub(super) fn cover_switch(
++        &mut self,
++        space: SpaceId,
++        layout: &[(WindowId, CGRect)],
++    ) -> Option<Capture> {
++        self.workspace_switch_manager.covers.jobs.as_ref()?;
++        let workspaces = self.layout_manager.layout_engine.workspaces();
++        let active = workspaces.active_workspace(space)?;
++        let left = workspaces.last_workspace(space).filter(|&left| left != active);
++        let screen = self.space_state.screen_by_space(space)?;
++        let (usable, scale) = (screen.frame, screen.backing_scale);
++        // The image is of the whole display, menu bar area included.
++        let screen = self.layout_manager.parking_occluders.physical_bounds(screen);
++
++        // Each window that Rift places: its workspace, the frame it had and the one it gets.
++        let mut placed = HashMap::default();
++        for &(wid, target) in layout {
++            if let Some(window) = self.windows.window(wid)
++                && let Some(id) = window.info.sys_id
++            {
++                let workspace = self.windows.workspace_for_window(wid);
++                placed.insert(id, (wid, workspace, window.frame_monotonic, target));
++            }
++        }
++        let order = window_server::space_window_list_for_connection(&[space.get()], 0, false);
++        let look = |workspace, new: bool| {
++            let count = placed.values().filter(|(_, on, ..)| *on == Some(workspace)).count();
++            let windows: Windows = order
++                .iter()
++                .map(|&id| WindowServerId::new(id))
++                .filter_map(|id| Some((id, placed.get(&id)?)))
++                .filter(|(_, (_, on, ..))| *on == Some(workspace))
++                .map(|(id, &(_, _, had, gets))| (id, if new { gets } else { had }))
++                .collect();
++            (windows.len() == count).then_some(Look { windows, screen, scale })
++        };
++        let on_screen = |frame: &CGRect| usable.contains(frame.mid());
++
++        let manager = &mut self.workspace_switch_manager;
++        let held = manager.held_parks.get(&space);
++        let up = manager.covers.up.get(&space);
++        let settled = held.is_none() && up.is_none();
++        let mut old: Vec<_> = placed
++            .iter()
++            .filter(|(_, (_, on, had, _))| {
++                on.is_some_and(|on| on != active) && on_screen(had)
++            })
++            .map(|(&id, _)| id)
++            .collect();
++        let new: Vec<_> = placed.values().filter(|(_, on, ..)| *on == Some(active)).collect();
++        if settled && old.is_empty() && new.iter().all(|(_, _, had, _)| on_screen(had)) {
++            return None;
++        }
++        // Those that earlier switches are still sending away.
++        let parks = held.into_iter().flat_map(|held| &held.parks).flat_map(|(.., frames)| frames);
++        old.extend(parks.filter_map(|&(wid, _)| self.windows.window(wid)?.info.sys_id));
++        old.extend(up.into_iter().flat_map(|cover| &cover.old));
++        old.retain(|id| {
++            placed.get(id).is_some_and(|(_, on, ..)| on.is_some_and(|on| on != active))
++        });
++
++        let covers = &mut manager.covers;
++        let now = Instant::now();
++        covers.last_id += 1;
++        let id = covers.last_id;
++        let capture = left.filter(|_| settled).ok_or("unsettled").and_then(|workspace| {
++            let look = look(workspace, false).ok_or("unknown order")?;
++            let whole = look.windows.iter().all(|(id, had)| {
++                on_screen(had) && self.windows.has_contents(placed[id].0, now)
++            });
++            let until = now + CAPTURE_LIMIT;
++            whole.then_some(Capture { id, workspace, look, until }).ok_or("not drawn or off screen")
++        });
++        let shot = covers.shots.get(&(space, active)).ok_or("no image");
++        let new_look = look(active, true);
++        let show = shot.and_then(|shot| {
++            let same = new_look.is_some_and(|new| shot.look.matches(&new));
++            same.then(|| shot.still.clone()).ok_or("other windows or places")
++        });
++        let limit = now + COVER_LIMIT;
++        if show.is_err() {
++            covers.hide(space, "next switch");
++        } else {
++            let new = new.iter().map(|&&(wid, ..)| wid).collect();
++            let (shown, gone, settle) = (None, None, HeldParks::REDRAW);
++            let cover = Cover { id, new, old, shown, gone, settle, limit };
++            if let Some(replaced) = covers.up.insert(space, cover) {
++                replaced.log_end("next switch");
++            }
++        }
++        covers.send(Job::Switch {
++            id,
++            space,
++            screen,
++            scale,
++            until: limit,
++            show,
++            capture: capture.as_ref().map(|_| ()).map_err(|&why| why),
++            placed: placed
++                .iter()
++                .map(|(id, (_, on, ..))| (id.as_u32(), on.is_some() && *on == left))
++                .collect(),
++        });
++        capture.ok()
++    }
++
++    pub(super) fn cover_done(&mut self, done: Done) {
++        let manager = &mut self.workspace_switch_manager;
++        if !done.shown {
++            manager.covers.up.retain(|_, cover| cover.id != done.id);
++        }
++        for (&space, held) in &mut manager.held_parks {
++            // One that ended too late may lack the windows that were parked meanwhile.
++            if let Some(Capture { workspace, look, .. }) =
++                held.capture.take_if(|capture| capture.id == done.id)
++            {
++                match done.still.clone() {
++                    Some(still) => {
++                        manager.covers.shots.insert((space, workspace), Shot { still, look })
++                    }
++                    None => manager.covers.shots.remove(&(space, workspace)),
++                };
++            }
++        }
++        self.release_parks(Instant::now());
++        self.raise_over_old_windows();
++    }
++
++    /// Removes each cover whose switch is over: the new windows are in place and drawn, the old
++    /// ones parked and the raises done.
++    pub(super) fn lift_covers(&mut self, now: Instant) {
++        let workspaces = self.layout_manager.layout_engine.workspaces();
++        let shots = &mut self.workspace_switch_manager.covers.shots;
++        shots.retain(|&(space, id), _| workspaces.workspace_ids(space).contains(&id));
++        let mut up = std::mem::take(&mut self.workspace_switch_manager.covers.up);
++        let raising = self.focus.pending().is_some() || self.focus.stacking.is_some();
++        for (space, cover) in &mut up {
++            let answered = |id: &WindowServerId| {
++                self.window_tx_store.get(id).is_none_or(|write| write.target().is_none())
++            };
++            let shown = cover.new.iter().all(|&wid| {
++                let Some(window) = self.windows.window(wid) else { return true };
++                let Some(id) = window.info.sys_id else { return true };
++                answered(&id)
++                    && window_server::get_window_frame(id)
++                        .is_none_or(|frame| is_in_place(frame, window.frame_monotonic))
++            });
++            let screen = self.space_state.screen_by_space(*space).map(|screen| screen.frame);
++            let gone = !raising
++                && !self.workspace_switch_manager.held_parks.contains_key(space)
++                && cover.old.iter().all(|&id| {
++                    let frame = window_server::get_window_frame(id).zip(screen);
++                    let seen = frame.map(|(frame, screen)| frame.intersection(&screen).size);
++                    answered(&id)
++                        && seen.is_none_or(|seen| {
++                            seen.width <= PARKED_STRIP || seen.height <= PARKED_STRIP
++                        })
++                });
++            cover.shown = shown.then(|| cover.shown.unwrap_or(now));
++            cover.gone = gone.then(|| cover.gone.unwrap_or(now));
++            cover.settle = if cover.new.iter().any(|&wid| self.windows.may_be_blank(wid)) {
++                HeldParks::REDRAW
++            } else {
++                HeldParks::LANDING
++            };
++        }
++        let covers = &mut self.workspace_switch_manager.covers;
++        let over = up.iter().filter(|(_, cover)| cover.due() <= now);
++        let over: Vec<_> = over.map(|(&space, cover)| (space, cover.limit <= now)).collect();
++        covers.up = up;
++        for (space, late) in over {
++            covers.hide(space, if late { "limit" } else { "over" });
++        }
++    }
++
++    /// Whether `event` may change what is on screen, or shows that the user is acting on it.
++    pub(super) fn uncovers(&self, event: &Event) -> bool {
++        use crate::actor::gesture::Lifecycle;
++        match event {
++            Event::SpaceStateChanged(snapshot) => snapshot.presentation_changed(&self.space_state),
++            Event::WindowClosed(id) => self.windows.tracked_window_id(*id).is_some(),
++            // Raising a window that is on screen orders it in too, as each switch does.
++            Event::WindowServerHidden(id) | Event::WindowServerUnhidden(id) => {
++                let hides = matches!(event, Event::WindowServerHidden(_));
++                self.windows.tracked_window_id(*id).is_some()
++                    && self.windows.is_window_visible(*id) == hides
++            }
++            Event::FocusInput
++            | Event::ModifierMouseDown { .. }
++            | Event::DragMotion(_)
++            | Event::DragMotionPending(_)
++            | Event::Gesture(Lifecycle::Begin { .. })
++            | Event::MenuOpened(_)
++            | Event::MissionControlNativeEntered
++            | Event::TopologyInvalidated(_)
++            | Event::SystemWoke
++            | Event::SessionDidBecomeActive
++            | Event::WindowCreated(..)
++            | Event::WindowDestroyed(_)
++            | Event::WindowMinimized(_)
++            | Event::WindowDeminiaturized(_)
++            | Event::ApplicationLaunched { .. }
++            | Event::ApplicationTerminated(_)
++            | Event::ApplicationThreadTerminated(_) => true,
++            _ => false,
++        }
++    }
++}
++
++/// The next job, or none once `limit` has passed.
++pub(super) fn next_job(
++    jobs: &mpsc::Receiver<Job>,
++    limit: Option<Instant>,
++) -> Result<Option<Job>, mpsc::RecvError> {
++    let Some(limit) = limit else { return jobs.recv().map(Some) };
++    match jobs.recv_timeout(limit.saturating_duration_since(Instant::now())) {
++        Ok(job) => Ok(Some(job)),
++        Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
++        Err(mpsc::RecvTimeoutError::Disconnected) => Err(mpsc::RecvError),
++    }
++}
++
++/// Runs on a thread of its own: a capture would hold up the reactor, and an image must go in time
++/// even if the reactor is stuck.
++pub(super) fn run(jobs: mpsc::Receiver<Job>, reactor: actor::Sender<Event>) {
++    let mut panels: HashMap<SpaceId, Panel> = HashMap::default();
++    while let Ok(job) = next_job(&jobs, panels.values().filter_map(|panel| panel.until).min()) {
++        autoreleasepool(|_| {
++            let now = Instant::now();
++            for panel in panels.values_mut().filter(|panel| panel.until.is_some_and(|at| at <= now))
++            {
++                panel.hide();
++            }
++            match job {
++                None => {}
++                Some(Job::Hide(space)) => {
++                    if let Some(panel) = panels.get_mut(&space) {
++                        panel.hide();
++                    }
++                }
++                Some(Job::Switch { id, space, screen, scale, until, show, capture, placed }) => {
++                    let windows = window_server::on_screen_windows(screen, LEVEL);
++                    let (own, windows): (Vec<_>, Vec<_>) =
++                        windows.into_iter().partition(|window| window.own);
++                    // Such as the tab bars of a stack, which the image would lack.
++                    let overlays = own.iter().any(|window| {
++                        window.layer != STRIP_LEVEL
++                            && panels.values().all(|panel| panel.window.id() != window.id)
++                    });
++                    let others = others(&windows, &placed);
++                    // First, as WindowServer does nothing else during a capture.
++                    let shown = show.and_then(|show| {
++                        if show.others != others {
++                            return Err("other windows on screen");
++                        }
++                        let kept = panels.remove(&space);
++                        let kept = kept.filter(|p| (p.frame, p.scale) == (screen, scale));
++                        let panel = kept.map_or_else(|| Panel::new(screen, scale), Ok);
++                        let shown = panel.and_then(|mut panel| {
++                            panel.show(&show.image, until)?;
++                            panels.insert(space, panel);
++                            Ok(())
++                        });
++                        shown.map_err(|error| {
++                            warn!(?error, "failed to cover a workspace switch");
++                            "failed"
++                        })
++                    });
++                    let image = capture.and_then(|()| {
++                        if overlays {
++                            return Err("a tab bar is on screen");
++                        }
++                        let ids = to_capture(&windows, &placed).ok_or("a protected window")?;
++                        self::capture(&ids, screen, scale).ok_or("failed")
++                    });
++                    debug!(cover = ?shown, capture = ?image.as_ref().map(|_| ()), "switch");
++                    if shown.is_err() && let Some(panel) = panels.get_mut(&space) {
++                        panel.hide();
++                    }
++                    let still = image.ok().map(|image| Arc::new(Still { image, others }));
++                    reactor.send(Event::CoverDone(Done { id, shown: shown.is_ok(), still }));
++                }
++            }
++        });
++    }
++}
++
++fn others(windows: &[OnScreen], placed: &HashMap<u32, bool>) -> Vec<(u32, CGRect)> {
++    let others = windows.iter().filter(|window| !placed.contains_key(&window.id));
++    others.map(|window| (window.id, window.frame)).collect()
++}
++
++/// The desktop and the windows of the workspace left, front to back, if all may be captured.
++pub(super) fn to_capture(windows: &[OnScreen], placed: &HashMap<u32, bool>) -> Option<Vec<u32>> {
++    let windows = windows.iter().filter(|window| placed.get(&window.id) != Some(&false));
++    windows.map(|window| (!window.protected).then_some(window.id)).collect()
++}
++
++fn capture(ids: &[u32], screen: CGRect, scale: f64) -> Option<CFRetained<CGImage>> {
++    // Ignores the clip shape, at the best resolution.
++    const OPTIONS: u32 = (1 << 11) | (1 << 8);
++    let images = unsafe {
++        let count = ids.len() as i32;
++        let images = SLSHWCaptureWindowList(*G_CONNECTION, ids.as_ptr(), count, OPTIONS);
++        CFRetained::from_raw(NonNull::new(images)?)
++    };
++    let image = images.get(0)?;
++    let size = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
++    if !is_whole_display(size, screen, scale) {
++        debug!(?size, display = ?screen.size, scale, "the image is not of the whole display");
++        return None;
++    }
++    Some(image)
++}
++
++/// A window that reaches past the display makes the image larger.
++pub(super) fn is_whole_display(image: (usize, usize), display: CGRect, scale: f64) -> bool {
++    let size = display.size;
++    (image.0 as f64, image.1 as f64) == (size.width * scale, size.height * scale)
++}
++
++/// A WindowServer window, not an AppKit one: it cannot take the keyboard, and needs no main
++/// thread. Kept while hidden, as a new one takes up to 14 ms.
++struct Panel {
++    // The surface must be detached before its window drops.
++    surface: WindowSurface,
++    window: CgsWindow,
++    root: Retained<CALayer>,
++    frame: CGRect,
++    scale: f64,
++    /// When it has to go at the latest, while it is on screen.
++    until: Option<Instant>,
++}
++
++impl Panel {
++    fn new(frame: CGRect, scale: f64) -> Result<Self, CgsWindowError> {
++        // It ignores the mouse.
++        let window = CgsWindow::new_compositor(frame, 0.)?;
++        window.set_resolution(scale)?;
++        window.set_level(LEVEL)?;
++        window.set_tags(SLSWindowTags::DISABLE_SHADOW.bits())?;
++        let bounds = CGRect::new(CGPoint::ZERO, frame.size);
++        let root = CALayer::layer();
++        root.setFrame(bounds);
++        root.setContentsScale(scale);
++        let surface = WindowSurface::new_scaled(window.id(), bounds, &root, scale)?;
++        Ok(Self { surface, window, root, frame, scale, until: None })
++    }
++
++    fn show(&mut self, image: &CGImage, until: Instant) -> Result<(), CgsWindowError> {
++        if let Some(space) = CGImage::color_space(Some(image)) {
++            self.surface.set_color_space(&space)?;
++        }
++        self.set_contents(Some(image.as_ref()));
++        self.window.order_above(None)?;
++        self.until = Some(until);
++        Ok(())
++    }
++
++    fn hide(&mut self) {
++        if self.until.take().is_some() {
++            let _ = self.window.order_out();
++            self.set_contents(None);
++        }
++    }
++
++    fn set_contents(&self, contents: Option<&AnyObject>) {
++        with_disabled_actions(|| unsafe { self.root.setContents(contents) });
++        self.surface.flush();
++    }
++}
+diff --git a/src/actor/reactor/focus.rs b/src/actor/reactor/focus.rs
+index adafc84..cf38e4c 100644
+--- a/src/actor/reactor/focus.rs
++++ b/src/actor/reactor/focus.rs
+@@ -750,7 +750,10 @@ impl Reactor {
+     /// may be drawn again: the user need not wait for the old ones to leave.
+     pub(super) fn raise_over_old_windows(&mut self) {
+         let held = self.workspace_switch_manager.held_parks.iter();
+-        let waiting = held.filter(|(_, held)| held.redraws() && !held.raised);
++        let covers = &self.workspace_switch_manager.covers.up;
++        let waiting = held.filter(|(space, held)| {
++            held.redraws() && !held.raised && !covers.contains_key(*space)
++        });
+         // Once the switch has given the keyboard to its window, which keeps it.
+         let Some((space, target, mut order)) = waiting.map(|(&space, _)| space).find_map(|space| {
+             let target = self.main_window().filter(|_| !self.blocks_stacking(space))?;
+diff --git a/src/actor/reactor/managers.rs b/src/actor/reactor/managers.rs
+index 3eedd81..3b0f55d 100644
+--- a/src/actor/reactor/managers.rs
++++ b/src/actor/reactor/managers.rs
+@@ -7,6 +7,7 @@ use rift_protocol::StackInfo;
+ use tracing::trace;
+ 
+ use super::changes::SpaceChange;
++use super::cover::{Capture, Covers};
+ use super::parking_occluders::ParkingOccluders;
+ use super::{Changes, Event, Presentation, TransactionId, WorkspaceSwitchOrigin};
+ use crate::actor;
+@@ -142,6 +143,7 @@ pub struct WorkspaceSwitchManager {
+     pub pending_workspace_switch_origin: Option<WorkspaceSwitchOrigin>,
+     auto_rollback: Option<AutoSwitchRollback>,
+     pub(super) held_parks: HashMap<SpaceId, HeldParks>,
++    pub(super) covers: Covers,
+ }
+ 
+ /// Writes hiding the workspace a switch left, held until its replacement has
+@@ -158,6 +160,8 @@ pub(super) struct HeldParks {
+     pub(super) settle: Duration,
+     /// Whether the windows to show were brought in front of the old ones.
+     pub(super) raised: bool,
++    /// The image being taken of the windows to park.
++    pub(super) capture: Option<Capture>,
+ }
+ 
+ impl HeldParks {
+@@ -169,6 +173,9 @@ impl HeldParks {
+ 
+     /// When the parks are due if nothing else happens.
+     pub(super) fn due(&self) -> Option<Instant> {
++        if let Some(capture) = &self.capture {
++            return Some(capture.until);
++        }
+         let landed = self.reveals.iter().map(|&(_, _, landed)| landed);
+         let landed = landed.collect::<Option<Vec<_>>>().and_then(|all| all.into_iter().max());
+         landed.map(|at| at + self.settle).or(self.deadline)
+diff --git a/src/actor/reactor/parking_occluders.rs b/src/actor/reactor/parking_occluders.rs
+index 231d03e..1d7d7cb 100644
+--- a/src/actor/reactor/parking_occluders.rs
++++ b/src/actor/reactor/parking_occluders.rs
+@@ -16,7 +16,7 @@ use crate::sys::window_server::{self, WindowServerId};
+ 
+ const MAX_COVER_WIDTH: f64 = 3.0;
+ const CAPTURE_SETTLE_TIME: Duration = Duration::from_millis(200);
+-const COVER_LEVEL: i32 = kCGUtilityWindowLevel - 1;
++pub(super) const COVER_LEVEL: i32 = kCGUtilityWindowLevel - 1;
+ 
+ struct ParkedWindow {
+     location: ParkingLocation,
+@@ -90,6 +90,11 @@ impl ParkingOccluders {
+         self.physical.get(&screen.id).copied().unwrap_or(screen.frame)
+     }
+ 
++    #[cfg(test)]
++    pub(super) fn set_physical_bounds(&mut self, id: ScreenId, bounds: CGRect) {
++        self.physical.insert(id, bounds);
++    }
++
+     pub(super) fn known_physical_bounds(&self, id: ScreenId) -> Option<CGRect> {
+         self.physical.get(&id).copied()
+     }
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 94fbaa0..6106d89 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -17664,6 +17664,7 @@ fn display_refresh_reapplies_frames_when_macos_resized_windows_without_notificat
+ }
+ 
+ mod claims;
++mod cover;
+ mod floating_frames;
+ mod floating_layout;
+ mod focus_sequences;
+diff --git a/src/actor/reactor/tests/cover.rs b/src/actor/reactor/tests/cover.rs
+new file mode 100644
+index 0000000..ea6d2f4
+--- /dev/null
++++ b/src/actor/reactor/tests/cover.rs
+@@ -0,0 +1,449 @@
++use std::sync::Arc;
++use std::sync::mpsc::{Receiver, channel};
++
++use objc2_core_graphics::{
++    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGImageAlphaInfo,
++};
++use test_log::test;
++
++use super::super::cover::{Done, Job, Look, Still, is_whole_display, next_job, to_capture};
++use super::super::managers::HeldParks;
++use super::held_parks::{PARKED, SCREEN, app, one_window_per_workspace};
++use super::*;
++use crate::sys::window_server::OnScreen;
++
++fn space() -> SpaceId { SpaceId::new(1) }
++
++fn still() -> Arc<Still> {
++    let space = CGColorSpace::new_device_rgb().unwrap();
++    let alpha = CGImageAlphaInfo::PremultipliedLast.0;
++    let context =
++        unsafe { CGBitmapContextCreate(std::ptr::null_mut(), 1, 1, 8, 0, Some(&space), alpha) };
++    let image = CGBitmapContextCreateImage(context.as_deref()).unwrap();
++    Arc::new(Still { image, others: Vec::new() })
++}
++
++fn place(reactor: &Reactor, shown: &[i32], count: i32) {
++    for pid in 1..=count {
++        let frame = if shown.contains(&pid) { SCREEN } else { PARKED };
++        let id = reactor.test_window_server_id(app(pid));
++        window_server::set_window_frame_override(id, Some(frame));
++    }
++}
++
++/// One drawn window per workspace, with the first one shown, and the jobs sent to the covers.
++fn covered(count: usize) -> (Apps, Reactor, Receiver<Job>) {
++    window_server::set_space_window_list_for_connection_override(None);
++    window_server::clear_window_frame_overrides();
++    let (apps, mut reactor) = one_window_per_workspace(count);
++    let order: Vec<_> = (1..=count as i32).map(app).collect();
++    set_window_order(&reactor, &order);
++    place(&reactor, &[1], count as i32);
++    draw(&mut reactor, count);
++    let (jobs_tx, jobs) = channel();
++    reactor.workspace_switch_manager.covers.jobs = Some(jobs_tx);
++    (apps, reactor, jobs)
++}
++
++fn draw(reactor: &mut Reactor, count: usize) {
++    for pid in 1..=count as i32 {
++        reactor.windows.note_drawn(app(pid), Instant::now());
++    }
++}
++
++/// Switches, and gives the id of the job, whether it shows an image and whether it takes one.
++fn switch(reactor: &mut Reactor, jobs: &Receiver<Job>, workspace: usize) -> (u64, bool, bool) {
++    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(workspace));
++    let switches = jobs.try_iter().filter_map(|job| match job {
++        Job::Switch { id, show, capture, .. } => Some((id, show.is_ok(), capture.is_ok())),
++        Job::Hide(_) => None,
++    });
++    switches.last().expect("a switch to cover")
++}
++
++fn done(reactor: &mut Reactor, id: u64, still: Option<Arc<Still>>) {
++    reactor.handle_loop_event(Event::CoverDone(Done { id, shown: true, still }));
++}
++
++/// Has the switch to `pid` end, with every window in place.
++fn finish(apps: &mut Apps, reactor: &mut Reactor, pid: i32, count: i32) {
++    place(reactor, &[pid], count);
++    apps.simulate_until_quiet(reactor);
++    reactor.release_parks(Instant::now() + HeldParks::REDRAW);
++    apps.simulate_until_quiet(reactor);
++    reactor.release_parks(Instant::now() + HeldParks::REDRAW * 2);
++    assert!(reactor.focus.pending().is_none() && reactor.focus.stacking.is_none());
++    assert!(!is_up(reactor));
++    draw(reactor, count as usize);
++}
++
++fn is_up(reactor: &Reactor) -> bool {
++    reactor.workspace_switch_manager.covers.up.contains_key(&space())
++}
++
++fn has_shot(reactor: &Reactor, workspace: usize) -> bool {
++    let ids = reactor.layout_manager.layout_engine.workspaces().workspace_ids(space());
++    reactor
++        .workspace_switch_manager
++        .covers
++        .shots
++        .contains_key(&(space(), ids[workspace]))
++}
++
++/// On workspace 1 of `count`, with an image of workspace 0.
++fn left_once(count: i32) -> (Apps, Reactor, Receiver<Job>) {
++    let (mut apps, mut reactor, jobs) = covered(count as usize);
++    let (id, show, capture) = switch(&mut reactor, &jobs, 1);
++    assert!(!show && capture, "the first visit has no image");
++    done(&mut reactor, id, Some(still()));
++    finish(&mut apps, &mut reactor, 2, count);
++    assert!(has_shot(&reactor, 0));
++    (apps, reactor, jobs)
++}
++
++#[test]
++fn an_image_only_shows_again_for_the_same_windows_at_the_same_places() {
++    let cases: [(&str, bool, fn(&mut Look)); 6] = [
++        ("same", true, |_| {}),
++        ("a terminal takes whole cells", true, |look| look.windows[0].1.size.width -= 9.),
++        ("moved", false, |look| look.windows[0].1.origin.x += 2.),
++        ("resized", false, |look| look.windows[0].1.size.width -= 30.),
++        ("another window", false, |look| look.windows.push((WindowServerId::new(99), SCREEN))),
++        ("scale", false, |look| look.scale += 1.),
++    ];
++    for (case, shows, change) in cases {
++        let (_apps, mut reactor, jobs) = left_once(2);
++        let shots = &mut reactor.workspace_switch_manager.covers.shots;
++        change(&mut shots.values_mut().next().unwrap().look);
++        assert_eq!(switch(&mut reactor, &jobs, 0).1, shows, "{case}");
++        assert_eq!(is_up(&reactor), shows, "{case}");
++    }
++}
++
++#[test]
++fn an_image_does_not_show_once_the_order_of_its_windows_changed() {
++    for swapped in [false, true] {
++        let (mut apps, mut reactor) = test_context();
++        reactor.handle_event(space_state_event(vec![SCREEN], vec![Some(space())]));
++        apps.make_app_and_settle(&mut reactor, 1, make_windows(2));
++        reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
++        apps.simulate_until_quiet(&mut reactor);
++        apps.make_app_and_settle(&mut reactor, 2, make_windows(1));
++        reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(0));
++        apps.simulate_until_quiet(&mut reactor);
++        let [a, b] = [1, 2].map(|idx| WindowId::new(1, idx));
++        set_window_order(&reactor, &[a, b, app(2)]);
++        for wid in [a, b, app(2)] {
++            reactor.windows.note_drawn(wid, Instant::now());
++        }
++        let (jobs_tx, jobs) = channel();
++        reactor.workspace_switch_manager.covers.jobs = Some(jobs_tx);
++
++        let (id, _, capture) = switch(&mut reactor, &jobs, 1);
++        assert!(capture);
++        done(&mut reactor, id, Some(still()));
++        apps.simulate_until_quiet(&mut reactor);
++        reactor.release_parks(Instant::now() + HeldParks::REDRAW);
++        apps.simulate_until_quiet(&mut reactor);
++        if swapped {
++            set_window_order(&reactor, &[b, a, app(2)]);
++        }
++        assert_eq!(switch(&mut reactor, &jobs, 0).1, !swapped);
++    }
++}
++
++#[test]
++fn a_workspace_that_is_still_settling_keeps_its_earlier_image() {
++    let (_apps, mut reactor, jobs) = left_once(2);
++    let (id, show, capture) = switch(&mut reactor, &jobs, 0);
++    assert!(show && capture);
++    done(&mut reactor, id, Some(still()));
++    let (_, show, capture) = switch(&mut reactor, &jobs, 1);
++    assert!(show && !capture, "a cover is up");
++    assert!(has_shot(&reactor, 0) && has_shot(&reactor, 1));
++}
++
++#[test]
++fn a_window_that_may_not_be_drawn_yet_is_not_captured() {
++    let (_apps, mut reactor, jobs) = left_once(2);
++    let long_ago = Instant::now() - Duration::from_secs(60);
++    reactor.windows.note_shown(app(2), false, long_ago);
++    reactor.windows.note_drawn(app(2), long_ago);
++    assert!(!switch(&mut reactor, &jobs, 0).2);
++}
++
++#[test]
++fn the_parks_wait_for_the_capture_but_not_for_long_and_the_focus_not_at_all() {
++    for answers in [true, false] {
++        let (mut apps, mut reactor, jobs) = covered(2);
++        let (id, ..) = switch(&mut reactor, &jobs, 1);
++        place(&reactor, &[1, 2], 2);
++        let until = reactor.workspace_switch_manager.held_parks[&space()].due().unwrap();
++        assert!(until <= Instant::now() + Duration::from_millis(100));
++        let requests = apps.requests();
++        let focused = |r: &Request| matches!(r, Request::Focus(wid, ..) if *wid == app(2));
++        assert!(requests.iter().any(focused));
++        for event in apps.simulate_events_for_requests(requests) {
++            reactor.handle_event(event);
++        }
++        reactor.release_parks(until - Duration::from_millis(1));
++        assert!(frame_writes(&mut apps).is_empty(), "the old window is still being captured");
++
++        if answers {
++            done(&mut reactor, id, Some(still()));
++        }
++        reactor.release_parks(until + HeldParks::REDRAW);
++        let parked = frame_writes(&mut apps).into_iter().map(|(wid, _)| wid);
++        assert_eq!(parked.collect::<Vec<_>>(), [app(1)], "answers: {answers}");
++        // Too late: the window may be parked in it.
++        done(&mut reactor, id, Some(still()));
++        assert_eq!(has_shot(&reactor, 0), answers);
++    }
++}
++
++#[test]
++fn the_reactor_gives_up_on_a_capture_without_another_event() {
++    use crate::sys::executor::Executor;
++    use crate::sys::timer::Timer;
++    let (mut apps, mut reactor, jobs) = covered(1);
++    let _ = switch(&mut reactor, &jobs, 1);
++    let _ = apps.requests();
++    let (events_tx, events) = actor::channel();
++    Executor::run(async move {
++        let wait = async {
++            Timer::sleep(Duration::from_millis(300)).await;
++            drop(events_tx);
++        };
++        tokio::join!(Reactor::run_reactor_loop(Rc::new(RefCell::new(reactor)), events), wait);
++    });
++    assert_eq!(frame_writes(&mut apps).len(), 1, "the old window is parked");
++}
++
++#[test]
++fn an_image_is_of_the_whole_display_and_not_only_of_its_usable_area() {
++    let display = CGRect::new(CGPoint::ZERO, CGSize::new(1470., 956.));
++    let usable = CGRect::new(CGPoint::new(0., 33.), CGSize::new(1470., 923.));
++    assert!(is_whole_display((2940, 1912), display, 2.));
++    assert!(!is_whole_display((2940, 1912), usable, 2.));
++
++    let (_apps, mut reactor, jobs) = covered(2);
++    let id = reactor.space_state.screens[0].id;
++    let occluders = &mut reactor.layout_manager.parking_occluders;
++    occluders.set_physical_bounds(id, display);
++    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
++    let screens = jobs.try_iter().filter_map(|job| match job {
++        Job::Switch { screen, .. } => Some(screen),
++        Job::Hide(_) => None,
++    });
++    assert_eq!(screens.collect::<Vec<_>>(), [display]);
++}
++
++#[test]
++fn the_image_of_a_workspace_goes_with_it() {
++    let (_apps, mut reactor, _jobs) = left_once(2);
++    let shots = &mut reactor.workspace_switch_manager.covers.shots;
++    let shot = shots.drain().next().unwrap().1;
++    shots.insert((SpaceId::new(9), Default::default()), shot);
++    reactor.handle_event(Event::WindowTitleChanged(app(1), "a".into()));
++    assert!(reactor.workspace_switch_manager.covers.shots.is_empty());
++}
++
++#[test]
++fn a_cover_stays_until_the_last_old_window_has_left() {
++    for lands in [true, false] {
++        let (mut apps, mut reactor, jobs) = left_once(2);
++        let start = Instant::now();
++        let (id, show, _) = switch(&mut reactor, &jobs, 0);
++        assert!(show);
++        done(&mut reactor, id, Some(still()));
++        place(&reactor, &[1, 2], 2);
++        apps.simulate_until_quiet(&mut reactor);
++        reactor.release_parks(Instant::now() + HeldParks::REDRAW);
++        apps.simulate_until_quiet(&mut reactor);
++        assert!(reactor.workspace_switch_manager.held_parks.is_empty());
++        // Its app has answered, but WindowServer still shows it.
++        reactor.release_parks(start + Duration::from_millis(990));
++        assert!(is_up(&reactor));
++        if lands {
++            place(&reactor, &[1], 2);
++            let landed = start + Duration::from_millis(400);
++            reactor.release_parks(landed);
++            assert!(is_up(&reactor));
++            reactor.release_parks(landed + HeldParks::REDRAW);
++        } else {
++            reactor.release_parks(Instant::now() + Duration::from_secs(1));
++        }
++        assert!(!is_up(&reactor), "lands: {lands}");
++        assert!(matches!(jobs.try_iter().last(), Some(Job::Hide(_))));
++    }
++}
++
++#[test]
++fn a_window_that_was_ordered_out_removes_the_cover_when_it_comes_back() {
++    let (_apps, mut reactor, jobs) = left_once(2);
++    let id = reactor.test_window_server_id(app(1));
++    let _ = switch(&mut reactor, &jobs, 0);
++    reactor.windows.mark_window_hidden(id);
++    reactor.handle_loop_event(Event::WindowServerUnhidden(id));
++    assert!(!is_up(&reactor));
++}
++
++#[test]
++fn a_cover_stays_until_the_new_window_has_the_keyboard() {
++    let (mut apps, mut reactor, jobs) = left_once(2);
++    let (id, ..) = switch(&mut reactor, &jobs, 0);
++    done(&mut reactor, id, Some(still()));
++    place(&reactor, &[1], 2);
++    // The apps answer the moves, but not yet the focus.
++    for _ in 0..3 {
++        let requests = apps.requests().into_iter();
++        let moves = requests.filter(|request| matches!(request, Request::SetWindowFrames(..)));
++        for event in apps.simulate_events_for_requests(moves.collect()) {
++            reactor.handle_event(event);
++        }
++        reactor.release_parks(Instant::now() + HeldParks::REDRAW);
++    }
++    assert!(reactor.workspace_switch_manager.held_parks.is_empty());
++    assert!(reactor.focus.pending().is_some());
++    reactor.release_parks(Instant::now() + HeldParks::REDRAW * 2);
++    assert!(is_up(&reactor));
++
++    reactor.cancel_focus();
++    let confirmed = Instant::now() + HeldParks::REDRAW * 2;
++    reactor.release_parks(confirmed);
++    assert!(is_up(&reactor), "its app still has to draw it active");
++    reactor.release_parks(confirmed + HeldParks::LANDING);
++    assert!(!is_up(&reactor));
++}
++
++#[test]
++fn rapid_switches_end_without_a_cover() {
++    let (mut apps, mut reactor, jobs) = left_once(3);
++    for (workspace, shows) in [(0, true), (1, false), (0, true), (2, false)] {
++        reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(workspace));
++        assert_eq!(is_up(&reactor), shows, "workspace {workspace}");
++    }
++    let last = jobs.try_iter().last();
++    assert!(matches!(last, Some(Job::Switch { show: Err(_), .. })), "which hides any image");
++    finish(&mut apps, &mut reactor, 3, 3);
++}
++
++#[test]
++fn a_protected_window_leaves_no_image() {
++    let window =
++        |id, protected| OnScreen { id, frame: SCREEN, layer: 0, own: false, protected };
++    let placed = [(1, true), (2, false)].into_iter().collect();
++    let windows = [window(1, false), window(2, true), window(3, false)];
++    assert_eq!(to_capture(&windows, &placed), Some(vec![1, 3]));
++    assert_eq!(to_capture(&[window(1, true), window(3, false)], &placed), None);
++
++    let (_apps, mut reactor, jobs) = left_once(2);
++    let (id, ..) = switch(&mut reactor, &jobs, 0);
++    done(&mut reactor, id, Some(still()));
++    assert!(has_shot(&reactor, 0) && has_shot(&reactor, 1));
++    let (mut apps, mut reactor, jobs) = left_once(2);
++    let (id, ..) = switch(&mut reactor, &jobs, 0);
++    done(&mut reactor, id, None);
++    finish(&mut apps, &mut reactor, 1, 2);
++    let (id, ..) = switch(&mut reactor, &jobs, 1);
++    done(&mut reactor, id, None);
++    assert!(!has_shot(&reactor, 0));
++}
++
++#[test]
++fn a_cover_that_could_not_be_shown_is_forgotten() {
++    let (_apps, mut reactor, jobs) = left_once(2);
++    let (id, ..) = switch(&mut reactor, &jobs, 0);
++    reactor.handle_loop_event(Event::CoverDone(Done { id, shown: false, still: None }));
++    assert!(!is_up(&reactor));
++}
++
++#[test]
++fn the_new_windows_are_not_raised_under_a_cover() {
++    let (_apps, mut reactor, jobs) = left_once(2);
++    let (id, ..) = switch(&mut reactor, &jobs, 0);
++    done(&mut reactor, id, Some(still()));
++    reactor.cancel_focus();
++    reactor.handle_event(Event::ApplicationGloballyActivated(1));
++    reactor.handle_event(Event::ApplicationActivated(1, Quiet::Yes));
++    reactor.handle_event(Event::ApplicationMainWindowChanged(1, Some(app(1)), Quiet::Yes));
++    reactor.cancel_focus();
++    for covered in [true, false] {
++        if !covered {
++            reactor.workspace_switch_manager.covers.hide_all("test");
++        }
++        let held = reactor.workspace_switch_manager.held_parks.get_mut(&space()).unwrap();
++        held.settle = HeldParks::REDRAW;
++        held.reveals.iter_mut().for_each(|(.., landed)| *landed = Some(Instant::now()));
++        reactor.raise_over_old_windows();
++        assert_eq!(reactor.workspace_switch_manager.held_parks[&space()].raised, !covered);
++    }
++}
++
++#[test]
++fn an_empty_workspace_has_an_image_too() {
++    let (mut apps, mut reactor, jobs) = covered(1);
++    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
++    finish(&mut apps, &mut reactor, 0, 1);
++    let (id, _, capture) = switch(&mut reactor, &jobs, 0);
++    assert!(capture);
++    place(&reactor, &[1], 1);
++    apps.simulate_until_quiet(&mut reactor);
++    done(&mut reactor, id, Some(still()));
++    assert!(has_shot(&reactor, 1));
++}
++
++#[test]
++fn whatever_the_user_or_the_system_does_removes_the_cover_at_once() {
++    let id = |reactor: &Reactor| reactor.test_window_server_id(app(1));
++    let cases: [(&str, bool, &dyn Fn(&Reactor) -> Event); 16] = [
++        ("click", true, &|_| Event::FocusInput),
++        ("menu", true, &|_| Event::MenuOpened(1)),
++        ("mission control", true, &|_| Event::MissionControlNativeEntered),
++        ("topology", true, &|_| Event::TopologyInvalidated(1)),
++        ("wake", true, &|_| Event::SystemWoke),
++        ("unlock", true, &|_| Event::SessionDidBecomeActive),
++        ("closed", true, &|_| Event::WindowDestroyed(app(1))),
++        ("minimized", true, &|_| Event::WindowMinimized(app(1))),
++        ("hidden", true, &|r| Event::WindowServerHidden(id(r))),
++        ("raised by the switch", false, &|r| Event::WindowServerUnhidden(id(r))),
++        ("app gone", true, &|_| Event::ApplicationTerminated(1)),
++        ("full screen", true, &|_| {
++            space_state_event_with(vec![SCREEN], vec![Some(space())], |state| {
++                state.fullscreen_spaces = [SpaceId::new(9)].into_iter().collect();
++            })
++        }),
++        ("other command", true, &|_| {
++            let command = LayoutCommand::ToggleFocusFloating;
++            Event::Command(crate::model::reactor::Command::Layout(command))
++        }),
++        // The user types right after a switch.
++        ("key", false, &|_| Event::KeyboardInput),
++        ("title", false, &|_| Event::WindowTitleChanged(app(1), "a".into())),
++        ("unknown window", false, &|_| Event::WindowServerHidden(WindowServerId::new(999))),
++    ];
++    for (case, removes, event) in cases {
++        let (_apps, mut reactor, jobs) = left_once(2);
++        let _ = switch(&mut reactor, &jobs, 0);
++        assert!(is_up(&reactor));
++        let shown = id(&reactor);
++        reactor.windows.mark_window_visible(shown);
++        let event = event(&reactor);
++        reactor.handle_loop_event(event);
++        assert_eq!(is_up(&reactor), !removes, "{case}");
++        let hidden = jobs.try_iter().any(|job| matches!(job, Job::Hide(_)));
++        assert_eq!(hidden, removes, "{case}");
++    }
++}
++
++#[test]
++fn the_cover_thread_wakes_at_the_limit_without_the_reactor() {
++    let (jobs_tx, jobs) = channel();
++    let limit = Instant::now() + Duration::from_millis(30);
++    assert!(matches!(next_job(&jobs, Some(limit)), Ok(None)));
++    assert!(Instant::now() >= limit);
++    jobs_tx.send(Job::Hide(space())).unwrap();
++    assert!(matches!(next_job(&jobs, Some(limit)), Ok(Some(Job::Hide(_)))));
++    drop(jobs_tx);
++    assert!(next_job(&jobs, Some(limit)).is_err() && next_job(&jobs, None).is_err());
++}
+diff --git a/src/actor/reactor/tests/held_parks.rs b/src/actor/reactor/tests/held_parks.rs
+index a386c49..d629cd0 100644
+--- a/src/actor/reactor/tests/held_parks.rs
++++ b/src/actor/reactor/tests/held_parks.rs
+@@ -6,13 +6,13 @@ use crate::actor::app::FrameMode;
+ use crate::sys::executor::Executor;
+ use crate::sys::timer::Timer;
+ 
+-const SCREEN: CGRect = CGRect {
++pub(super) const SCREEN: CGRect = CGRect {
+     origin: CGPoint { x: 0., y: 0. },
+     size: CGSize { width: 1000., height: 1000. },
+ };
+ 
+ /// One settled window per workspace, each in its own app, with the first one shown.
+-fn one_window_per_workspace(count: usize) -> (Apps, Reactor) {
++pub(super) fn one_window_per_workspace(count: usize) -> (Apps, Reactor) {
+     let (mut apps, mut reactor) = test_context();
+     reactor.handle_event(space_state_event(vec![SCREEN], vec![Some(SpaceId::new(1))]));
+     for idx in 0..count {
+@@ -26,7 +26,7 @@ fn one_window_per_workspace(count: usize) -> (Apps, Reactor) {
+     (apps, reactor)
+ }
+ 
+-fn app(pid: pid_t) -> WindowId { WindowId::new(pid, 1) }
++pub(super) fn app(pid: pid_t) -> WindowId { WindowId::new(pid, 1) }
+ 
+ /// Switches, then moves the deadline out of reach of a slow machine.
+ fn switch(reactor: &mut Reactor, workspace: usize) {
+@@ -166,7 +166,7 @@ fn a_new_window_bound_for_a_hidden_workspace_is_parked_before_it_resizes() {
+ }
+ 
+ /// Where WindowServer shows a parked window.
+-const PARKED: CGRect = CGRect {
++pub(super) const PARKED: CGRect = CGRect {
+     origin: CGPoint { x: 999., y: 999. },
+     size: SCREEN.size,
+ };
+diff --git a/src/model/window_store.rs b/src/model/window_store.rs
+index 41bb425..773847c 100644
+--- a/src/model/window_store.rs
++++ b/src/model/window_store.rs
+@@ -1236,6 +1236,12 @@ impl WindowStore {
+         times.is_none_or(|(shown, drawn)| shown - drawn > CONTENTS_LIFETIME)
+     }
+ 
++    /// Whether `window` was known to be drawn too recently to have lost its contents.
++    pub(crate) fn has_contents(&self, window: WindowId, now: Instant) -> bool {
++        let drawn = self.record(window).and_then(|record| record.drawn_at);
++        drawn.is_some_and(|drawn| now - drawn <= CONTENTS_LIFETIME)
++    }
++
+     pub(crate) fn opened_at(&self, window: WindowId) -> Option<Instant> {
+         self.record(window).and_then(|record| record.opened_at).or_else(|| {
+             self.window_servers.get(&WindowServerId::new(window.idx.get()))?.observed
+diff --git a/src/sys/window_server.rs b/src/sys/window_server.rs
+index aadee68..54190f1 100644
+--- a/src/sys/window_server.rs
++++ b/src/sys/window_server.rs
+@@ -16,7 +16,8 @@ use objc2_core_foundation::{
+ };
+ use objc2_core_graphics::{
+     CGError, CGEvent, CGWindowID, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID,
+-    kCGWindowLayer, kCGWindowName, kCGWindowOwnerName,
++    kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
++    kCGWindowSharingState,
+ };
+ use once_cell::sync::Lazy;
+ use serde::{Deserialize, Serialize};
+@@ -559,6 +560,38 @@ fn get_windows_raw<T: Type>(
+     }
+ }
+ 
++pub(crate) struct OnScreen {
++    pub(crate) id: u32,
++    pub(crate) frame: CGRect,
++    pub(crate) layer: i32,
++    pub(crate) own: bool,
++    /// Whether its app keeps it out of captures.
++    pub(crate) protected: bool,
++}
++
++/// The windows on `screen` up to level `top`, front to back, desktop included.
++pub(crate) fn on_screen_windows(screen: CGRect, top: i32) -> Vec<OnScreen> {
++    let list = get_windows_raw::<CFDictionary<CFString, CFType>>(
++        CGWindowListOption::OptionOnScreenOnly,
++        kCGNullWindowID,
++    );
++    let window = |entry: CFRetained<CFDictionary<CFString, CFType>>| {
++        let number = |key| i32::try_from(get_num(&entry, key)?).ok();
++        let id = get_num(&entry, unsafe { kCGWindowNumber })?.try_into().ok()?;
++        let window = OnScreen {
++            id,
++            frame: get_window_frame(WindowServerId::new(id))?,
++            layer: number(unsafe { kCGWindowLayer })?,
++            own: number(unsafe { kCGWindowOwnerPID }) == Some(std::process::id() as i32),
++            // kCGWindowSharingNone
++            protected: number(unsafe { kCGWindowSharingState }) == Some(0),
++        };
++        let seen = window.frame.intersection(&screen).area() > 0.;
++        (window.layer <= top && seen).then_some(window)
++    };
++    list.iter().filter_map(window).collect()
++}
++
+ fn get_visible_windows_raw<T: Type>() -> CFRetained<CFArray<T>> {
+     get_windows_raw(
+         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+@@ -610,6 +643,9 @@ pub(crate) fn get_window_frame(id: WindowServerId) -> Option<CGRect> {
+     TEST_WINDOW_FRAME_OVERRIDE.with_borrow(|frames| frames.get(&id.as_u32()).copied().flatten())
+ }
+ 
++#[cfg(test)]
++pub fn clear_window_frame_overrides() { TEST_WINDOW_FRAME_OVERRIDE.take(); }
++
+ #[cfg(test)]
+ pub fn set_window_frame_override(id: WindowServerId, frame: Option<CGRect>) {
+     TEST_WINDOW_FRAME_OVERRIDE.with_borrow_mut(|frames| frames.insert(id.as_u32(), frame));
