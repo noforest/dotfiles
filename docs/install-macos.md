@@ -12,8 +12,8 @@ on a tiling window manager. Five are configured, to compare them:
 `./dot bootstrap` sets it all up, and can be run again at any time. The other
 commands on macOS are `dot link`, `unlink`, `list`, `status`, `nvim-setup`,
 `nvim-patch`, `yazi-plugins` and `help`. `dot`
-picks the `macos` profile on its own, which links the `macos`, `git` and
-`terminal` modules, or `macos-terminal` once you have said yes to the terminal
+picks the `macos` profile on its own, which links the `macos`, `git`,
+`terminal` and `dev` modules, or `macos-terminal` once you have said yes to the terminal
 tools, which adds `shell`, `nvim` and `vim`.
 
 ## 1. SSH key and clone

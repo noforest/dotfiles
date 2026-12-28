@@ -1740,6 +1740,7 @@ macos_manual() {
             manual "Mission Control (F3): keep a single Space" ;;
         rift)
             manual "$access RiftPatched, in ~/.local/share/rift-patched"
+            manual "$settings Privacy & Security > Screen & System Audio Recording: allow RiftPatched, then riftpatched --start"
             manual "$settings Desktop & Dock > Mission Control > Displays have separate Spaces: on"
             manual "Mission Control (F3): keep a single Space" ;;
         OmniWM)
