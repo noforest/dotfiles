@@ -81,12 +81,13 @@ cp "$tmp/target/release/rift" "$tmp/target/release/rift-cli" "$new/Contents/MacO
 sed "s/@VERSION@/$version/g" assets/Info.plist > "$new/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier git.acsandmann.rift.patched' \
     -c 'Set :CFBundleName RiftPatched' -c 'Add :CFBundleDisplayName string RiftPatched' "$new/Contents/Info.plist"
-# macOS keeps the permission from one build to the next when the same certificate signs
+# macOS keeps the permissions from one build to the next when the same certificate signs
 # them. Without one ("-"), it asks again after each build.
+# The hardened runtime keeps other programs from loading code into Rift, which has them.
 identity=-
 ! security find-identity -p codesigning | grep -q '"RiftPatched"' || identity=RiftPatched
-codesign --force --sign "$identity" "$new/Contents/MacOS/rift-cli"
-codesign --force --sign "$identity" "$new"
+codesign --force --options runtime --sign "$identity" "$new/Contents/MacOS/rift-cli"
+codesign --force --options runtime --sign "$identity" "$new"
 codesign --verify --strict "$new"
 
 mkdir -p "$home"
