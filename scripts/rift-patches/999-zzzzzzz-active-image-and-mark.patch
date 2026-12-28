@@ -337,6 +337,45 @@ index eacf044..d3f54c5 100644
      /// What is on screen but the windows being opened, front to back, if all may be captured.
      pub(super) fn to_capture(&self, windows: &[OnScreen]) -> Option<Vec<u32>> {
          let opening = |window: &&OnScreen| {
+diff --git a/src/actor/reactor/native_tabs.rs b/src/actor/reactor/native_tabs.rs
+index 52c3d9a..4c27648 100644
+--- a/src/actor/reactor/native_tabs.rs
++++ b/src/actor/reactor/native_tabs.rs
+@@ -121,6 +121,14 @@ impl Reactor {
+             .collect();
+         for wid in background {
+             debug!(?wid, "Retiring a window that became a background tab");
++            if self.urgent_windows.contains(&wid) {
++                let workspace = self.windows.workspace_for_window(wid);
++                let group = visible.iter().copied().find(|&other| {
++                    self.windows.workspace_for_window(other) == workspace
++                        && self.windows.window(other).is_some_and(|w| w.info.has_native_tabs)
++                });
++                self.urgent_windows.extend(group);
++            }
+             self.retire_window(changes, wid);
+         }
+     }
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 6106d89..6676993 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -12076,6 +12076,7 @@ fn native_tab_opened_or_selected_on_a_hidden_workspace_keeps_its_groups_slot() {
+         info.has_native_tabs = true;
+         window_server::set_window_frame_override(old_wsid, Some(info.frame));
+         window_server::set_window_ordered_in_override(old_wsid, Some(false));
++        reactor.urgent_windows.insert(old);
+         if invalidated {
+             reactor.handle_event(Event::WindowInvalidated(
+                 old,
+@@ -12090,6 +12091,7 @@ fn native_tab_opened_or_selected_on_a_hidden_workspace_keeps_its_groups_slot() {
+         assert_eq!(reactor.test_workspace_for_window(space, new), Some(workspace));
+         assert_eq!(reactor.windows.workspace_windows(workspace), vec![new]);
+         assert!(!reactor.windows.contains_window(old));
++        assert!(reactor.urgent_windows.contains(&new), "the mark follows the tab");
+     }
+ 
+     reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(0));
 diff --git a/src/actor/reactor/tests/cover.rs b/src/actor/reactor/tests/cover.rs
 index 519a089..93b3f15 100644
 --- a/src/actor/reactor/tests/cover.rs
@@ -391,6 +430,20 @@ index 519a089..93b3f15 100644
 +        assert_eq!(reactor.urgent_windows.contains(&window), workspace == 1, "{workspace} {first}");
 +    }
 +}
+diff --git a/src/actor/reactor/window_lifecycle.rs b/src/actor/reactor/window_lifecycle.rs
+index 4ba537b..cfd61db 100644
+--- a/src/actor/reactor/window_lifecycle.rs
++++ b/src/actor/reactor/window_lifecycle.rs
+@@ -161,6 +161,9 @@ impl Reactor {
+ 
+     fn replace_window_references(&mut self, old: WindowId, replacement: Option<WindowId>) {
+         self.main_window_tracker.replace_window(old, replacement);
++        if self.urgent_windows.remove(&old) {
++            self.urgent_windows.extend(replacement);
++        }
+         if self.focus.pending().is_some_and(|intent| intent.window == old) {
+             self.cancel_focus();
+         }
 diff --git a/src/bin/rift-cli.rs b/src/bin/rift-cli.rs
 index 0be1538..48b5c9b 100644
 --- a/src/bin/rift-cli.rs
