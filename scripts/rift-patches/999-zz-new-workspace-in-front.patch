@@ -1,78 +1,31 @@
-fix: bring the new workspace in front before hiding the old one
+fix: no wallpaper flash or lingering window when switching workspaces
 
-On a switch, the new windows were moved in place but stayed behind the old
-ones until these left. macOS then counts them as hidden, so an app that had
-dropped its contents after minutes out of sight only drew again once the old
-window was gone: the wallpaper showed for a moment, however long the old
-windows were held. An old floating window also stayed over the new tile.
+The old windows were hidden 50 ms after the new ones were in place. That is too
+short for an app that dropped its contents while hidden for minutes: the
+wallpaper showed until it had drawn again. It is also too long for every other
+switch: the old windows were seen around a floating window.
 
-The new windows now come in front as soon as the switch starts, in their own
-order. The old ones leave 300 ms after that if the new ones hide them, which
-nobody sees, and 50 ms after otherwise.
+The old windows now leave as soon as every new one is in place. They stay in
+front 200 ms more only if a new window was hidden for over a minute and has the
+same area as the old ones, so that its app draws again unseen behind them.
 
-An app left idle can also take 400 ms to answer. The old windows left after
-300 ms anyway, and the screen stayed empty until then. The limit is now 1 s,
-the time after which the app counts as hung.
-
-A window that opens while the raises are on their way stays in front and
-keeps the keyboard.
+An app that was idle for minutes can take 400 ms to answer, so the limit for one
+that does not answer goes from 300 ms to 1 s.
 
 diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
-index 74f3a9c..e909d73 100644
+index 74f3a9c..2b00101 100644
 --- a/src/actor/reactor.rs
 +++ b/src/actor/reactor.rs
-@@ -1127,7 +1127,7 @@ impl Reactor {
-             let deadline = {
-                 let reactor = reactor.borrow();
-                 let parks = reactor.workspace_switch_manager.held_parks.values();
--                let parks = parks.filter_map(|held| held.due());
-+                let parks = parks.flat_map(|held| held.due().into_iter().chain(held.raise_at));
-                 reactor.focus.deadline().into_iter().chain(parks).min()
-             };
-             if deadline != armed_deadline {
-@@ -1258,6 +1258,7 @@ impl Reactor {
-                 self.note_reordered(wsid);
-                 if !self.watches_self_raise(wsid) {
-                     self.keep_tiles_below_floats(Instant::now());
-+                    self.release_parks(Instant::now());
-                     return;
-                 }
-                 Event::WindowServerReordered(wsid)
-@@ -1694,6 +1695,7 @@ impl Reactor {
-         {
-             event = Event::WindowServerFocusChanged(window, space, at);
-         }
-+        self.note_late_raise(&event);
-         self.main_window_tracker.resolve_in_place(&mut event, self.focus.target());
-         let previous_native_focus = self.main_window_tracker.window_server_focus();
-         let raised_window = self.main_window_tracker.handle_event(&event);
-@@ -6073,7 +6075,8 @@ impl Reactor {
-                 space,
-                 Some(window),
-             );
--            if !workspace_switch || self.main_window() != Some(window) {
-+            // Even a window with the keyboard can be behind those of the workspace left.
-+            if switching || !workspace_switch || self.main_window() != Some(window) {
-                 self.stage_layout_focus(changes, Vec::new(), window, Quiet::Yes);
-                 if let Some(plan) = &mut changes.focus {
-                     plan.in_place = in_place;
-@@ -6430,9 +6433,11 @@ impl Reactor {
-         window_server::space_window_list_for_connection(&[space.get()], 0, false)
-             .into_iter()
-             .filter_map(|id| self.windows.tracked_window_id(WindowServerId::new(id)))
--            .filter(move |&wid| {
--                self.windows.can_place_window(wid) && self.is_workspace_focus_candidate(space, wid)
--            })
-+            .filter(move |&wid| self.is_stacked(space, wid))
-+    }
-+
-+    fn is_stacked(&self, space: SpaceId, wid: WindowId) -> bool {
-+        self.windows.can_place_window(wid) && self.is_workspace_focus_candidate(space, wid)
-     }
- 
-     #[instrument(skip(self))]
+@@ -1646,6 +1646,7 @@ impl Reactor {
+                 return Ok(());
+             }
+             Event::SystemWoke => {
++                self.windows.note_woke(Instant::now());
+                 self.drag_manager.reset();
+                 self.suppress_auto_workspace_switch_until_input = true;
+                 self.workspace_switch_manager.clear_auto_rollback();
 diff --git a/src/actor/reactor/animation/mod.rs b/src/actor/reactor/animation/mod.rs
-index 624b5e0..c024cd4 100644
+index 624b5e0..1587195 100644
 --- a/src/actor/reactor/animation/mod.rs
 +++ b/src/actor/reactor/animation/mod.rs
 @@ -13,7 +13,7 @@ pub use transition::Animation;
@@ -84,124 +37,127 @@ index 624b5e0..c024cd4 100644
  use super::{Presentation, TransactionId};
  use crate::actor::app::{AppThreadHandle, FrameMode, FrameSource, Request, WindowId, pid_t};
  use crate::actor::reactor::Reactor;
-@@ -850,7 +850,7 @@ impl AnimationManager {
+@@ -767,7 +767,7 @@ impl AnimationManager {
+         let switching = presentation == Presentation::WorkspaceSwitch;
+         let held_parks = &mut reactor.workspace_switch_manager.held_parks;
+         if switching {
+-            held_parks.entry(space).or_default();
++            held_parks.entry(space).or_default().returning = false;
+         }
+         // Outside a switch too: an old window that moves during the hold is parked again.
+         let mut held = held_parks.get_mut(&space);
+@@ -850,6 +850,8 @@ impl AnimationManager {
                              reactor.window_tx_store.insert_position(wsid, txid, frame);
                          }
                          if let Some(held) = held.as_mut().filter(|_| switching && !park) {
--                            held.reveals.push((wsid, frame, None));
-+                            held.reveals.push((wsid, frame));
++                            held.returning |= window_server::get_window_frame(wsid)
++                                .is_some_and(|current| is_in_place(current, frame));
+                             held.reveals.push((wsid, frame, None));
                          }
                      }
-                 }
-@@ -869,8 +869,7 @@ impl AnimationManager {
+@@ -869,8 +871,9 @@ impl AnimationManager {
          }
          if let Some(held) = held {
              if switching {
 -                // Only for an app that never answers: some apply a move 200 ms late (#659).
 -                held.deadline = Some(Instant::now() + Duration::from_millis(300));
-+                held.deadline = Some(Instant::now() + HeldParks::LIMIT);
++                // Only for an app that never answers, as AX gives up after 1 s: one that was idle
++                // for minutes can take 400 ms, and nothing else would be on screen until then.
++                held.deadline = Some(Instant::now() + Duration::from_secs(1));
              }
              reactor.release_parks(Instant::now());
          }
-@@ -880,19 +879,22 @@ impl AnimationManager {
+@@ -880,12 +883,13 @@ impl AnimationManager {
  }
  
  impl Reactor {
 -    /// Sends the held parks once every reveal has stayed in place for `REVEAL_SETTLE` or is
 -    /// over (failed, gone or parked again), or the deadline has passed. A park superseded by
 -    /// a later write of its window is dropped.
-+    /// Sends the held parks once every reveal has stayed in place, in front of the old windows,
-+    /// for the settle time or is over (failed, gone or parked again), or the deadline has passed.
-+    /// A park superseded by a later write of its window is dropped.
++    /// Sends the held parks once every reveal is in place, for a while if needed, or is over
++    /// (failed, gone or parked again), or the deadline has passed with one still missing. A park
++    /// superseded by a later write of its window is dropped.
      pub(super) fn release_parks(&mut self, now: Instant) {
          let store = &self.window_tx_store;
 -        self.workspace_switch_manager.held_parks.retain(|&space, held| {
--            held.reveals.retain_mut(|(id, target, landed)| {
 +        let mut held_parks = std::mem::take(&mut self.workspace_switch_manager.held_parks);
-+        let mut late = Vec::new();
 +        held_parks.retain(|&space, held| {
-+            let mut waiting = Vec::new();
-+            held.reveals.retain_mut(|(id, target)| {
+             held.reveals.retain_mut(|(id, target, landed)| {
                  let Some(write) = store.get(id) else {
                      return false;
-                 };
-                 if let Some(latest) = write.target() {
-                     *target = latest;
--                    *landed = None;
-+                    waiting.push(*id);
+@@ -895,8 +899,8 @@ impl Reactor {
+                     *landed = None;
                      return !held.parks.iter().any(|(_, txid, ..)| *txid == write.txid);
                  }
-                 // Apps answer before WindowServer applies the move. They also clamp sizes, so
-@@ -907,8 +909,9 @@ impl Reactor {
+-                // Apps answer before WindowServer applies the move. They also clamp sizes, so
+-                // compare centers, except off the screen, where the position is clamped too.
++                // Apps answer before WindowServer applies the move. Off the screen, even the
++                // position is clamped.
+                 let center = target.mid();
+                 let screen = self.space_state.screen_by_space(space);
+                 if write.needs_full_retry()
+@@ -907,8 +911,7 @@ impl Reactor {
                  let Some(frame) = window_server::get_window_frame(*id) else {
                      return false;
                  };
 -                let in_place = frame.contains(center) || target.contains(frame.mid());
 -                *landed = in_place.then(|| landed.unwrap_or(now));
-+                if !frame.contains(center) && !target.contains(frame.mid()) {
-+                    waiting.push(*id);
-+                }
++                *landed = is_in_place(frame, *target).then(|| landed.unwrap_or(now));
                  true
              });
              held.parks.retain_mut(|(_, txid, _, frames)| {
-@@ -918,8 +921,22 @@ impl Reactor {
+@@ -918,6 +921,13 @@ impl Reactor {
                  });
                  !frames.is_empty()
              });
--            if !held.parks.is_empty() && !held.reveals.is_empty() && Some(now) < held.due() {
--                return true;
-+            if !held.parks.is_empty() && !held.reveals.is_empty() {
-+                let behind = self.behind_old_windows(space, &waiting);
-+                // After a click or with a menu open, nothing more will bring them in front.
-+                let coming = self.focus.pending().is_some()
-+                    || self.focus.stacking.is_some()
-+                    || self.can_raise_late(space, held);
-+                let settled = waiting.is_empty() && (behind.is_empty() || !coming);
-+                held.settled = settled.then(|| held.settled.unwrap_or(now));
-+                held.hidden = settled && behind.is_empty() && self.hides_old_windows(held);
-+                held.raise_at = None;
-+                if Some(now) < held.due() {
-+                    if !behind.is_empty() {
-+                        late.push((space, behind, waiting));
-+                    }
-+                    return true;
-+                }
++            held.settle = if self.may_uncover_wallpaper(space, held) {
++                HeldParks::REDRAW
++            } else if held.returning {
++                HeldParks::LANDING
++            } else {
++                Duration::ZERO
++            };
+             if !held.parks.is_empty() && !held.reveals.is_empty() && Some(now) < held.due() {
+                 return true;
              }
-             for (pid, txid, mode, frames) in held.parks.drain(..) {
-                 if let Some(app) = self.apps.get(&pid) {
-@@ -930,7 +947,54 @@ impl Reactor {
+@@ -930,7 +940,59 @@ impl Reactor {
              }
              false
          });
 +        self.workspace_switch_manager.held_parks = held_parks;
-+        for (space, behind, waiting) in late {
-+            let raise_at = self.raise_late_windows(space, behind, &waiting, now);
-+            if let Some(held) = self.workspace_switch_manager.held_parks.get_mut(&space) {
-+                held.raise_at = raise_at;
-+            }
-+        }
 +    }
 +
-+    /// Whether the windows to show cover all that the screens show of the windows to park.
-+    fn hides_old_windows(&self, held: &HeldParks) -> bool {
-+        let shown = held.reveals.iter();
-+        let shown: Vec<_> =
-+            shown.filter_map(|&(id, _)| window_server::get_window_frame(id)).collect();
-+        held.parks.iter().flat_map(|(.., frames)| frames).all(|&(wid, _)| {
-+            let id = self.windows.window(wid).and_then(|window| window.info.sys_id);
-+            id.and_then(window_server::get_window_frame).is_some_and(|frame| {
-+                self.space_state.screens.iter().all(|screen| {
-+                    let screen = self.layout_manager.parking_occluders.physical_bounds(screen);
-+                    is_covered(frame.intersection(&screen), &shown)
-+                })
-+            })
-+        })
++    /// Whether a window to show may have to be drawn again where the wallpaper is not seen yet:
++    /// the old and the new windows hide each other entirely.
++    fn may_uncover_wallpaper(&self, space: SpaceId, held: &HeldParks) -> bool {
++        let new = held.reveals.iter().map(|&(id, ..)| id);
++        let mut windows = new.clone().filter_map(|id| self.windows.tracked_window_id(id));
++        if !windows.any(|wid| self.windows.may_be_blank(wid)) {
++            return false;
++        }
++        let Some(screen) = self.space_state.screen_by_space(space) else { return false };
++        let screen = self.layout_manager.parking_occluders.physical_bounds(screen);
++        let frame = |id| Some(window_server::get_window_frame(id)?.intersection(&screen));
++        let old = held.parks.iter().flat_map(|(.., frames)| frames);
++        let old = old.filter_map(|&(wid, _)| self.windows.window(wid)?.info.sys_id);
++        let old: Vec<_> = old.filter_map(frame).collect();
++        let new: Vec<_> = new.filter_map(frame).collect();
++        old.iter().all(|&old| is_covered(old, &new)) && new.iter().all(|&new| is_covered(new, &old))
 +    }
 +}
 +
-+/// Whether `windows` cover `rect` together, give or take a point.
++/// Apps clamp sizes, so only the centers tell.
++fn is_in_place(frame: CGRect, target: CGRect) -> bool {
++    frame.contains(target.mid()) || target.contains(frame.mid())
++}
++
++/// The widest strip left bare that does not count: a gap, or what a terminal that only takes whole
++/// cells leaves of its tile.
++const SEAM: f64 = 20.;
++
++/// Whether `windows` cover `rect` together, but for a seam.
 +pub(super) fn is_covered(rect: CGRect, windows: &[CGRect]) -> bool {
-+    if rect.size.width <= 1. || rect.size.height <= 1. {
++    if rect.size.width <= SEAM || rect.size.height <= SEAM {
 +        return true;
      }
 +    let Some((window, others)) = windows.split_first() else { return false };
@@ -224,340 +180,53 @@ index 624b5e0..c024cd4 100644
  }
  
  fn reduce_motion_enabled() -> bool {
-diff --git a/src/actor/reactor/events/window.rs b/src/actor/reactor/events/window.rs
-index a3aeafb..eb5c03e 100644
---- a/src/actor/reactor/events/window.rs
-+++ b/src/actor/reactor/events/window.rs
-@@ -148,17 +148,21 @@ impl Reactor {
-         wid: WindowId,
-         frame: CGRect,
-     ) -> bool {
--        let Some(space) = self.assigned_space_for_window_id(wid) else {
--            return false;
--        };
-+        self.assigned_space_for_window_id(wid).is_some_and(|space| {
-+            self.layout_manager.layout_engine.has_own_floating_frame(&self.windows, space, wid)
-+                && self.is_on_screen(space, frame)
-+        })
-+    }
-+
-+    /// Whether `frame` is on the display of `space`, and not where Rift parks windows.
-+    pub(in crate::actor::reactor) fn is_on_screen(&self, space: SpaceId, frame: CGRect) -> bool {
-         let Some(screen) = self.space_state.screen_by_space(space) else {
-             return false;
-         };
-         let physical = |screen| self.layout_manager.parking_occluders.physical_bounds(screen);
-         let parking = HiddenWindowPlacement::parking_bounds(physical(screen), screen.frame);
-         let screens: Vec<_> = self.space_state.screens.iter().map(physical).collect();
--        self.layout_manager.layout_engine.has_own_floating_frame(&self.windows, space, wid)
--            && !HiddenWindowPlacement::is_hidden(parking, frame, &screens)
-+        !HiddenWindowPlacement::is_hidden(parking, frame, &screens)
-     }
- 
-     pub(in crate::actor::reactor) fn handle_window_frame_changed(
-diff --git a/src/actor/reactor/focus.rs b/src/actor/reactor/focus.rs
-index c2b0290..9991265 100644
---- a/src/actor/reactor/focus.rs
-+++ b/src/actor/reactor/focus.rs
-@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
- use objc2_core_foundation::{CGPoint, CGRect};
- use tracing::{info, trace};
- 
-+use super::managers::HeldParks;
- use super::prime::{PrimeInputs, Priming};
- use super::{Changes, Event, LayoutEvent, MenuState, Reactor, RefocusState};
- use crate::actor::app::{Quiet, Request, WindowId};
-@@ -378,6 +379,16 @@ impl Reactor {
-             {
-                 self.watch_self_raise(window, space, now);
-             }
-+            let switching = space.is_some()
-+                && self.workspace_switch_manager.active_workspace_switch == space
-+                && self.workspace_switch_manager.pending_workspace_switch_origin.is_some();
-+            if switching
-+                && let Some(space) = space
-+                && let order = self.behind_old_windows(space, &[])
-+                && !order.is_empty()
-+            {
-+                plan.bring_back(self.with_focused_first(order, window));
-+            }
-             // The focused window must end above any other windows being raised.
-             let mut in_place = plan.pointer
-                 || plan.in_place
-@@ -402,10 +413,7 @@ impl Reactor {
-                 }
-                 force_raise = true;
-             }
--            let native_first = space.is_some()
--                && self.workspace_switch_manager.active_workspace_switch == space
--                && self.workspace_switch_manager.pending_workspace_switch_origin.is_some()
--                && self.window_notify_tx.is_some();
-+            let native_first = switching && self.window_notify_tx.is_some();
-             // A window can have focus behind another one, as after a hover.
-             force_raise |= !in_place
-                 && !native_first
-@@ -614,6 +622,171 @@ impl Reactor {
-         plan.bring_back(order);
-     }
- 
-+    /// The windows of the active workspace, front to back, among those of the workspaces left
-+    /// that are still on the screen, which come with their frame.
-+    fn windows_on_screen(&self, space: SpaceId) -> Vec<(WindowId, Option<CGRect>)> {
-+        let ids = window_server::space_window_list_for_connection(&[space.get()], 0, false);
-+        ids.into_iter()
-+            .filter_map(|id| {
-+                let id = WindowServerId::new(id);
-+                let wid = self.windows.tracked_window_id(id)?;
-+                if self.window_in_non_active_workspace(space, wid) {
-+                    // Rift already has it parked: only macOS knows where it still is.
-+                    let frame = window_server::get_window_frame(id)?;
-+                    return self.is_on_screen(space, frame).then_some((wid, Some(frame)));
-+                }
-+                self.is_stacked(space, wid).then_some((wid, None))
-+            })
-+            .collect()
-+    }
-+
-+    /// The windows to raise, bottom to top, for the active workspace to be in front of the windows
-+    /// still on the screen of those left: what these cover, and what was over that. Leaves out
-+    /// the windows `waiting` to be in place.
-+    pub(super) fn behind_old_windows(
-+        &self,
-+        space: SpaceId,
-+        waiting: &[WindowServerId],
-+    ) -> Vec<WindowId> {
-+        let engine = &self.layout_manager.layout_engine;
-+        let frame = |wid| self.windows.window(wid).map(|state| state.frame_monotonic);
-+        let over = |a, b| frame(a).zip(frame(b)).is_some_and(|(a, b)| overlaps(&a, &b));
-+        let tile = |wid: &WindowId| !engine.is_window_floating(*wid);
-+        let focused = engine.focused_window().filter(tile);
-+        let (mut old, mut covered) = (Vec::new(), HashSet::default());
-+        let (mut order, mut tiles) = (Vec::new(), Vec::from_iter(focused));
-+        for (wid, left) in self.windows_on_screen(space) {
-+            if let Some(left) = left {
-+                old.push(left);
-+                continue;
-+            }
-+            if tile(&wid) && Some(wid) != focused {
-+                // The other tiles of a stack stay hidden.
-+                if tiles.iter().any(|&front| over(front, wid)) {
-+                    continue;
-+                }
-+                tiles.push(wid);
-+            }
-+            if self.is_waiting(wid, waiting) {
-+                continue;
-+            }
-+            if frame(wid).is_some_and(|frame| old.iter().any(|old| overlaps(old, &frame))) {
-+                covered.insert(wid);
-+            }
-+            order.push(wid);
-+        }
-+        order.reverse();
-+        order.sort_by_key(|wid| !tile(wid));
-+        let mut raised = Vec::new();
-+        for wid in order {
-+            if covered.contains(&wid) || raised.iter().any(|&below| over(wid, below)) {
-+                raised.push(wid);
-+            }
-+        }
-+        raised
-+    }
-+
-+    /// `order` with `window` last, so that it is activated first, unless it belongs below another.
-+    fn with_focused_first(&mut self, mut order: Vec<WindowId>, window: WindowId) -> Vec<WindowId> {
-+        let engine = &self.layout_manager.layout_engine;
-+        let frame = |wid| self.windows.window(wid).map(|state| state.frame_monotonic);
-+        let above = order.iter().position(|&wid| wid == window).map_or(0, |at| at + 1);
-+        let below_another = order[above..].iter().any(|&wid| {
-+            engine.is_window_floating(wid) && !engine.is_window_floating(window)
-+                || frame(wid).zip(frame(window)).is_some_and(|(a, b)| overlaps(&a, &b))
-+        });
-+        if !below_another {
-+            order.retain(|&wid| wid != window);
-+            order.push(window);
-+        }
-+        self.focus.restack =
-+            order.iter().copied().filter(|&wid| engine.is_window_floating(wid)).collect();
-+        order
-+    }
-+
-+    fn is_waiting(&self, window: WindowId, waiting: &[WindowServerId]) -> bool {
-+        let id = self.windows.window(window).and_then(|state| state.info.sys_id);
-+        id.is_some_and(|id| waiting.contains(&id))
-+    }
-+
-+    /// Whether a late raise would not disturb what the user did since the switch.
-+    pub(super) fn can_raise_late(&self, space: SpaceId, held: &HeldParks) -> bool {
-+        let since = held.deadline.map(|at| at - HeldParks::LIMIT);
-+        self.focus.input_at <= since && !self.blocks_raises(space)
-+    }
-+
-+    /// Ask again for `order`, whose windows are in place, unless what a switch asked for can still
-+    /// bring them in front of the old ones. Returns when to look again if no event tells.
-+    pub(super) fn raise_late_windows(
-+        &mut self,
-+        space: SpaceId,
-+        mut order: Vec<WindowId>,
-+        waiting: &[WindowServerId],
-+        now: Instant,
-+    ) -> Option<Instant> {
-+        let switches = &self.workspace_switch_manager;
-+        let pending = self.focus.pending();
-+        let window = pending
-+            .map(|intent| intent.window)
-+            .or(self.layout_manager.layout_engine.focused_window())?;
-+        if switches.pending_workspace_switch_origin.is_some()
-+            || !self.can_raise_late(space, switches.held_parks.get(&space)?)
-+            || !self.is_workspace_focus_candidate(space, window)
-+        {
-+            return None;
-+        }
-+        let tracker = &self.main_window_tracker;
-+        let coming = match &self.focus.stacking {
-+            Some(stack) => stack.front.is_some_and(|front| {
-+                !self.is_waiting(front, waiting)
-+                    && (tracker.is_globally_frontmost(front.pid)
-+                        || stack.raised == [front] && stack.authority.is_current())
-+            }),
-+            None => pending
-+                .is_some_and(|intent| !intent.in_place && !self.is_waiting(intent.window, waiting)),
-+        };
-+        if coming {
-+            return None;
-+        }
-+        let asked_at = pending.map(|intent| intent.authority.deadline - FOCUS_LIFETIME);
-+        if let Some(at) = asked_at.max(self.focus.raised_at).map(|at| at + ORDER_LAG)
-+            && now < at
-+        {
-+            return Some(at);
-+        }
-+        if !self.is_waiting(window, waiting) {
-+            order = self.with_focused_first(order, window);
-+        }
-+        let intent = self.focus.latest.as_mut();
-+        let (warp, overview) = intent.map_or((None, None), |intent| {
-+            (intent.warp.take(), intent.overview.take().map(|stamp| (space, stamp)))
-+        });
-+        let mut plan = FocusPlan {
-+            focus_window: Some((window, warp)),
-+            focus_quiet: Quiet::Yes,
-+            in_place: true,
-+            ..Default::default()
-+        };
-+        plan.bring_back(order);
-+        self.submit_focus(plan, overview);
-+        Some(now + ORDER_LAG)
-+    }
-+
-+    /// WindowServer reports the front window of the active app as focused: one that a cancelled
-+    /// raise brings in front late does not take the keyboard from its sibling.
-+    pub(super) fn note_late_raise(&mut self, event: &Event) {
-+        if let Event::WindowServerFocusChanged(window, ..) = event
-+            && self.focus.pending().is_none()
-+            && let Some(main) = self.main_window()
-+            && main != *window
-+            && main.pid == window.pid
-+            && let mut late = self.focus.superseded.iter().filter(|(w, _)| w == window)
-+            && late.any(|&(_, until)| Instant::now() < until)
-+        {
-+            self.main_window_tracker.in_place = Some((main, Some(*window)));
-+        }
-+    }
-+
-     /// The tile in front of a float that it overlaps, if any.
-     fn tile_over_float(&self, stack: &[WindowId]) -> Option<WindowId> {
-         let engine = &self.layout_manager.layout_engine;
-@@ -746,7 +919,12 @@ impl Reactor {
-     pub(super) fn blocks_stacking(&self, space: SpaceId) -> bool {
-         self.focus.pending().is_some()
-             || self.focus.stacking.is_some()
--            || !matches!(self.menu_state, MenuState::Closed)
-+            || self.blocks_raises(space)
-+    }
-+
-+    /// Whether a menu, Mission Control, a drag or a panel would be disturbed by a raise.
-+    fn blocks_raises(&self, space: SpaceId) -> bool {
-+        !matches!(self.menu_state, MenuState::Closed)
-             || self.is_mission_control_active()
-             || self.is_in_drag()
-             || self
-@@ -967,8 +1145,8 @@ impl Reactor {
-             return false;
-         }
-         let Some(space) = self.assigned_space_for_window_id(front) else { return true };
--        let order: Vec<_> =
--            self.stacked_windows(space).filter(|wid| !stack.given_up.contains(wid)).collect();
-+        let order = self.windows_on_screen(space).into_iter().map(|(wid, _)| wid);
-+        let order: Vec<_> = order.filter(|wid| !stack.given_up.contains(wid)).collect();
-         let mut expected = vec![front];
-         expected.extend(stack.raised.iter().rev().filter(|&&window| window != front));
-         expected.retain(|window| order.contains(window));
-@@ -1235,7 +1413,17 @@ impl Reactor {
-             && self.windows.opened_at(window).is_some_and(|at| at > asked_at);
-         if new {
-             self.cancel_focus();
-+            self.focus.borrowed = None;
-             self.focus.missed_hover = false;
-+            // What was asked for can still land, in front of the new window or of a float.
-+            self.focus.check_order = true;
-+            self.focus.recheck_at = Some(Instant::now() + ORDER_LAG);
-+            let plan = FocusPlan {
-+                focus_window: Some((window, None)),
-+                focus_quiet: Quiet::Yes,
-+                ..Default::default()
-+            };
-+            self.submit_focus(plan, None);
-         }
-         new
-     }
 diff --git a/src/actor/reactor/managers.rs b/src/actor/reactor/managers.rs
-index 711840e..1b3f972 100644
+index 711840e..bbf0981 100644
 --- a/src/actor/reactor/managers.rs
 +++ b/src/actor/reactor/managers.rs
-@@ -148,21 +148,35 @@ pub struct WorkspaceSwitchManager {
- /// landed so the wallpaper never shows between the two.
- #[derive(Default)]
- pub(super) struct HeldParks {
--    /// Each window to show, with its latest target and since when WindowServer has it there.
--    pub(super) reveals: Vec<(WindowServerId, CGRect, Option<Instant>)>,
-+    /// Each window to show, with its latest target.
-+    pub(super) reveals: Vec<(WindowServerId, CGRect)>,
+@@ -152,17 +152,24 @@ pub(super) struct HeldParks {
+     pub(super) reveals: Vec<(WindowServerId, CGRect, Option<Instant>)>,
      pub(super) parks: Vec<(pid_t, TransactionId, FrameMode, Vec<(WindowId, CGRect)>)>,
      pub(super) deadline: Option<Instant>,
-+    /// Since when WindowServer has every window to show in place and in front of the old ones.
-+    pub(super) settled: Option<Instant>,
-+    /// Whether the windows to show then hide the old ones entirely.
-+    pub(super) hidden: bool,
-+    /// When to ask again for windows in place that are still behind the old ones.
-+    pub(super) raise_at: Option<Instant>,
++    /// Whether a window to show was in place before it was asked to: its own park may yet land.
++    pub(super) returning: bool,
++    /// How long every window to show has to stay in place.
++    pub(super) settle: Duration,
  }
  
  impl HeldParks {
-     /// WindowServer reports a window in place up to 50 ms before its contents are on screen.
-     pub(super) const REVEAL_SETTLE: Duration = Duration::from_millis(50);
-+    /// An app hidden for long can take this to draw again, and nobody sees the old windows.
-+    pub(super) const HIDDEN_SETTLE: Duration = Duration::from_millis(300);
-+    /// Only for an app that never answers, as AX gives up after 1 s. One that was idle for minutes
-+    /// can take 400 ms, and nothing else would be on screen until then.
-+    pub(super) const LIMIT: Duration = Duration::from_secs(1);
+-    /// WindowServer reports a window in place up to 50 ms before its contents are on screen.
+-    pub(super) const REVEAL_SETTLE: Duration = Duration::from_millis(50);
++    /// An app that dropped its contents took up to 157 ms to draw again, unseen behind the old
++    /// windows, once its window was in place.
++    pub(super) const REDRAW: Duration = Duration::from_millis(200);
++    /// How long after its app answered WindowServer can still show a window at its old place.
++    pub(super) const LANDING: Duration = Duration::from_millis(50);
  
      /// When the parks are due if nothing else happens.
      pub(super) fn due(&self) -> Option<Instant> {
--        let landed = self.reveals.iter().map(|&(_, _, landed)| landed);
--        let landed = landed.collect::<Option<Vec<_>>>().and_then(|all| all.into_iter().max());
+         let landed = self.reveals.iter().map(|&(_, _, landed)| landed);
+         let landed = landed.collect::<Option<Vec<_>>>().and_then(|all| all.into_iter().max());
 -        landed.map(|at| at + Self::REVEAL_SETTLE).into_iter().chain(self.deadline).min()
-+        match self.settled {
-+            Some(at) if self.hidden => Some(at + Self::HIDDEN_SETTLE),
-+            settled => {
-+                settled.map(|at| at + Self::REVEAL_SETTLE).into_iter().chain(self.deadline).min()
-+            }
-+        }
++        landed.map(|at| at + self.settle).or(self.deadline)
      }
  }
  
+@@ -495,6 +502,12 @@ impl Reactor {
+             if update.frames.is_empty() {
+                 continue;
+             }
++            let workspaces = self.layout_manager.layout_engine.workspaces();
++            let active = workspaces.active_workspace(update.space);
++            for &(window, _) in &update.frames {
++                let shown = self.windows.workspace_for_window(window) == active;
++                self.windows.note_shown(window, shown, Instant::now());
++            }
+             let changed = AnimationManager::apply_layout_with_occluded(
+                 self,
+                 update.space,
 diff --git a/src/actor/reactor/tests/focus_sequences.rs b/src/actor/reactor/tests/focus_sequences.rs
-index 6a49aad..8c7a676 100644
+index 6a49aad..0e58035 100644
 --- a/src/actor/reactor/tests/focus_sequences.rs
 +++ b/src/actor/reactor/tests/focus_sequences.rs
 @@ -7,6 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -612,7 +281,7 @@ index 6a49aad..8c7a676 100644
                          FocusMode::Raise => {
                              self.activate(window);
                              FocusExecution::Issued
-@@ -448,11 +450,36 @@ impl Sim {
+@@ -448,11 +450,20 @@ impl Sim {
                      for event in self.frames.simulate_events_for_requests(vec![request]) {
                          self.send(pid, event);
                      }
@@ -630,26 +299,10 @@ index 6a49aad..8c7a676 100644
 +        }
 +    }
 +
-+    /// The first window to show that a window of another workspace, still on screen, covers.
-+    fn covered_by_old(&self) -> Option<(WindowId, WindowId)> {
-+        self.shown().into_iter().find_map(|window| {
-+            let frame = self.frame(window);
-+            let mut front = self.order.iter().take_while(|&&w| w != window);
-+            let old = front.find(|&&w| {
-+                let part = self.frame(w).intersection(&SCREEN).size;
-+                self.workspace[&w] != self.active
-+                    && part.width > 4.
-+                    && part.height > 4.
-+                    && focus::overlaps(&self.frame(w), &frame)
-+            });
-+            Some((window, *old?))
-+        })
-+    }
-+
      /// Deliver everything, then again each time Rift waits for.
      fn settle(&mut self) -> Result<(), String> {
          for _ in 0..100 {
-@@ -575,6 +602,7 @@ impl Sim {
+@@ -575,6 +586,7 @@ impl Sim {
          window_server::set_window_spaces_override(id, Some(vec![1]));
          window_server::set_window_ordered_in_override(id, Some(true));
          self.frames.windows.insert(window, TestWindowState { frame, ..Default::default() });
@@ -657,65 +310,32 @@ index 6a49aad..8c7a676 100644
          self.workspace.insert(window, self.active);
          self.floating.insert(window, floating);
          if floating {
-@@ -823,6 +851,11 @@ impl Sim {
-             return Ok(());
-         }
-         self.settle()?;
-+        if let (Switch(_), true, Some((window, old))) =
-+            (step.action, settled, self.covered_by_old())
-+        {
-+            return Err(format!("R8 {window:?} is behind {old:?}, of the workspace left"));
-+        }
-         // The action itself, then two repairs at most.
-         let most = 3 * (self.shown().len() + 3);
-         if settled && self.asked > most {
-@@ -1390,7 +1423,7 @@ fn a_new_layout_only_brings_up_what_it_must() {
- #[test]
- fn focus_and_order_survive_what_the_random_sequences_found() {
-     let floating = Layout(LayoutMode::Floating);
--    let cases: [&[(Action, bool)]; 5] = [
-+    let cases: [&[(Action, bool)]; 8] = [
-         // A float of the hovered app covers its tile, besides one of another app.
-         &[
-             (Open(true, 0), false),
-@@ -1424,6 +1457,33 @@ fn focus_and_order_survive_what_the_random_sequences_found() {
-             (Click(0), true),
-             (Next, false),
-         ],
-+        // A command while the raise of a switch is on its way, all in one app.
-+        &[
-+            (Open(false, 0), false),
-+            (Open(true, 1), false),
-+            (Switch(1), false),
-+            (Open(false, 1), false),
-+            (Switch(0), true),
-+            (Next, false),
-+        ],
-+        // A window opens while the raises of a switch are on their way, in another app then in
-+        // the same one.
-+        &[
-+            (Open(true, 0), false),
-+            (Open(false, 1), false),
-+            (Switch(1), false),
-+            (Open(false, 0), false),
-+            (Switch(0), true),
-+            (Open(false, 0), false),
-+        ],
-+        &[
-+            (Open(false, 0), false),
-+            (Open(true, 1), false),
-+            (Switch(1), false),
-+            (Open(false, 1), false),
-+            (Switch(0), true),
-+            (Open(true, 1), false),
-+        ],
-     ];
-     let mut failures = Vec::new();
-     for actions in cases {
-@@ -2294,3 +2354,150 @@ fn a_key_press_does_not_delay_what_a_command_or_a_close_asks_for() {
+@@ -782,6 +794,9 @@ impl Sim {
+             }
+             Switch(to) | Move(to) if to == self.active => return Ok(()),
+             Switch(to) => {
++                if step.salt % 2 == 0 {
++                    keep_contents(self);
++                }
+                 self.left.remove(&self.active);
+                 if let Some(key) = key.filter(|key| settled && before.contains(key)) {
+                     let frames = before.iter().map(|&w| self.frame(w)).collect();
+@@ -2294,3 +2309,142 @@ fn a_key_press_does_not_delay_what_a_command_or_a_close_asks_for() {
          assert!(floats_are_in_front(&sim), "salt {salt}, {case}: {:?}", sim.shown());
      }
  }
++
++/// Every hidden window was shown long enough, and so recently that it kept its contents.
++fn keep_contents(sim: &mut Sim) {
++    let now = Instant::now();
++    for (&window, &workspace) in &sim.workspace {
++        if workspace != sim.active {
++            let windows = &mut sim.reactor.windows;
++            windows.note_shown(window, true, now - Duration::from_secs(5));
++            windows.note_shown(window, false, now);
++        }
++    }
++}
 +
 +/// Switch workspaces and let everything but the settle time of the hold go by.
 +fn switch(sim: &mut Sim, to: usize) {
@@ -736,30 +356,39 @@ index 6a49aad..8c7a676 100644
 +}
 +
 +#[test]
-+fn a_switch_brings_the_new_windows_in_front_before_the_old_ones_leave() {
++fn the_old_windows_leave_at_once_unless_the_wallpaper_could_show_behind_them() {
 +    let (tile, float) = (Open(false, 0), Open(true, 0));
-+    // What each workspace has, and whether the first then hides behind the second.
-+    let cases: [(&[Action], &[Action], bool); 5] = [
-+        (&[float], &[tile], true),
++    // What each workspace has, and whether they hide each other entirely.
++    let cases: [(&[Action], &[Action], bool); 6] = [
 +        (&[tile], &[tile], true),
 +        (&[tile], &[tile, tile], true),
-+        (&[tile], &[float], false),
++        (&[tile, tile], &[tile], true),
 +        (&[tile], &[tile, float, float], true),
++        (&[float], &[tile], false),
++        (&[tile], &[float], false),
 +    ];
-+    for (left, shown, hidden) in cases {
-+        for salt in 1..20 {
++    for (left, shown, same_area) in cases {
++        for (salt, kept) in (1..20).flat_map(|salt| [(salt, true), (salt, false)]) {
 +            let actions = [shown, &[Switch(1)], left, &[Switch(0), Switch(1)]].concat();
 +            let mut sim = reach(salt, &actions);
-+            let old = sim.shown()[0];
-+            let case = format!("{left:?} to {shown:?}, salt {salt}");
++            let old = sim.shown();
++            let case = format!("{left:?} to {shown:?}, salt {salt}, kept: {kept}");
++            if kept {
++                keep_contents(&mut sim);
++            } else {
++                sim.reactor.windows.note_woke(Instant::now());
++            }
++            let order = sim.order.clone();
 +            switch(&mut sim, 0);
-+            assert!(on_screen(&sim, old), "{case}: left too soon");
-+            assert_eq!(sim.covered_by_old(), None, "{case}");
-+            assert_eq!(held(&sim).unwrap().hidden, hidden, "{case}");
++            let holds = same_area && !kept;
++            assert_eq!(held(&sim).is_some(), holds, "{case}");
++            assert!(old.iter().all(|&w| on_screen(&sim, w) == holds), "{case}");
++            if holds && shown.len() == 1 {
++                assert_eq!(sim.order, order, "{case}: the old window is seen through the new one");
++            }
 +
-+            // Quick return: the old windows are still there, now behind.
++            // Quick return, with the old windows still there or not.
 +            switch(&mut sim, 1);
-+            assert_eq!((sim.covered_by_old(), sim.key), (None, Some(old)), "{case}");
 +            sim.pause().unwrap();
 +            assert!(sim.order.iter().all(|&w| on_screen(&sim, w) == (sim.workspace[&w] == 1)));
 +        }
@@ -792,23 +421,6 @@ index 6a49aad..8c7a676 100644
 +    window_server::set_space_window_list_for_connection_override(None);
 +}
 +
-+#[test]
-+fn a_switch_that_finds_the_right_order_raises_nothing() {
-+    for salt in 1..20 {
-+        let away = [Switch(1), Open(false, 0)];
-+        let mut sim = reach(salt, &[&TWO_AND_TWO[..], &away].concat());
-+        let old = sim.shown()[0];
-+        sim.order.retain(|&w| w != old);
-+        sim.order.push(old);
-+        sim.reorder();
-+        let order = sim.order.clone();
-+        switch(&mut sim, 0);
-+        window_server::set_space_window_list_for_connection_override(None);
-+        assert!(on_screen(&sim, old));
-+        assert_eq!((sim.order, sim.asked), (order, 1), "salt {salt}");
-+    }
-+}
-+
 +/// Let `delay` go by in real time, with each timer that Rift sets.
 +fn wait(sim: &mut Sim, delay: Duration) {
 +    let until = Instant::now() + delay;
@@ -822,114 +434,222 @@ index 6a49aad..8c7a676 100644
 +}
 +
 +#[test]
-+fn the_old_windows_stay_until_an_app_that_wakes_slowly_has_its_window_in_front() {
++fn the_old_windows_stay_until_a_slow_app_has_answered_but_not_for_ever() {
 +    // Alone, or with another tile whose app answers at once.
 +    let (tile, millis) = (Open(false, 0), Duration::from_millis);
-+    for shown in [&[tile][..], &[tile, tile]] {
-+        for wakes in [true, false] {
-+            let actions = [shown, &[Switch(1), tile, Switch(0), Switch(1)]].concat();
-+            let mut sim = reach(1, &actions);
-+            let old = sim.shown()[0];
-+            let left = sim.left[&0].clone();
-+            // The one that gets the keyboard, so the first to be raised.
-+            let slow = left.0;
-+            sim.asleep = Some(slow.pid);
-+            let start = Instant::now();
-+            switch(&mut sim, 0);
-+            wait(&mut sim, millis(400));
-+            assert!(on_screen(&sim, old) && !on_screen(&sim, slow), "{shown:?}");
-+            let place = |sim: &Sim, window| sim.order.iter().position(|&w| w == window);
-+            for &fast in left.1.iter().filter(|&&w| w != slow) {
-+                assert!(place(&sim, fast) < place(&sim, old), "{shown:?}: {:?}", sim.order);
-+            }
-+            if wakes {
-+                // The deadline, out of reach of a slow machine.
-+                let parks = &mut sim.reactor.workspace_switch_manager.held_parks;
-+                parks.get_mut(&SpaceId::new(1)).unwrap().deadline = Some(start + millis(60_000));
-+                sim.asleep = None;
-+                while held(&sim).unwrap().settled.is_none() {
-+                    wait(&mut sim, millis(1));
-+                }
-+                assert!(on_screen(&sim, old), "{shown:?}: its app has yet to draw");
-+                assert_eq!((sim.covered_by_old(), sim.key), (None, Some(slow)), "{shown:?}");
-+                wait(&mut sim, millis(400));
-+            } else {
-+                wait(&mut sim, (HeldParks::LIMIT - millis(300)).saturating_sub(start.elapsed()));
-+                assert!(on_screen(&sim, old), "{shown:?}");
-+                wait(&mut sim, (HeldParks::LIMIT + millis(50)).saturating_sub(start.elapsed()));
-+            }
-+            assert!(!on_screen(&sim, old), "{shown:?}, wakes: {wakes}");
++    for (shown, wakes) in
++        [&[tile][..], &[tile, tile]].into_iter().flat_map(|shown| [(shown, true), (shown, false)])
++    {
++        let actions = [shown, &[Switch(1), tile, Switch(0), Switch(1)]].concat();
++        let mut sim = reach(1, &actions);
++        let old = sim.shown()[0];
++        let slow = sim.left[&0].0;
++        keep_contents(&mut sim);
++        sim.asleep = Some(slow.pid);
++        let start = Instant::now();
++        switch(&mut sim, 0);
++        wait(&mut sim, millis(400));
++        assert!(on_screen(&sim, old) && !on_screen(&sim, slow), "{shown:?}");
++        if wakes {
++            sim.asleep = None;
++            sim.settle().unwrap();
++            assert!(on_screen(&sim, slow), "{shown:?}");
++        } else {
++            wait(&mut sim, millis(700).saturating_sub(start.elapsed()));
++            assert!(on_screen(&sim, old), "{shown:?}");
++            wait(&mut sim, millis(1500).saturating_sub(start.elapsed()));
 +        }
++        assert!(!on_screen(&sim, old), "{shown:?}, wakes: {wakes}");
 +    }
 +    window_server::set_space_window_list_for_connection_override(None);
 +}
 diff --git a/src/actor/reactor/tests/held_parks.rs b/src/actor/reactor/tests/held_parks.rs
-index 6a8bcf0..528fdd7 100644
+index 6a8bcf0..70bb4d6 100644
 --- a/src/actor/reactor/tests/held_parks.rs
 +++ b/src/actor/reactor/tests/held_parks.rs
-@@ -286,3 +286,130 @@ fn a_quick_return_does_not_take_a_window_yet_to_be_parked_for_a_landed_one() {
+@@ -43,6 +43,13 @@ fn ack(reactor: &mut Reactor, wid: WindowId) {
+     reactor.handle_event(event);
+ }
+ 
++/// Has `wid`, hidden, last shown for `time` and until `ago`.
++fn last_shown(reactor: &mut Reactor, wid: WindowId, time: Duration, ago: Duration) {
++    let until = Instant::now() - ago;
++    reactor.windows.note_shown(wid, true, until - time);
++    reactor.windows.note_shown(wid, false, until);
++}
++
+ /// When the parks are due once every reveal has landed.
+ fn due(reactor: &Reactor) -> Instant {
+     reactor.workspace_switch_manager.held_parks[&SpaceId::new(1)].due().unwrap()
+@@ -169,6 +176,9 @@ fn switch_with_window_server_at(frame: CGRect) -> (Apps, Reactor, WindowServerId
+     let (mut apps, mut reactor) = one_window_per_workspace(2);
+     let id = reactor.test_window_server_id(app(2));
+     window_server::set_window_frame_override(id, Some(frame));
++    // Its app may have to draw it again.
++    let old = reactor.test_window_server_id(app(1));
++    window_server::set_window_frame_override(old, Some(SCREEN));
+     switch(&mut reactor, 1);
+     assert_eq!(writes(&mut apps), [(app(2), true)]);
+     ack(&mut reactor, app(2));
+@@ -186,8 +196,8 @@ fn parks_wait_until_window_server_shows_the_new_window() {
+     reactor.handle_loop_event(Event::WindowServerMoved);
+     assert_eq!(writes(&mut apps), [], "its contents are not on screen yet");
+     let due = due(&reactor);
+-    assert!(due >= before + HeldParks::REVEAL_SETTLE);
+-    assert!(due <= Instant::now() + HeldParks::REVEAL_SETTLE);
++    assert!(due >= before + HeldParks::REDRAW);
++    assert!(due <= Instant::now() + HeldParks::REDRAW);
+     reactor.release_parks(due - Duration::from_millis(1));
+     assert_eq!(writes(&mut apps), []);
+     reactor.release_parks(due);
+@@ -196,13 +206,13 @@ fn parks_wait_until_window_server_shows_the_new_window() {
+ }
+ 
+ #[test]
+-fn the_reactor_parks_after_the_settle_without_another_event() {
++fn the_reactor_parks_after_the_redraw_without_another_event() {
+     let (mut apps, reactor, id) = switch_with_window_server_at(SCREEN);
+     assert_eq!(writes(&mut apps), []);
+     let (events_tx, events) = actor::channel();
+     Executor::run(async move {
+         let wait = async {
+-            Timer::sleep(HeldParks::REVEAL_SETTLE * 4).await;
++            Timer::sleep(HeldParks::REDRAW * 3).await;
+             drop(events_tx);
+         };
+         tokio::join!(Reactor::run_reactor_loop(Rc::new(RefCell::new(reactor)), events), wait);
+@@ -220,15 +230,16 @@ fn a_window_that_leaves_its_place_settles_again() {
+     reactor.release_parks(late);
+     window_server::set_window_frame_override(id, Some(SCREEN));
+     reactor.release_parks(late);
+-    assert_eq!(due(&reactor), late + HeldParks::REVEAL_SETTLE);
++    assert_eq!(due(&reactor), late + HeldParks::REDRAW);
+     reactor.release_parks(first);
+     assert_eq!(writes(&mut apps), []);
+ 
+-    // The deadline still wins.
++    // The deadline is only for a window that is not there yet.
+     let held = &mut reactor.workspace_switch_manager.held_parks;
+     held.get_mut(&SpaceId::new(1)).unwrap().deadline = Some(first);
+-    assert_eq!(due(&reactor), first);
+-    reactor.release_parks(first);
++    let settled = due(&reactor);
++    assert_eq!(settled, late + HeldParks::REDRAW);
++    reactor.release_parks(settled);
+     assert_eq!(writes(&mut apps), [(app(1), false)]);
+     window_server::set_window_frame_override(id, None);
+ }
+@@ -238,8 +249,9 @@ fn a_switch_during_the_settle_replaces_the_parks() {
+     let (mut apps, mut reactor, id) = switch_with_window_server_at(SCREEN);
+     switch(&mut reactor, 0);
+     assert_eq!(writes(&mut apps), [(app(1), true)]);
+-    // WindowServer knows no frame of this one, so it has nothing to settle.
+     ack(&mut reactor, app(1));
++    // The one that never left is still in front, so nobody sees the other one stay.
++    reactor.release_parks(Instant::now() + HeldParks::REDRAW);
+     assert_eq!(writes(&mut apps), [(app(2), false)]);
+     window_server::set_window_frame_override(id, None);
+ }
+@@ -248,9 +260,14 @@ fn a_switch_during_the_settle_replaces_the_parks() {
+ fn a_window_clamped_to_another_size_has_landed() {
+     for side in [300., 2500.] {
+         let clamped = CGRect::new(SCREEN.origin, CGSize::new(side, side));
+-        let (mut apps, mut reactor, id) = switch_with_window_server_at(clamped);
+-        let due = due(&reactor);
+-        reactor.release_parks(due);
++        let (mut apps, mut reactor, id) = switch_with_window_server_at(PARKED);
++        window_server::set_window_frame_override(id, Some(clamped));
++        reactor.handle_loop_event(Event::WindowServerMoved);
++        // The small one leaves the wallpaper to see anyway: there is nothing to wait for.
++        if side == 2500. {
++            assert_eq!(writes(&mut apps), []);
++            reactor.release_parks(Instant::now() + HeldParks::REDRAW);
++        }
+         assert_eq!(writes(&mut apps), [(app(1), false)], "side: {side}");
+         window_server::set_window_frame_override(id, None);
+     }
+@@ -266,6 +283,7 @@ fn a_quick_return_does_not_take_a_window_yet_to_be_parked_for_a_landed_one() {
+     let returning = reactor.test_window_server_id(app(1));
+     window_server::set_window_frame_override(returning, Some(SCREEN));
+     ack(&mut reactor, app(1));
++    last_shown(&mut reactor, app(1), Duration::from_secs(5), Duration::ZERO);
+     switch(&mut reactor, 0);
+     assert_eq!(writes(&mut apps), [(app(1), true)]);
+     ack(&mut reactor, app(1));
+@@ -286,3 +304,88 @@ fn a_quick_return_does_not_take_a_window_yet_to_be_parked_for_a_landed_one() {
          window_server::set_window_frame_override(id, None);
      }
  }
 +
 +#[test]
-+fn parks_wait_for_the_new_window_in_front_then_for_its_app_to_draw_if_nobody_sees_the_old_one() {
++fn parks_only_wait_for_a_window_that_may_be_blank_and_has_the_area_of_the_old_one() {
 +    let half = CGRect::new(SCREEN.origin, CGSize::new(1000., 500.));
-+    for (old, new, hidden) in [(SCREEN, SCREEN, true), (half, SCREEN, true), (SCREEN, half, false)]
-+    {
++    let secs = Duration::from_secs;
++    let (long, brief) = (secs(5), Duration::from_millis(200));
++    let cases = [
++        // Shown for how long and until when, before how long ago, if ever.
++        (SCREEN, SCREEN, Some((long, secs(5))), false),
++        (SCREEN, SCREEN, Some((long, secs(70))), true),
++        (SCREEN, SCREEN, None, true),
++        // A terminal that only takes whole cells.
++        (SCREEN, CGRect::new(SCREEN.origin, CGSize::new(993., 989.)), Some((long, secs(70))), true),
++        // It had no time to draw since.
++        (SCREEN, SCREEN, Some((brief, secs(5))), true),
++        // From a float, then to a float.
++        (half, SCREEN, Some((long, secs(70))), false),
++        (SCREEN, half, Some((long, secs(70))), false),
++    ];
++    for (old, new, shown, waits) in cases {
 +        let (mut apps, mut reactor) = one_window_per_workspace(2);
++        let case = format!("{old:?} before {new:?}, shown {shown:?}");
++        if let Some((time, ago)) = shown {
++            last_shown(&mut reactor, app(2), time, ago);
++        }
 +        let ids = [app(1), app(2)].map(|wid| reactor.test_window_server_id(wid));
-+        let order = |front: usize| {
-+            let ids = vec![ids[front].as_u32(), ids[1 - front].as_u32()];
-+            window_server::set_space_window_list_for_connection_override(Some(ids));
-+        };
 +        window_server::set_window_frame_override(ids[0], Some(old));
-+        window_server::set_window_frame_override(ids[1], Some(new));
-+        order(0);
++        window_server::set_window_frame_override(ids[1], Some(PARKED));
++        // The old window stays in front.
++        set_window_order(&reactor, &[app(1), app(2)]);
 +        switch(&mut reactor, 1);
 +        ack(&mut reactor, app(2));
-+        let deadline = Instant::now() + HeldParks::REVEAL_SETTLE * 4;
-+        let held = &mut reactor.workspace_switch_manager.held_parks;
-+        held.get_mut(&SpaceId::new(1)).unwrap().deadline = Some(deadline);
-+        reactor.handle_loop_event(Event::WindowServerMoved);
-+        assert_eq!(due(&reactor), deadline, "the old window is still in front");
-+        // A second request would cut short a raise that takes its app a while.
-+        let (plans, mut submitted) = actor::channel();
-+        reactor.focus_plans = Some(plans);
-+        reactor.release_parks(deadline - Duration::from_millis(1));
-+        assert!(submitted.try_recv().is_err());
++        assert_eq!(writes(&mut apps), [(app(2), true)], "{case}");
 +
 +        let before = Instant::now();
-+        order(1);
-+        reactor.handle_loop_event(Event::WindowServerReordered(ids[1]));
-+        let settle = if hidden { HeldParks::HIDDEN_SETTLE } else { HeldParks::REVEAL_SETTLE };
-+        let due = due(&reactor);
-+        assert!(due >= (before + settle).min(deadline) && due <= Instant::now() + settle);
-+        assert_eq!(writes(&mut apps), [(app(2), true)], "{old:?} behind {new:?}");
-+        reactor.release_parks(due);
-+        assert_eq!(writes(&mut apps), [(app(1), false)], "{old:?} behind {new:?}");
++        window_server::set_window_frame_override(ids[1], Some(new));
++        reactor.handle_loop_event(Event::WindowServerMoved);
++        if waits {
++            let due = due(&reactor);
++            assert!(due >= before + HeldParks::REDRAW, "{case}");
++            assert!(due <= Instant::now() + HeldParks::REDRAW, "{case}");
++            assert_eq!(writes(&mut apps), [], "{case}");
++            reactor.release_parks(due);
++        }
++        // Else on the event that put it in place.
++        assert_eq!(writes(&mut apps), [(app(1), false)], "{case}");
 +        window_server::set_space_window_list_for_connection_override(None);
++        ids.iter().for_each(|&id| window_server::set_window_frame_override(id, None));
 +    }
 +}
 +
 +#[test]
-+fn an_old_window_that_nothing_will_cover_leaves_as_soon_as_the_new_one_is_in_place() {
-+    let (mut apps, mut reactor) = one_window_per_workspace(2);
-+    let ids = [app(1), app(2)].map(|wid| reactor.test_window_server_id(wid));
-+    ids.iter().for_each(|&id| window_server::set_window_frame_override(id, Some(SCREEN)));
-+    let order = ids.map(|id| id.as_u32()).to_vec();
-+    window_server::set_space_window_list_for_connection_override(Some(order));
-+    switch(&mut reactor, 1);
-+    // A click cancels the raise.
-+    let held = &mut reactor.workspace_switch_manager.held_parks;
-+    held.get_mut(&SpaceId::new(1)).unwrap().deadline = Some(Instant::now() + HeldParks::LIMIT);
-+    reactor.handle_event(Event::FocusInput);
-+    ack(&mut reactor, app(2));
-+    assert!(due(&reactor) <= Instant::now() + HeldParks::REVEAL_SETTLE);
-+    reactor.release_parks(due(&reactor));
-+    assert_eq!(writes(&mut apps), [(app(1), false), (app(2), true)]);
-+    window_server::set_space_window_list_for_connection_override(None);
-+    ids.iter().for_each(|&id| window_server::set_window_frame_override(id, None));
++fn a_window_that_stayed_on_screen_keeps_its_contents_but_not_through_sleep() {
++    let (_, mut reactor) = one_window_per_workspace(1);
++    let now = Instant::now();
++    let mut blank = |shown, secs| {
++        reactor.windows.note_shown(app(1), shown, now + Duration::from_secs(secs));
++        reactor.windows.may_be_blank(app(1))
++    };
++    // As when a switch takes the window along: it is shown before and after.
++    assert!(!blank(true, 100));
++    blank(false, 200);
++    assert!(!blank(true, 259));
++    blank(false, 300);
++    assert!(blank(true, 361));
++    // Its contents are there again, then lost while asleep.
++    blank(false, 370);
++    assert!(!blank(true, 375));
++    reactor.handle_event(Event::SystemWoke);
++    assert!(reactor.windows.may_be_blank(app(1)));
 +}
 +
 +#[test]
@@ -940,61 +660,72 @@ index 6a8bcf0..528fdd7 100644
 +        (rect(0., 0., 499.5, 1000.), rect(500., 0., 500., 500.), rect(500., 500., 500., 500.));
 +    let covered = |tiles: &[CGRect]| animation::is_covered(old, tiles);
 +    assert!(covered(&[left, left, bottom, top]));
++    assert!(covered(&[left, top, rect(500., 510., 500., 490.)]));
 +    assert!(!covered(&[left, left, bottom]));
-+    assert!(!covered(&[left, top, rect(500., 510., 500., 490.)]));
++    assert!(!covered(&[left, top, rect(500., 530., 500., 470.)]));
 +    assert!(!covered(&[]));
 +}
+diff --git a/src/model/window_store.rs b/src/model/window_store.rs
+index 09dba61..2e2b8f9 100644
+--- a/src/model/window_store.rs
++++ b/src/model/window_store.rs
+@@ -1,4 +1,4 @@
+-use std::time::Instant;
++use std::time::{Duration, Instant};
+ 
+ use rift_protocol::WindowClaimFlags;
+ 
+@@ -44,6 +44,11 @@ struct PendingExternalMove {
+     observed_space: SpaceId,
+ }
+ 
++/// How long a window must be shown to count as drawn: Ghostty had not in 0.2 s after 2 minutes.
++const DRAW_TIME: Duration = Duration::from_secs(1);
++/// How long a hidden window keeps its contents: all did for 76 s, but not for 127 s.
++const CONTENTS_LIFETIME: Duration = Duration::from_secs(60);
 +
-+#[test]
-+fn a_window_that_already_has_the_keyboard_still_comes_in_front() {
-+    let (mut apps, mut reactor) = one_window_per_workspace(2);
-+    let space = SpaceId::new(1);
-+    let ids = [app(1), app(2)].map(|wid| reactor.test_window_server_id(wid));
-+    window_server::set_window_frame_override(ids[0], Some(SCREEN));
-+    set_window_order(&reactor, &[app(1), app(2)]);
-+    // As when macOS activates it before Rift goes back to its workspace.
-+    let tracker = &mut reactor.main_window_tracker;
-+    let _ = tracker.handle_event(&Event::ApplicationGloballyActivated(2));
-+    let _ = tracker.handle_event(&Event::WindowServerFocusChanged(app(2), space, None));
-+    assert_eq!(reactor.main_window(), Some(app(2)));
-+    let to = reactor.test_workspace(space, 1);
-+    reactor.commit_test(|reactor, changes| {
-+        reactor
-+            .workspace_switch_manager
-+            .start_workspace_switch(space, WorkspaceSwitchOrigin::Auto);
-+        let engine = &mut reactor.layout_manager.layout_engine;
-+        let _ = engine.activate_workspace(&mut reactor.windows, space, to, None);
-+        changes.workspace_changed(space);
-+        changes.arrange(Some(space), Presentation::WorkspaceSwitch);
-+        changes.fallback_focus = Some((space, None));
-+    });
-+    window_server::set_space_window_list_for_connection_override(None);
-+    let raised = |request: &Request| {
-+        matches!(request, Request::Focus(window, _, focus::FocusMode::Raise) if *window == app(2))
-+    };
-+    assert!(apps.requests().iter().any(raised));
-+}
+ /// The complete reactor-owned state for one AX window identity.
+ #[derive(Debug, Default)]
+ pub struct WindowRecord {
+@@ -62,6 +67,10 @@ pub struct WindowRecord {
+     claim: Option<WindowClaim>,
+     /// When Rift first saw it. Windows found together, as at launch, share it.
+     opened_at: Option<Instant>,
++    /// Since when its workspace is shown.
++    shown_at: Option<Instant>,
++    /// When it was last known to be shown for `DRAW_TIME`.
++    drawn_at: Option<Instant>,
+     /// The last frame its user or its app gave it while floating, or the one it had when its
+     /// workspace left the floating layout.
+     floating_frame: Option<objc2_core_foundation::CGRect>,
+@@ -1196,6 +1205,30 @@ impl WindowStore {
+         }
+     }
+ 
++    /// Note whether the workspace of `window` is shown.
++    pub(crate) fn note_shown(&mut self, window: WindowId, shown: bool, now: Instant) {
++        if let Some(record) = self.windows.get_mut(&window) {
++            if record.shown_at.is_some_and(|at| now - at >= DRAW_TIME) {
++                record.drawn_at = Some(now);
++            }
++            record.shown_at = shown.then(|| record.shown_at.unwrap_or(now));
++        }
++    }
 +
-+#[test]
-+fn a_switch_to_a_stack_leaves_its_hidden_tiles_behind() {
-+    let (mut apps, mut reactor, space) = stack_under_floats();
-+    let [tile, hidden] = [1, 2].map(|idx| WindowId::new(1, idx));
-+    let [low, high, old] = [2, 3, 4].map(app);
-+    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
-+    apps.simulate_until_quiet(&mut reactor);
-+    let id = WindowServerId::new(40_001);
-+    apps.make_app_and_settle(&mut reactor, 4, vec![make_window_info(
-+        SCREEN,
-+        Some(id),
-+        "Old",
-+        None,
-+    )]);
-+    window_server::set_window_frame_override(id, Some(SCREEN));
-+    set_window_order(&reactor, &[old, high, low, hidden, tile]);
-+    apps.requests();
-+    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(0));
-+    assert_eq!(reactor.behind_old_windows(space, &[]), [tile, low, high]);
-+    let (raised, focused, _) = finish_stacking(&mut apps, &mut reactor);
-+    window_server::set_space_window_list_for_connection_override(None);
-+    assert_eq!((raised, focused), (vec![tile, low, high], tile));
-+}
++    /// The time asleep does not count in an `Instant`, so no window is sure to have its contents.
++    pub(crate) fn note_woke(&mut self, now: Instant) {
++        for record in self.windows.values_mut() {
++            record.shown_at = record.shown_at.map(|_| now);
++            record.drawn_at = None;
++        }
++    }
++
++    /// Whether the app may have dropped the contents of `window` before it was shown again.
++    pub(crate) fn may_be_blank(&self, window: WindowId) -> bool {
++        let times = self.record(window).and_then(|record| record.shown_at.zip(record.drawn_at));
++        times.is_none_or(|(shown, drawn)| shown - drawn > CONTENTS_LIFETIME)
++    }
++
+     pub(crate) fn opened_at(&self, window: WindowId) -> Option<Instant> {
+         self.record(window).and_then(|record| record.opened_at).or_else(|| {
+             self.window_servers.get(&WindowServerId::new(window.idx.get()))?.observed
