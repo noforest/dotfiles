@@ -1,0 +1,1599 @@
+fix: have macOS go to the next float when a floating app closes
+
+When the active app goes away, macOS activates the app that was active just
+before it, and that app raises its window. A tile used before a floating app
+thus came over the other floats, until Rift put them back.
+
+Before Cmd+Q or Cmd+H reaches a floating app, Rift activates the app of the next
+float without its windows, then the current one again. macOS then goes straight
+to that float. Cmd+W, the close button, and the close command do the same if the
+app has a single window, since it may quit with it. The new prepare_close_window
+command does it before a program that closes the window. No window moves, and
+these activations are not taken for a change of focus.
+
+diff --git a/rift.default.toml b/rift.default.toml
+index 864b195..b8b05a5 100644
+--- a/rift.default.toml
++++ b/rift.default.toml
+@@ -544,6 +544,9 @@ comb1 = "Alt + Shift"
+ # - move_workspace_to_display = { selector = "left"|"right"|"up"|"down"|N|"<display_uuid>", wrap_around = true|false }
+ #   (window_id is optional for move_window_to_display; wrap_around defaults to false)
+ # - close_window / close_window = { window_server_id = 123 } (optional window id)
++# - prepare_close_window (put it before an exec that closes the focused window. If its app may quit
++#   with it, macOS then goes to the next floating window, not to a tile that would cover the others)
++#   "Alt + W" = ["prepare_close_window", { exec = ["cmd", "arg1", "..."] }]
+ # - focus_window = { window_id = 123, window_server_id = 456 }
+ # - show_mission_control_all / dismiss_mission_control (this is rift's own mission control, not macOS's)
+ 
+diff --git a/src/actor/app.rs b/src/actor/app.rs
+index 7b405f3..2511b00 100644
+--- a/src/actor/app.rs
++++ b/src/actor/app.rs
+@@ -638,7 +638,7 @@ pub enum Request {
+     /// Carbon supplies the activation edge, while the app thread resolves the
+     /// focused/main window and the quiet marker before notifying the reactor.
+     ApplicationGloballyActivated(pid_t),
+-    CloseWindow(Option<WindowServerId>),
++    CloseWindow(Option<WindowServerId>, Option<window_server::Prime>),
+ 
+     SetWindowFrames(
+         Vec<(WindowId, CGRect)>,
+@@ -1796,7 +1796,10 @@ impl State {
+             Request::Terminate => {
+                 return Ok(true);
+             }
+-            Request::CloseWindow(window_server_id) => {
++            Request::CloseWindow(window_server_id, prime) => {
++                if let Some(prime) = prime.filter(|prime| prime.is_only_window()) {
++                    prime.run(|| self.send_event(Event::Priming(prime)));
++                }
+                 if let Some(wsid) = window_server_id
+                     && let Err(err) = window_server::make_key_window(self.pid, wsid)
+                 {
+diff --git a/src/actor/input.rs b/src/actor/input.rs
+index a2bb347..77d34ba 100644
+--- a/src/actor/input.rs
++++ b/src/actor/input.rs
+@@ -37,8 +37,11 @@ use crate::sys::hotkey::{
+ };
+ use crate::sys::screen::{CoordinateConverter, SpaceId};
+ use crate::sys::timer::Timer;
++use crate::sys::window_server::{Prime, Primed};
+ use crate::sys::{gesture, power, window_server};
+ 
++/// How long a key that quits only goes to the app it was for, if that app lost the keyboard.
++const LOST_PRIME: Duration = Duration::from_secs(1);
+ const MOUSE_MOVE_MIN_INTERVAL_NS_NORMAL: u64 = 16_000_000; // 16ms ~= 62 Hz
+ const MOUSE_MOVE_MIN_INTERVAL_NS_LOW_POWER: u64 = 32_000_000; // 32ms ~= 31 Hz
+ 
+@@ -67,6 +70,9 @@ pub enum Request {
+     SetLowPowerMode(bool),
+     SetMissionControlActive(bool, Vec<CGRect>),
+     ReleaseMissionControl,
++    /// What to run before a key that can make the active app go.
++    SetPrime(Option<Prime>),
++    AppActivated(crate::sys::app::pid_t),
+ }
+ 
+ // The IPC acknowledgement is sent only after this store. The input tap therefore
+@@ -132,6 +138,9 @@ pub struct Input {
+     hotkeys_active: Cell<bool>,
+     wm_sender: wm_controller::Sender,
+     mission_control_tx: RefCell<Option<super::mission_control::Sender>>,
++    prime: Cell<Option<Prime>>,
++    /// A prime whose app has yet to get the keyboard back, and when to stop waiting for it.
++    lost_prime: Cell<Option<(Prime, Instant)>>,
+ }
+ 
+ impl Drop for Input {
+@@ -458,6 +467,8 @@ impl Input {
+             hotkeys_active: Cell::new(false),
+             wm_sender,
+             mission_control_tx: RefCell::new(mission_control_tx),
++            prime: Cell::new(None),
++            lost_prime: Cell::new(None),
+         };
+         input.install_binding_specs(config.binding_mode_specs);
+         input.rebuild_overview_keys(&config.settings.ui.mission_control);
+@@ -766,6 +777,11 @@ impl Input {
+                     state.layout_mode_by_space.len()
+                 );
+             }
++            Request::SetPrime(prime) => self.prime.set(prime),
++            Request::AppActivated(pid) => {
++                let lost = self.lost_prime.take();
++                self.lost_prime.set(lost.filter(|(p, _)| pid == p.next || pid == p.current));
++            }
+             Request::SetLowPowerMode(enabled) => {
+                 if state.low_power_mode != enabled {
+                     debug!("low_power_mode changed in event tap: {}", enabled);
+@@ -849,6 +865,7 @@ impl Input {
+         match event_type {
+             CGEventType::LeftMouseDown | CGEventType::RightMouseDown => {
+                 self.dropped_mouse_move.set(None);
++                self.lost_prime.set(None);
+             }
+             // The pointer got there before the key, whose command must win.
+             CGEventType::KeyDown => self.publish_dropped_mouse_move(),
+@@ -956,6 +973,14 @@ impl Input {
+                     )
+                 {
+                     self.events_tx.send(Event::FocusInput);
++                    self.lost_prime.set(None);
++                }
++                if forward
++                    && event_type == CGEventType::KeyDown
++                    && !self.mission_control_active.get()
++                    && let Some(key @ ('q' | 'h' | 'w')) = event::command_character(event)
++                {
++                    return self.prime_before(event, key != 'w');
+                 }
+                 forward
+             }
+@@ -1082,6 +1107,12 @@ impl Input {
+                     && !event::is_rift_synthetic_event(event)
+                 {
+                     self.events_tx.send(Event::FocusInput);
++                    if let Some(prime) = self.prime.get()
++                        && prime.is_at_close_button(CGEvent::location(Some(event)))
++                        && prime.is_only_window()
++                    {
++                        self.run_prime(prime, None);
++                    }
+                 }
+                 true
+             }
+@@ -1258,6 +1289,40 @@ impl Input {
+         Some(CGEvent::location(Some(event)))
+     }
+ 
++    /// Choose the app that macOS activates next before `event` makes the active app go: always, or
++    /// only if it has a single window. Returns whether to forward `event`.
++    fn prime_before(&self, event: &CGEvent, always: bool) -> bool {
++        // Another app has the keyboard: only the one the key was for may get it.
++        if let Some((prime, until)) = self.lost_prime.take()
++            && Instant::now() < until
++            && !prime.has_keyboard()
++            && prime.is_unfinished()
++        {
++            self.lost_prime.set(Some((prime, until)));
++            prime.insist(Some(event));
++            return false;
++        }
++        match self.prime.get().filter(|prime| always || prime.is_only_window()) {
++            Some(prime) => self.run_prime(prime, Some(event)) != Primed::Lost,
++            None => true,
++        }
++    }
++
++    /// On this thread, which holds back the keys meanwhile.
++    fn run_prime(&self, prime: Prime, key: Option<&CGEvent>) -> Primed {
++        let result = prime.run(|| self.events_tx.send(Event::Priming(prime)));
++        debug!(?prime, ?result, "chose the app that macOS activates next");
++        match result {
++            Primed::Skipped => {}
++            Primed::Done => self.prime.set(None),
++            Primed::Lost => {
++                self.lost_prime.set(Some((prime, Instant::now() + LOST_PRIME)));
++                prime.insist(key);
++            }
++        }
++        result
++    }
++
+     fn handle_keyboard_event(
+         &self,
+         event_type: CGEventType,
+@@ -1357,6 +1422,17 @@ impl Input {
+                             self.send_overview(super::mission_control::Event::Input(input));
+                             continue;
+                         }
++                        // Here, so that it is over before the other steps start.
++                        if !self.mission_control_active.get()
++                            && matches!(
++                                cmd.steps().next(),
++                                Some(WmCommand::Wm(wm_controller::WmCmd::PrepareCloseWindow))
++                            )
++                            && let Some(prime) = self.prime.get()
++                            && prime.is_only_window()
++                        {
++                            self.run_prime(prime, None);
++                        }
+                         match cmd {
+                             WmCommand::Wm(wm_controller::WmCmd::BindingMode(target)) => {
+                                 self.transition_binding_mode(target);
+@@ -2726,6 +2802,182 @@ mod tests {
+         }
+     }
+ 
++    const PRIME: Prime = Prime {
++        next: 2,
++        current: 1,
++        window: window_server::WindowServerId(1),
++    };
++
++    fn key_down(key: &str, flags: CGEventFlags) -> CFRetained<CGEvent> {
++        let event = CGEvent::new_keyboard_event(None, 12, true).unwrap();
++        CGEvent::set_flags(Some(&event), flags);
++        let text: Vec<u16> = key.encode_utf16().collect();
++        unsafe { CGEvent::keyboard_set_unicode_string(Some(&event), 1, text.as_ptr()) };
++        event
++    }
++
++    fn click(x: f64, y: f64) -> CFRetained<CGEvent> {
++        let (point, button) = (CGPoint::new(x, y), objc2_core_graphics::CGMouseButton::Left);
++        CGEvent::new_mouse_event(None, CGEventType::LeftMouseDown, point, button).unwrap()
++    }
++
++    fn primed(events: &mut actor::Receiver<Event>) -> bool {
++        std::iter::from_fn(|| events.try_recv().ok())
++            .any(|(_, event)| matches!(event, Event::Priming(PRIME)))
++    }
++
++    #[test]
++    fn a_key_that_can_end_the_app_first_chooses_the_next_one() {
++        use CGEventFlags as Flags;
++        let command = Flags::MaskCommand;
++        for (key, flags, only_window, result, runs, forwards) in [
++            // The A key of a French keyboard has the code of Q.
++            ("q", command, false, Primed::Done, true, true),
++            ("a", command, true, Primed::Done, false, true),
++            ("Q", command | Flags::MaskAlphaShift, false, Primed::Done, true, true),
++            ("h", command, false, Primed::Done, true, true),
++            // Only an app that has no other window can quit with it.
++            ("w", command, true, Primed::Done, true, true),
++            ("w", command, false, Primed::Done, false, true),
++            ("q", command | Flags::MaskShift, true, Primed::Done, false, true),
++            ("h", command | Flags::MaskAlternate, true, Primed::Done, false, true),
++            ("q", Flags::empty(), true, Primed::Done, false, true),
++            ("q", command, true, Primed::Skipped, false, true),
++            // Another app has the keyboard and must not quit.
++            ("q", command, true, Primed::Lost, true, false),
++        ] {
++            window_server::TEST_PRIMED.set(result);
++            window_server::TEST_ONLY_WINDOW.set(only_window);
++            let (input, _wm_rx, mut events_rx) = input();
++            input.prime.set(Some(PRIME));
++            let forwarded = input.on_event(CGEventType::KeyDown, &key_down(key, flags), None);
++            let case = format!("{key} {flags:?} {only_window} {result:?}");
++            assert_eq!((primed(&mut events_rx), forwarded), (runs, forwards), "{case}");
++            assert_eq!(input.prime.get().is_some(), !(runs && result == Primed::Done), "{case}");
++        }
++    }
++
++    #[test]
++    fn a_key_that_quits_never_reaches_another_app_while_the_keyboard_is_lost() {
++        let quit = key_down("q", CGEventFlags::MaskCommand);
++        let press = |input: &Input| input.on_event(CGEventType::KeyDown, &quit, None);
++        let lost = || {
++            window_server::TEST_PRIMED.set(Primed::Lost);
++            window_server::TEST_ACTIVE_APP.set(Some(PRIME.next));
++            window_server::TEST_KEYBOARD_ASKED.set(0);
++            let (input, wm_rx, events_rx) = input();
++            input.prime.set(Some(PRIME));
++            assert!(!press(&input));
++            // The reactor follows the app that has the keyboard, and any prime would be skipped.
++            input.prime.set(None);
++            assert!(!press(&input));
++            assert_eq!(window_server::TEST_KEYBOARD_ASKED.get(), 2);
++            (input, wm_rx, events_rx)
++        };
++        // The app got the keyboard back.
++        let (input, ..) = &lost();
++        window_server::TEST_PRIMED.set(Primed::Done);
++        assert!(press(input));
++        // Too long ago.
++        let (input, ..) = &lost();
++        input.lost_prime.set(Some((PRIME, Instant::now())));
++        assert!(press(input));
++        // The user went to another app.
++        let (input, ..) = &lost();
++        let tab = CGEvent::new_keyboard_event(None, 48, true).unwrap();
++        CGEvent::set_flags(Some(&tab), CGEventFlags::MaskCommand);
++        input.on_event(CGEventType::KeyDown, &tab, None);
++        assert!(press(input));
++        let (input, ..) = &lost();
++        input.on_event(CGEventType::LeftMouseDown, &click(500., 500.), None);
++        assert!(press(input));
++        // Another app came forward, as a hover or a command can do, even if `next` did again since.
++        let (input, ..) = &lost();
++        window_server::TEST_ACTIVE_APP.set(Some(3));
++        assert!(press(input));
++        let (recovery_tx, _recovery_rx) = tokio::sync::mpsc::unbounded_channel();
++        let (input, ..) = &lost();
++        input.on_request(Request::AppActivated(PRIME.next), &recovery_tx);
++        assert!(!press(input));
++        input.on_request(Request::AppActivated(3), &recovery_tx);
++        assert!(press(input));
++        // The app is gone.
++        let (input, ..) = &lost();
++        window_server::TEST_GONE_APP.set(Some(PRIME.current));
++        assert!(press(input));
++    }
++
++    #[test]
++    fn a_lost_prime_does_not_take_the_keyboard_from_a_third_app() {
++        window_server::TEST_PRIMED.set(Primed::Lost);
++        window_server::TEST_ACTIVE_APP.set(Some(3));
++        let (input, _wm_rx, _events_rx) = input();
++        input.prime.set(Some(PRIME));
++        // The key was for the app that lost the keyboard, not for this one.
++        let quit = key_down("q", CGEventFlags::MaskCommand);
++        assert!(!input.on_event(CGEventType::KeyDown, &quit, None));
++        assert_eq!(window_server::TEST_KEYBOARD_ASKED.get(), 0);
++    }
++
++    #[test]
++    fn a_press_on_the_close_button_of_an_only_window_chooses_the_next_app() {
++        let size = objc2_core_foundation::CGSize::new(400., 400.);
++        let frame = CGRect::new(CGPoint::new(100., 100.), size);
++        window_server::set_window_frame_override(PRIME.window, Some(frame));
++        for (x, y, only_window, covered, runs) in [
++            (115., 115., true, false, true),
++            (115., 115., false, false, false),
++            (115., 115., true, true, false),
++            (131., 143., true, false, true),
++            // Minimize, then below the title bar.
++            (134., 121., true, false, false),
++            (119., 146., true, false, false),
++        ] {
++            let front = window_server::WindowServerId::new(if covered { 9 } else { 1 });
++            window_server::TEST_WINDOW_AT_POINT.set(Some(front));
++            window_server::TEST_ONLY_WINDOW.set(only_window);
++            for result in [Primed::Done, Primed::Lost] {
++                window_server::TEST_PRIMED.set(result);
++                let (input, _wm_rx, mut events_rx) = input();
++                input.prime.set(Some(PRIME));
++                assert!(input.on_event(CGEventType::LeftMouseDown, &click(x, y), None));
++                let case = (x, y, only_window, covered);
++                assert_eq!(primed(&mut events_rx), runs, "{case:?}");
++            }
++        }
++        window_server::set_window_frame_override(PRIME.window, None);
++        window_server::TEST_WINDOW_AT_POINT.set(None);
++    }
++
++    #[test]
++    fn a_binding_can_choose_the_next_app_before_it_runs_a_program() {
++        let exec = r#"{ exec = ["true", "x"] }"#;
++        for (binding, only_window, runs) in [
++            (format!(r#"["prepare_close_window", {exec}]"#), true, true),
++            (format!(r#"["prepare_close_window", {exec}]"#), false, false),
++            (r#""prepare_close_window""#.into(), true, true),
++            // Too late once the program started, and alone a program can do anything.
++            (format!(r#"[{exec}, "prepare_close_window"]"#), true, false),
++            (exec.into(), true, false),
++        ] {
++            window_server::TEST_ONLY_WINDOW.set(only_window);
++            let config = format!("[settings]\n[keys]\n\"Q\" = {binding}\n");
++            let specs = Config::parse(&config).unwrap().binding_mode_specs;
++            let command = specs[0].1[0].1.clone();
++            let (input, mut wm_rx, mut events_rx) = input();
++            input.prime.set(Some(PRIME));
++            input.hotkeys_active.set(true);
++            input.install_binding_specs(specs);
++            let event = key_down("q", CGEventFlags::empty());
++            assert!(!input.on_event(CGEventType::KeyDown, &event, None));
++            assert_eq!(primed(&mut events_rx), runs, "{binding}");
++            // The other thread still gets the whole binding.
++            let (_, sent) = wm_rx.try_recv().unwrap();
++            assert!(matches!(sent, WmEvent::Command(sent) if sent == command), "{binding}");
++            assert!(wm_rx.try_recv().is_err());
++        }
++    }
++
+     #[test]
+     fn unbound_keyboard_input_releases_lifecycle_guard_without_consuming_keys() {
+         let (input, mut wm_rx, mut events_rx) = input();
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 2e3b464..74f3a9c 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -14,6 +14,7 @@ mod main_window;
+ mod managers;
+ mod native_tabs;
+ mod parking_occluders;
++mod prime;
+ mod query;
+ mod replay;
+ pub mod transaction_manager;
+@@ -330,6 +331,9 @@ pub enum Event {
+     KeyboardInput,
+     /// The same with Command held: a shortcut, not typing.
+     ShortcutInput,
++    /// The activations that follow are not a change of focus.
++    #[serde(skip)]
++    Priming(window_server::Prime),
+     /// A hover resolved by the reactor from the latest input position.
+     MouseMoved(WindowServerId),
+     /// A hover over desktop or empty background resolved from the latest input position.
+@@ -1469,6 +1473,7 @@ impl Reactor {
+             return;
+         }
+         self.expire_focus(Instant::now());
++        let Some(event) = self.absorb_prime(event) else { return };
+         // Dropping something on a window raises it on release, however long the press.
+         if matches!(event, Event::MouseUp(_)) {
+             self.expect_input_raise();
+@@ -2807,7 +2812,8 @@ impl Reactor {
+                 let target = server
+                     .map_or_else(|| self.main_window(), |id| self.windows.tracked_window_id(id));
+                 if let Some(window) = target {
+-                    self.request_close_window(window.pid, server);
++                    let prime = self.focus.prime.filter(|_| self.main_window() == target);
++                    self.request_close_window(window.pid, server, prime);
+                 } else {
+                     warn!(?server, "Close target not found");
+                 }
+@@ -6567,10 +6573,15 @@ impl Reactor {
+         self.raw_command_space().is_some_and(|space| !self.is_fullscreen_space(space))
+     }
+ 
+-    fn request_close_window(&mut self, pid: pid_t, window_server_id: Option<WindowServerId>) {
++    fn request_close_window(
++        &mut self,
++        pid: pid_t,
++        window_server_id: Option<WindowServerId>,
++        prime: Option<window_server::Prime>,
++    ) {
+         self.focus_input();
+         if let Some(app) = self.apps.get(&pid) {
+-            if let Err(err) = app.handle.send(Request::CloseWindow(window_server_id)) {
++            if let Err(err) = app.handle.send(Request::CloseWindow(window_server_id, prime)) {
+                 warn!(
+                     pid,
+                     ?window_server_id,
+diff --git a/src/actor/reactor/focus.rs b/src/actor/reactor/focus.rs
+index 2536bc6..c2b0290 100644
+--- a/src/actor/reactor/focus.rs
++++ b/src/actor/reactor/focus.rs
+@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
+ use objc2_core_foundation::{CGPoint, CGRect};
+ use tracing::{info, trace};
+ 
++use super::prime::{PrimeInputs, Priming};
+ use super::{Changes, Event, LayoutEvent, MenuState, Reactor, RefocusState};
+ use crate::actor::app::{Quiet, Request, WindowId};
+ use crate::actor::window_notify;
+@@ -18,7 +19,7 @@ use crate::sys::app::pid_t;
+ use crate::sys::event::{MouseState, double_click_interval, get_mouse_state};
+ use crate::sys::geometry::CGRectExt;
+ use crate::sys::screen::SpaceId;
+-use crate::sys::window_server::{self, WindowServerId};
++use crate::sys::window_server::{self, Prime, WindowServerId};
+ 
+ const QUEUED: u8 = 0;
+ const ISSUED: u8 = 1;
+@@ -193,6 +194,11 @@ pub(super) struct FocusState {
+     pub(super) repairs: HashMap<(WindowId, WindowId), (u8, Instant)>,
+     /// The float activated to bring the others back, and the window that gets the keyboard next.
+     pub(super) borrowed: Option<(WindowId, WindowId)>,
++    pub(super) priming: Option<Priming>,
++    /// What the input thread was told to run before a key that can make the active app go.
++    pub(super) prime: Option<Prime>,
++    /// What the prime was last computed for, None if the order may have changed since.
++    pub(super) prime_inputs: Option<PrimeInputs>,
+     double_click: Duration,
+     /// Whether the left button was released since the last press, which macOS can tell late.
+     pub(super) released: bool,
+@@ -251,6 +257,17 @@ impl FocusState {
+         }
+     }
+ 
++    /// When the last click, typing or raise is over, if it is not yet.
++    pub(super) fn busy_until(&self, now: Instant) -> Option<Instant> {
++        let busy = [
++            (self.input_at, self.double_click),
++            (self.typing_at, TYPING_PAUSE),
++            (self.raised_at, ORDER_LAG),
++        ];
++        let until = busy.into_iter().filter_map(|(at, hold)| Some(at? + hold)).max();
++        until.filter(|&until| now < until)
++    }
++
+     pub fn deadline(&self) -> Option<Instant> {
+         self.latest
+             .iter()
+@@ -259,6 +276,7 @@ impl FocusState {
+             .chain(self.stack_check())
+             .chain(self.recheck_at)
+             .chain(self.unsettled_at)
++            .chain(self.priming.iter().map(|priming| priming.until))
+             .min()
+     }
+ 
+@@ -515,6 +533,7 @@ impl Reactor {
+ 
+     /// Have the order checked if `window` is a tile that is shown.
+     pub(super) fn note_reordered(&mut self, window: WindowServerId) {
++        self.focus.prime_inputs = None;
+         self.focus.check_order |= self.windows.tracked_window_id(window).is_some_and(|window| {
+             !self.layout_manager.layout_engine.is_window_floating(window)
+                 && self
+@@ -724,7 +743,7 @@ impl Reactor {
+         self.advance_stacking(generation, false);
+     }
+ 
+-    fn blocks_stacking(&self, space: SpaceId) -> bool {
++    pub(super) fn blocks_stacking(&self, space: SpaceId) -> bool {
+         self.focus.pending().is_some()
+             || self.focus.stacking.is_some()
+             || !matches!(self.menu_state, MenuState::Closed)
+@@ -737,8 +756,13 @@ impl Reactor {
+                 .any(|(&id, t)| t.visible && t.space == space && self.is_unmanaged_transient(id))
+     }
+ 
+-    /// Put any tile that came over a float back below the floats, whatever brought it there.
+     pub(super) fn keep_tiles_below_floats(&mut self, now: Instant) {
++        self.put_tiles_below_floats(now);
++        self.update_prime();
++    }
++
++    /// Put any tile that came over a float back below the floats, whatever brought it there.
++    fn put_tiles_below_floats(&mut self, now: Instant) {
+         self.step_stacking(now);
+         // Each repair moves the keyboard, which would disturb a click or a text selection.
+         if !self.focus.check_order
+@@ -814,13 +838,7 @@ impl Reactor {
+             return;
+         }
+         // Moving the keyboard would break a double click or take a key from its window.
+-        let quiet = [
+-            (self.focus.input_at, self.focus.double_click),
+-            (self.focus.typing_at, TYPING_PAUSE),
+-            (self.focus.raised_at, ORDER_LAG),
+-        ];
+-        let quiet = quiet.into_iter().filter_map(|(at, hold)| Some(at? + hold)).max();
+-        if let Some(until) = quiet.filter(|&until| now < until) {
++        if let Some(until) = self.focus.busy_until(now) {
+             self.focus.recheck_at = Some(until);
+             return;
+         }
+@@ -1093,6 +1111,9 @@ impl Reactor {
+     }
+ 
+     pub(super) fn expire_focus(&mut self, now: Instant) {
++        if self.focus.priming.as_ref().is_some_and(|priming| now >= priming.until) {
++            self.expire_prime();
++        }
+         if self
+             .focus
+             .latest
+diff --git a/src/actor/reactor/main_window.rs b/src/actor/reactor/main_window.rs
+index 5f84e81..5764691 100644
+--- a/src/actor/reactor/main_window.rs
++++ b/src/actor/reactor/main_window.rs
+@@ -9,6 +9,10 @@ use crate::sys::screen::SpaceId;
+ pub(crate) struct MainWindowTracker {
+     apps: HashMap<pid_t, AppState>,
+     global_frontmost: Option<pid_t>,
++    /// The apps that macOS can activate once the active one is gone, latest first.
++    recent: Vec<pid_t>,
++    /// Whether each app has a Dock icon: macOS passes over the others.
++    regular: HashMap<pid_t, bool>,
+     pub(super) frontmost_since: Option<Instant>,
+     window_server_focus: Option<WindowId>,
+     window_server_focus_authoritative: bool,
+@@ -28,6 +32,25 @@ struct AppState {
+     previous_main_window: Option<WindowId>,
+ }
+ 
++#[cfg(not(test))]
++fn has_dock_icon(pid: pid_t) -> bool {
++    use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
++    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
++        .is_none_or(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular)
++}
++
++#[cfg(test)]
++fn has_dock_icon(pid: pid_t) -> bool {
++    TEST_DOCK_ICON_QUERIES.set(TEST_DOCK_ICON_QUERIES.get() + 1);
++    TEST_NO_DOCK_ICON.get() != Some(pid)
++}
++
++#[cfg(test)]
++thread_local! {
++    pub(super) static TEST_NO_DOCK_ICON: std::cell::Cell<Option<pid_t>> = const { std::cell::Cell::new(None) };
++    pub(super) static TEST_DOCK_ICON_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++}
++
+ impl MainWindowTracker {
+     #[must_use]
+     pub fn handle_event(&mut self, event: &Event) -> Option<WindowId> {
+@@ -45,11 +68,17 @@ impl MainWindowTracker {
+             }
+             &Event::ApplicationThreadTerminated(pid) => {
+                 self.apps.remove(&pid);
++                self.forget_app(pid);
+                 if self.window_server_focus.is_some_and(|wid| wid.pid == pid) {
+                     self.window_server_focus = None;
+                 }
+                 return None;
+             }
++            // Also comes for apps that Rift does not follow.
++            &Event::ApplicationTerminated(pid) => {
++                self.forget_app(pid);
++                return None;
++            }
+             &Event::ApplicationActivated(pid, quiet) => {
+                 let app = self.apps.get_mut(&pid)?;
+                 app.is_frontmost = true;
+@@ -66,6 +95,10 @@ impl MainWindowTracker {
+                     self.frontmost_since = Some(Instant::now());
+                 }
+                 self.global_frontmost = Some(pid);
++                if self.is_regular(pid) {
++                    self.recent.retain(|&other| other != pid);
++                    self.recent.insert(0, pid);
++                }
+                 let Some(app) = self.apps.get_mut(&pid) else {
+                     return None;
+                 };
+@@ -233,6 +266,27 @@ impl MainWindowTracker {
+ 
+     pub fn global_frontmost(&self) -> Option<pid_t> { self.global_frontmost }
+ 
++    pub(super) fn is_regular(&mut self, pid: pid_t) -> bool {
++        // shortcut: read once, when an app that gets its Dock icon later matters, read it again.
++        *self.regular.entry(pid).or_insert_with(|| has_dock_icon(pid))
++    }
++
++    fn forget_app(&mut self, pid: pid_t) {
++        self.recent.retain(|&other| other != pid);
++        self.regular.remove(&pid);
++    }
++
++    /// The app that macOS would activate if the active one went away.
++    pub(super) fn previous_app(&self) -> Option<pid_t> {
++        self.recent.iter().copied().find(|&pid| Some(pid) != self.global_frontmost)
++    }
++
++    pub(super) fn note_previous_app(&mut self, pid: pid_t) {
++        self.recent.retain(|&other| other != pid);
++        let at = self.recent.iter().position(|&other| Some(other) != self.global_frontmost);
++        self.recent.insert(at.unwrap_or(self.recent.len()), pid);
++    }
++
+     pub fn app_main_window(&self, pid: pid_t) -> Option<WindowId> {
+         self.apps.get(&pid)?.main_window
+     }
+diff --git a/src/actor/reactor/prime.rs b/src/actor/reactor/prime.rs
+new file mode 100644
+index 0000000..6b72514
+--- /dev/null
++++ b/src/actor/reactor/prime.rs
+@@ -0,0 +1,169 @@
++//! When the active app goes away, macOS activates the one that was active just before, which raises
++//! its window: a tile would come over the floats. So the app of the next float has to be that one.
++
++use std::time::{Duration, Instant};
++
++use super::{Event, Reactor};
++use crate::actor::app::{Request, WindowId, pid_t};
++use crate::actor::input;
++use crate::common::config::LayoutMode;
++use crate::sys::screen::SpaceId;
++use crate::sys::window_server::{Prime, is_active_app};
++
++/// How long the activations of a prime can take to reach the reactor.
++const PRIME_ECHO: Duration = Duration::from_millis(150);
++
++pub(super) struct Priming {
++    prime: Prime,
++    pub(super) until: Instant,
++    /// Whether the active app was seen coming back.
++    returned: bool,
++    /// Activations that may only be those of the prime.
++    held: Vec<Event>,
++}
++
++/// The float with the keyboard, if any, and the app that macOS would go to after its own.
++pub(super) type PrimeInputs = (Option<(WindowId, SpaceId)>, Option<pid_t>);
++
++impl Reactor {
++    /// The window with the keyboard and its space, if it is a float over tiles.
++    fn float_to_prime_for(&self) -> Option<(WindowId, SpaceId)> {
++        let window = self.main_window()?;
++        let space = self.assigned_space_for_window_id(window)?;
++        let engine = &self.layout_manager.layout_engine;
++        (self.focus.pending().is_none()
++            && self.focus.stacking.is_none()
++            && engine.focused_window() == Some(window)
++            && engine.is_window_floating(window)
++            && engine.active_layout_mode_at(space) != LayoutMode::Floating
++            && self.is_workspace_focus_candidate(space, window))
++        .then_some((window, space))
++    }
++
++    /// What to run so that macOS goes to the next float if the active app goes away. None if it
++    /// would already.
++    fn prime_target(&mut self, (float, previous): PrimeInputs) -> Option<Prime> {
++        let (window, space) = float?;
++        let floats: Vec<_> = self.floats(space).collect();
++        let tracker = &mut self.main_window_tracker;
++        let next =
++            floats.into_iter().find(|w| w.pid != window.pid && tracker.is_regular(w.pid))?.pid;
++        (previous != Some(next)).then_some(Prime {
++            next,
++            current: window.pid,
++            window: self.windows.window(window)?.info.sys_id?,
++        })
++    }
++
++    /// Tell the input thread what to run before a key that can make the active app go.
++    pub(super) fn update_prime(&mut self) {
++        let Some(input) = self.channels.input_tx.clone() else { return };
++        if self.is_in_drag() {
++            return;
++        }
++        let inputs = (self.float_to_prime_for(), self.main_window_tracker.previous_app());
++        if self.focus.prime_inputs.replace(inputs) == Some(inputs) {
++            return;
++        }
++        let target = self.prime_target(inputs);
++        if target != self.focus.prime {
++            self.focus.prime = target;
++            _ = input.send(input::Request::SetPrime(target));
++        }
++    }
++
++    /// Keep the activations of a prime from being taken for a change of focus.
++    pub(super) fn absorb_prime(&mut self, event: Event) -> Option<Event> {
++        // These come often and change neither the order nor which windows float.
++        if !matches!(
++            event,
++            Event::MouseMoved(_)
++                | Event::MouseMovedToEmptyDisplay(..)
++                | Event::DragMotion(..)
++                | Event::WindowFrameChanged(..)
++        ) {
++            self.focus.prime_inputs = None;
++        }
++        if let Event::ApplicationGloballyActivated(pid) = event
++            && let Some(input) = &self.channels.input_tx
++        {
++            _ = input.send(input::Request::AppActivated(pid));
++        }
++        if let Event::Priming(prime) = event {
++            self.main_window_tracker.note_previous_app(prime.next);
++            self.focus.self_raise_watch = None;
++            self.focus.priming = Some(Priming {
++                prime,
++                until: Instant::now() + PRIME_ECHO,
++                returned: false,
++                held: Vec::new(),
++            });
++            return None;
++        }
++        let Some(priming) = &mut self.focus.priming else {
++            // It comes another way than activations and can be late: the app may be back since.
++            return match event {
++                Event::ApplicationGloballyDeactivated(pid)
++                    if self.main_window_tracker.is_globally_frontmost(pid)
++                        && is_active_app(pid) == Some(true) =>
++                {
++                    None
++                }
++                event => Some(event),
++            };
++        };
++        let Prime { next, current, .. } = priming.prime;
++        match event {
++            Event::ApplicationGloballyActivated(pid) if pid == current => {
++                priming.returned = true;
++                priming.held.clear();
++                // It may have told that it was inactive.
++                self.send_app_request(pid, Request::ApplicationGloballyActivated(pid));
++                return None;
++            }
++            Event::ApplicationGloballyActivated(pid) if pid != next || priming.returned => {
++                self.end_prime();
++            }
++            Event::ApplicationTerminated(pid) | Event::ApplicationThreadTerminated(pid)
++                if pid == current =>
++            {
++                self.end_prime();
++            }
++            Event::ApplicationGloballyActivated(pid) | Event::ApplicationActivated(pid, _)
++                if pid == next =>
++            {
++                priming.held.push(event);
++                return None;
++            }
++            Event::ApplicationGloballyDeactivated(pid) | Event::ApplicationDeactivated(pid)
++                if pid == current =>
++            {
++                priming.held.push(event);
++                return None;
++            }
++            Event::WindowServerFocusChanged(window, ..) if window.pid == next => {
++                priming.held.push(event);
++                return None;
++            }
++            _ => {}
++        }
++        Some(event)
++    }
++
++    pub(super) fn expire_prime(&mut self) {
++        let Some(priming) = &self.focus.priming else { return };
++        if is_active_app(priming.prime.current).unwrap_or(priming.returned) {
++            self.focus.priming = None;
++        } else {
++            self.end_prime();
++        }
++    }
++
++    /// The active app really changed: what was held was no echo.
++    fn end_prime(&mut self) {
++        let held = self.focus.priming.take().map(|priming| priming.held);
++        for event in held.into_iter().flatten() {
++            self.handle_event(event);
++        }
++    }
++}
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 5f240c9..94fbaa0 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -9910,14 +9910,13 @@ fn stale_menu_open_state_is_cleared_when_other_app_activates() {
+     assert_eq!(reactor.menu_state, MenuState::Open(1));
+ 
+     reactor.handle_event(Event::ApplicationGloballyActivated(2));
+-    let enable = input_rx
+-        .try_recv()
+-        .expect("activation of another app should clear stale menu state")
+-        .1;
+-    assert!(matches!(
+-        enable,
+-        crate::actor::input::Request::SetFocusFollowsMouseEnabled(true)
+-    ));
++    let enabled = std::iter::from_fn(|| input_rx.try_recv().ok()).any(|(_, request)| {
++        matches!(
++            request,
++            crate::actor::input::Request::SetFocusFollowsMouseEnabled(true)
++        )
++    });
++    assert!(enabled, "activation of another app should clear stale menu state");
+     assert_eq!(reactor.menu_state, MenuState::Closed);
+ }
+ 
+diff --git a/src/actor/reactor/tests/focus_sequences.rs b/src/actor/reactor/tests/focus_sequences.rs
+index 4529d99..6a49aad 100644
+--- a/src/actor/reactor/tests/focus_sequences.rs
++++ b/src/actor/reactor/tests/focus_sequences.rs
+@@ -8,8 +8,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
+ use test_log::test;
+ 
+ use super::*;
+-use crate::actor::window_notify;
++use crate::actor::{input, window_notify};
+ use crate::common::config::{AppWorkspaceRule, LayoutSettings, VirtualWorkspaceSettings};
++use crate::sys::window_server::Prime;
+ 
+ const SCREEN: CGRect = CGRect {
+     origin: CGPoint { x: 0., y: 0. },
+@@ -101,6 +102,14 @@ struct Sim {
+     landings: Vec<(usize, WindowId, bool)>,
+     /// The key window as the order shows it: other apps raise their windows right behind.
+     placed_key: Option<WindowId>,
++    /// The apps as they were active, latest first.
++    recent: Vec<pid_t>,
++    input: actor::Receiver<input::Request>,
++    /// What the input thread runs before a key such as Cmd+Q.
++    prime: Option<Prime>,
++    primes: usize,
++    /// Whether a tile was seen over a float, even for a moment.
++    exposed: bool,
+     /// Its app acknowledges a raise but does nothing.
+     stuck: Option<WindowId>,
+     /// How often Rift found nothing new after 10 ms.
+@@ -150,6 +159,8 @@ impl Sim {
+ 
+     fn new() -> Sim {
+         let (mut reactor, notify) = Sim::reactor();
++        let (tx, input) = actor::channel();
++        reactor.channels.input_tx = Some(tx);
+         reactor.handle_event(space_state_event(vec![SCREEN], vec![Some(SpaceId::new(1))]));
+         window_server::TEST_DESKTOP_FOCUS_DISPLAYS.take();
+         Sim {
+@@ -167,6 +178,11 @@ impl Sim {
+             raised: None,
+             landings: Vec::new(),
+             placed_key: None,
++            recent: Vec::new(),
++            input,
++            prime: None,
++            primes: 0,
++            exposed: false,
+             stuck: None,
+             waits: 0,
+             workspace: BTreeMap::new(),
+@@ -257,6 +273,11 @@ impl Sim {
+     fn reorder(&mut self) {
+         let ids = self.order.iter().map(|w| w.idx.get()).collect();
+         window_server::set_space_window_list_for_connection_override(Some(ids));
++        window_server::TEST_ACTIVE_APP.set(self.front);
++        let shown = self.shown();
++        self.exposed |= shown.iter().any(|&float| {
++            self.floating[&float] && self.above(float).iter().any(|w| !self.floating[w])
++        });
+         self.reactor.native_focus_for_removal =
+             self.order.iter().copied().find(|w| Some(w.pid) == self.front);
+     }
+@@ -277,6 +298,8 @@ impl Sim {
+             earlier.into_iter().for_each(|landing| self.land(landing));
+         }
+         let previous = self.front.replace(pid);
++        self.recent.retain(|&other| other != pid);
++        self.recent.insert(0, pid);
+         let main = self.main.insert(pid, window);
+         self.key = Some(window);
+         self.placed_key = Some(window);
+@@ -356,6 +379,11 @@ impl Sim {
+                 self.sample();
+             }
+         }
++        while let Ok((_, request)) = self.input.try_recv() {
++            if let input::Request::SetPrime(prime) = request {
++                self.prime = prime;
++            }
++        }
+         let mut requests = Vec::new();
+         for (&pid, rx) in &mut self.requests {
+             requests.extend(std::iter::from_fn(|| Some((pid, rx.try_recv().ok()?.1))));
+@@ -622,6 +650,54 @@ impl Sim {
+         self.sample();
+     }
+ 
++    /// Make `next` active without its windows, then `current` again.
++    fn run_prime(&mut self, prime: Prime) {
++        let Prime { next, current, .. } = prime;
++        if self.front != Some(current) {
++            return;
++        }
++        self.primes += 1;
++        self.reactor.handle_loop_event(Event::Priming(prime));
++        let window = self.order.iter().copied().find(|w| w.pid == next).unwrap();
++        self.send(WM, Event::ApplicationGloballyActivated(next));
++        self.send(WM, Event::ApplicationGloballyDeactivated(current));
++        if self.rng.below(2) == 0 {
++            let (space, now) = (SpaceId::new(1), Some(Instant::now()));
++            self.send(NOTIFY, Event::WindowServerFocusChanged(window, space, now));
++            self.send(current, Event::ApplicationDeactivated(current));
++        }
++        self.send(WM, Event::ApplicationGloballyActivated(current));
++        self.send(WM, Event::ApplicationGloballyDeactivated(next));
++        self.sample();
++        self.recent.retain(|&pid| pid != next);
++        self.recent.insert(1, next);
++    }
++
++    /// Cmd+Q, or what closes the only window: the input thread acts before the app.
++    fn shortcut(&mut self) {
++        self.obey();
++        if let Some(prime) = self.prime.take() {
++            self.run_prime(prime);
++        }
++        self.reactor.handle_loop_event(Event::ShortcutInput);
++    }
++
++    /// The active app is gone: macOS activates the previous one, which raises its window.
++    fn quit(&mut self) {
++        let pid = self.front.unwrap();
++        self.recent.retain(|&other| other != pid);
++        let next = self.recent.first().and_then(|previous| self.main.get(previous)).copied();
++        let windows: Vec<_> = self.order.iter().copied().filter(|w| w.pid == pid).collect();
++        for &window in &windows {
++            self.close(window, next.filter(|_| Some(&window) == windows.last()));
++        }
++        // The last to close is not always the one with the keyboard.
++        if let Some(next) = next.filter(|_| self.front == Some(pid)) {
++            self.make_key(next, true);
++        }
++        self.send(pid, Event::ApplicationThreadTerminated(pid));
++    }
++
+     /// `activated` is the window of another app that macOS brings forward if its app has no other.
+     fn close(&mut self, window: WindowId, activated: Option<WindowId>) {
+         let id = WindowServerId::new(window.idx.get());
+@@ -1538,6 +1614,195 @@ fn a_tile_in_front_when_rift_starts_goes_below_the_floats() {
+     }
+ }
+ 
++/// Tile 1, floats 2 and 3, tile 4 with the keyboard, then float 5: each of its own app.
++fn float_opened_from_a_tile(salt: u32) -> Sim {
++    let mut sim = reach(salt, &TWO_AND_TWO);
++    sim.open(true, 0);
++    sim
++}
++
++fn focused(sim: &Sim) -> [Option<WindowId>; 4] {
++    let engine = &sim.reactor.layout_manager.layout_engine;
++    let float = sim.reactor.focused_float();
++    [sim.key, engine.focused_window(), sim.reactor.main_window(), float]
++}
++
++#[test]
++fn quitting_a_float_never_shows_a_tile_over_the_others() {
++    for salt in 1..40 {
++        let mut sim = float_opened_from_a_tile(salt);
++        sim.settle().unwrap();
++        // Opening it left the Cmd+Tab order alone.
++        assert_eq!(sim.primes, 0, "salt {salt}");
++        sim.shortcut();
++        let next = sim.shown()[1];
++        assert_eq!(sim.primes, 1, "salt {salt}");
++        sim.exposed = false;
++        // At any time after the key.
++        for _ in 0..sim.rng.below(8) {
++            if !sim.events.is_empty() {
++                let (_, event) = sim.events.remove(0);
++                sim.reactor.handle_loop_event(event);
++            }
++        }
++        sim.quit();
++        sim.settle().unwrap();
++        assert!(!sim.exposed, "salt {salt}");
++        assert_eq!(focused(&sim), [Some(next); 4], "salt {salt}: {:?}", sim.shown());
++    }
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
++#[test]
++fn quitting_an_app_with_several_floats_goes_to_the_next_app() {
++    for salt in 1..20 {
++        let mut sim = float_opened_from_a_tile(salt);
++        sim.settle().unwrap();
++        // A second float of the same app, the last of the five.
++        let app = sim.requests.len() - 1;
++        sim.open(true, app);
++        sim.settle().unwrap();
++        let [new, sibling, next, ..] = sim.shown()[..] else { panic!() };
++        assert_eq!(new.pid, sibling.pid);
++        sim.exposed = false;
++        sim.shortcut();
++        sim.quit();
++        sim.settle().unwrap();
++        assert!(!sim.exposed, "salt {salt}");
++        assert_eq!(focused(&sim), [Some(next); 4], "salt {salt}");
++    }
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
++#[test]
++fn a_prime_is_not_a_change_of_focus() {
++    for salt in 1..40 {
++        let mut sim = float_opened_from_a_tile(salt);
++        sim.reactor.handle_loop_event(Event::KeyboardInput);
++        sim.deliver().unwrap();
++        let before = (focused(&sim), sim.shown());
++        assert_eq!(before.0, [sim.key; 4]);
++        sim.asked = 0;
++        // The app asks whether to save, and stays.
++        sim.shortcut();
++        assert_eq!(sim.primes, 1);
++        while !sim.events.is_empty() {
++            let picked = sim.rng.below(sim.events.len());
++            let thread = sim.events[picked].0;
++            let first = sim.events.iter().position(|e| e.0 == thread).unwrap();
++            let (_, event) = sim.events.remove(first);
++            sim.reactor.handle_loop_event(event);
++            sim.obey();
++            assert_eq!((focused(&sim), sim.shown()), before, "salt {salt}");
++        }
++        sim.settle().unwrap();
++        sim.reactor.expire_focus(Instant::now() + Duration::from_millis(200));
++        sim.settle().unwrap();
++        assert_eq!((focused(&sim), sim.shown(), sim.asked), (before.0, before.1, 0));
++        // The right app comes next from now on.
++        assert_eq!((sim.primes, sim.prime), (1, None), "salt {salt}");
++    }
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
++#[test]
++fn a_prime_only_runs_when_a_tile_would_come_forward() {
++    let floating = Layout(LayoutMode::Floating);
++    let (tile, float) = (Open(false, 0), Open(true, 0));
++    let cases: [(&str, &[Action], bool); 5] = [
++        ("float over a float", &[tile, float, float], false),
++        ("only float", &[tile, float], false),
++        ("tile", &[tile, float, float, tile], false),
++        ("floating layout", &[tile, float, floating, tile, float], false),
++        ("float after a tile", &[tile, float, tile, float], true),
++    ];
++    for (name, actions, needed) in cases {
++        let mut sim = reach(1, actions);
++        sim.obey();
++        assert_eq!(sim.prime.is_some(), needed, "{name}");
++        // Neither opening a window nor going from one to another runs any.
++        for _ in 0..4 {
++            sim.command(LayoutCommand::NextWindow);
++            sim.settle().unwrap();
++            let window = *sim.shown().last().unwrap();
++            sim.hover(window);
++            sim.settle().unwrap();
++        }
++        assert_eq!(sim.primes, 0, "{name}");
++    }
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
++/// Prime for the front float, deliver the activations, and return what tells that its app was
++/// inactive, which comes another way.
++fn primed_without_deactivation(sim: &mut Sim) -> Event {
++    sim.settle().unwrap();
++    let current = sim.key.unwrap().pid;
++    sim.shortcut();
++    let deactivated = |event: &Event| {
++        matches!(event, Event::ApplicationGloballyDeactivated(pid) if *pid == current)
++    };
++    let at = sim.events.iter().position(|(_, event)| deactivated(event)).unwrap();
++    let (_, late) = sim.events.remove(at);
++    sim.deliver().unwrap();
++    late
++}
++
++#[test]
++fn a_late_deactivation_does_not_leave_the_active_app_without_focus() {
++    let mut sim = float_opened_from_a_tile(1);
++    let late = primed_without_deactivation(&mut sim);
++    let current = sim.key.unwrap().pid;
++    let before = focused(&sim);
++    sim.reactor.expire_focus(Instant::now() + Duration::from_millis(200));
++    sim.reactor.handle_loop_event(late);
++    sim.settle().unwrap();
++    assert_eq!(focused(&sim), before);
++    // A real one still counts.
++    window_server::TEST_ACTIVE_APP.set(Some(FIRST_PID - 1));
++    sim.reactor.handle_loop_event(Event::ApplicationGloballyDeactivated(current));
++    assert_eq!(sim.reactor.main_window(), None);
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
++#[test]
++fn what_a_prime_held_counts_once_another_app_is_active() {
++    for active in [true, false] {
++        let mut sim = float_opened_from_a_tile(1);
++        let event = primed_without_deactivation(&mut sim);
++        let before = sim.reactor.main_window();
++        if !active {
++            window_server::TEST_ACTIVE_APP.set(Some(FIRST_PID - 1));
++        }
++        sim.reactor.handle_loop_event(event);
++        assert_eq!(sim.reactor.main_window(), before);
++        sim.reactor.expire_focus(Instant::now() + Duration::from_millis(200));
++        assert_eq!(sim.reactor.main_window(), before.filter(|_| active));
++    }
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
++#[test]
++fn a_prime_passes_over_apps_without_a_dock_icon_and_asks_once_for_each() {
++    use super::super::main_window::{TEST_DOCK_ICON_QUERIES, TEST_NO_DOCK_ICON};
++    let mut sim = float_opened_from_a_tile(1);
++    sim.settle().unwrap();
++    let [_, next, other, ..] = sim.shown()[..] else { panic!() };
++    assert_eq!(sim.prime.unwrap().next, next.pid);
++    assert!(TEST_DOCK_ICON_QUERIES.get() <= sim.requests.len());
++    // Nothing changed: no need to read the order again.
++    let queries = window_server::window_order_query_count();
++    sim.reactor.update_prime();
++    assert_eq!(window_server::window_order_query_count(), queries);
++
++    TEST_NO_DOCK_ICON.set(Some(next.pid));
++    let mut sim = float_opened_from_a_tile(1);
++    sim.settle().unwrap();
++    TEST_NO_DOCK_ICON.set(None);
++    assert_eq!(sim.prime.unwrap().next, other.pid);
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
+ /// Bring tile 4, or a float, to the front of the floating layout, then tile the workspace again.
+ fn leaves_floating_layout(salt: u32, tile: bool) -> Sim {
+     let mut sim = reach(salt, &TWO_AND_TWO);
+diff --git a/src/actor/wm_controller.rs b/src/actor/wm_controller.rs
+index 14124a7..323a313 100644
+--- a/src/actor/wm_controller.rs
++++ b/src/actor/wm_controller.rs
+@@ -158,6 +158,8 @@ pub enum WmCmd {
+     DismissMissionControl,
+     #[command(group = 0, order = 11)]
+     CloseWindow,
++    #[command(group = 0, label = "Prepare to close window", order = 12)]
++    PrepareCloseWindow,
+ }
+ 
+ #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+@@ -535,6 +537,8 @@ impl WmController {
+                     reactor::ReactorCommand::CloseWindow { window_server_id: None },
+                 )));
+             }
++            // Only means something before a key's other commands: the input thread runs it.
++            Command(Wm(PrepareCloseWindow)) => {}
+             Command(Wm(Exec(cmd))) => {
+                 self.exec_cmd(cmd);
+             }
+diff --git a/src/common/config/tests.rs b/src/common/config/tests.rs
+index 9450372..11cac47 100644
+--- a/src/common/config/tests.rs
++++ b/src/common/config/tests.rs
+@@ -707,6 +707,29 @@ fn binding_mode_config_rejects_bad_targets_reserved_default_and_bad_hotkeys() {
+     assert!(Config::parse(&malformed).unwrap_err().to_string().contains("hotkey"));
+ }
+ 
++#[test]
++fn a_binding_can_prepare_to_close_the_window_before_its_program() {
++    use crate::actor::wm_controller::{ExecCmd, WmCmd};
++
++    let text = r#"
++[settings]
++[keys]
++"Alt + W" = ["prepare_close_window", { exec = ["/usr/bin/osascript", "-e", """
++tell application "System Events"
++  "quoted"
++end tell
++"""] }]
++"#;
++    let script = "tell application \"System Events\"\n  \"quoted\"\nend tell\n";
++    let program = ["/usr/bin/osascript", "-e", script].map(String::from).to_vec();
++    let expected = WmCommand::Sequence(vec![
++        WmCommand::Wm(WmCmd::PrepareCloseWindow),
++        WmCommand::Wm(WmCmd::Exec(ExecCmd::Array(program))),
++    ]);
++    let config = Config::parse_validated(text).unwrap();
++    assert_eq!(config.binding_mode_specs[0].1, [("Alt + W".to_string(), expected)]);
++}
++
+ #[test]
+ fn command_arrays_parse_save_and_follow_keymap_renames() {
+     use crate::actor::wm_controller::WmCmd;
+diff --git a/src/sys/event.rs b/src/sys/event.rs
+index 43c0ee7..5ffb18d 100644
+--- a/src/sys/event.rs
++++ b/src/sys/event.rs
+@@ -118,6 +118,24 @@ pub fn post_command_w(pid: crate::sys::app::pid_t) -> bool {
+     true
+ }
+ 
++/// The character typed with Command alone, whatever the keyboard layout.
++pub fn command_character(event: &CGEvent) -> Option<char> {
++    let flags = CGEvent::flags(Some(event));
++    let others = CGEventFlags::MaskShift
++        | CGEventFlags::MaskControl
++        | CGEventFlags::MaskAlternate
++        | CGEventFlags::MaskSecondaryFn;
++    if !flags.contains(CGEventFlags::MaskCommand) || flags.intersects(others) {
++        return None;
++    }
++    let (mut length, mut text) = (0, [0u16; 4]);
++    unsafe {
++        CGEvent::keyboard_get_unicode_string(Some(event), 4, &mut length, text.as_mut_ptr());
++    }
++    let key = char::from_u32(text[0].into()).filter(|_| length == 1)?;
++    Some(key.to_ascii_lowercase())
++}
++
+ pub fn is_rift_synthetic_event(event: &CGEvent) -> bool {
+     CGEvent::integer_value_field(Some(event), CGEventField::EventSourceUserData)
+         == RIFT_SYNTHETIC_EVENT_MARKER
+diff --git a/src/sys/window_server.rs b/src/sys/window_server.rs
+index 217ce06..aadee68 100644
+--- a/src/sys/window_server.rs
++++ b/src/sys/window_server.rs
+@@ -15,7 +15,7 @@ use objc2_core_foundation::{
+     CGSize, Type, kCFBooleanTrue,
+ };
+ use objc2_core_graphics::{
+-    CGError, CGWindowID, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID,
++    CGError, CGEvent, CGWindowID, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID,
+     kCGWindowLayer, kCGWindowName, kCGWindowOwnerName,
+ };
+ use once_cell::sync::Lazy;
+@@ -997,17 +997,45 @@ pub fn try_space_window_list_for_connection(
+         );
+     }
+ 
+-    let cf_space_array = cf_array_from_u64s(spaces);
++    let Some(iterator) = connection_windows(&cf_array_from_u64s(spaces), owner, include_minimized)? else {
++        return Some(Vec::new());
++    };
+ 
++    let mut windows = Vec::new();
++
++    while iterator.advance().is_some() {
++        let tags = iterator_window_tags(iterator.iter);
++        let parent_id = iterator.parent_id();
++        let wid = iterator.window_id();
++        // Previous Rust path also checked level, attributes, and
++        // fullscreen/minimized tag hints before accepting the window.
++        let is_candidate = parent_id == 0 && tags_match_app_window_role(tags);
++
++        if is_candidate {
++            windows.push(wid);
++        }
++    }
++
++    Some(windows)
++}
++
++/// The windows of `owner`, or of every app if 0, with those off the screen if `include_hidden`.
++/// None if the query failed, Some(None) if there are none.
++#[cfg_attr(test, allow(dead_code))]
++fn connection_windows(
++    spaces: &CFArray<CFNumber>,
++    owner: u32,
++    include_hidden: bool,
++) -> Option<Option<WindowIterator>> {
+     let mut set_tags: u64 = 0;
+     let mut clear_tags: u64 = 0;
+-    let options: u32 = if include_minimized { 0x7 } else { 0x2 };
++    let options: u32 = if include_hidden { 0x7 } else { 0x2 };
+ 
+     let window_list_ref = unsafe {
+         SLSCopyWindowsWithOptionsAndTags(
+             *G_CONNECTION,
+             owner,
+-            CFRetained::as_ptr(&cf_space_array).as_ptr(),
++            std::ptr::from_ref(spaces).cast_mut(),
+             options,
+             &mut set_tags,
+             &mut clear_tags,
+@@ -1021,29 +1049,12 @@ pub fn try_space_window_list_for_connection(
+     let expected = (unsafe { &*window_list_ref }).len() as i32;
+     if expected == 0 {
+         unsafe { CFRelease(window_list_ref as *mut CFType) };
+-        return Some(Vec::new());
++        return Some(None);
+     }
+ 
+     let iterator = WindowIterator::new_from_cfarray(window_list_ref, 0);
+     unsafe { CFRelease(window_list_ref as *mut CFType) };
+-    let iterator = iterator?;
+-
+-    let mut windows = Vec::with_capacity(expected as usize);
+-
+-    while iterator.advance().is_some() {
+-        let tags = iterator_window_tags(iterator.iter);
+-        let parent_id = iterator.parent_id();
+-        let wid = iterator.window_id();
+-        // Previous Rust path also checked level, attributes, and
+-        // fullscreen/minimized tag hints before accepting the window.
+-        let is_candidate = parent_id == 0 && tags_match_app_window_role(tags);
+-
+-        if is_candidate {
+-            windows.push(wid);
+-        }
+-    }
+-
+-    Some(windows)
++    Some(Some(iterator?))
+ }
+ 
+ /// Resolve the actual key window on `space` from WindowServer state.
+@@ -1218,10 +1229,7 @@ pub(crate) fn make_key_window_in_place(
+     authorized: impl Fn() -> bool,
+ ) -> Result<(), CGError> {
+     let psn = ProcessSerialNumber::for_pid(pid)?;
+-    let is_front = || {
+-        let mut front = ProcessSerialNumber::default();
+-        cg_ok(unsafe { _SLPSGetFrontProcess(&mut front) }).is_ok() && psn == front
+-    };
++    let is_front = || front_process().is_some_and(|front| front == psn);
+     // An app that is already active only changes its key window when it is activated again.
+     if is_front() && authorized() {
+         let mut event = [0u8; 0x100];
+@@ -1244,6 +1252,28 @@ pub(crate) fn make_key_window_in_place(
+     make_key_window_with_psn(psn, wsid, authorized)
+ }
+ 
++fn front_process() -> Option<ProcessSerialNumber> {
++    let mut front = ProcessSerialNumber::default();
++    cg_ok(unsafe { _SLPSGetFrontProcess(&mut front) }).ok()?;
++    Some(front)
++}
++
++/// Whether `pid` is the active app right now. None if macOS does not tell.
++#[cfg(not(test))]
++pub fn is_active_app(pid: pid_t) -> Option<bool> {
++    let front = front_process()?;
++    Some(ProcessSerialNumber::for_pid(pid).is_ok_and(|psn| psn == front))
++}
++
++#[cfg(not(test))]
++fn is_running(pid: pid_t) -> bool { ProcessSerialNumber::for_pid(pid).is_ok() }
++
++#[cfg(test)]
++fn is_running(pid: pid_t) -> bool { TEST_GONE_APP.get() != Some(pid) }
++
++#[cfg(test)]
++pub fn is_active_app(pid: pid_t) -> Option<bool> { TEST_ACTIVE_APP.get().map(|app| app == pid) }
++
+ fn make_key_window_with_psn(
+     psn: ProcessSerialNumber,
+     wsid: WindowServerId,
+@@ -1276,6 +1306,157 @@ fn make_key_window_with_psn(
+     Ok(())
+ }
+ 
++/// Has macOS activate `next` once `current`, the active app, is gone: it picks the app that was
++/// active just before, and has that app raise its window.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Prime {
++    pub next: pid_t,
++    pub current: pid_t,
++    /// The window of `current` that has the keyboard.
++    pub window: WindowServerId,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Primed {
++    /// `current` did not have the keyboard.
++    Skipped,
++    Done,
++    /// `current` did not get the keyboard back in time.
++    Lost,
++}
++
++impl Prime {
++    /// Activate `next` without its windows, then `current` again. No window moves. `announce` runs
++    /// before the first change.
++    #[cfg(not(test))]
++    pub fn run(self, announce: impl FnOnce()) -> Primed {
++        const NO_WINDOWS: u32 = 0x400;
++        const LIMIT: std::time::Duration = std::time::Duration::from_millis(50);
++        let psn = |pid| ProcessSerialNumber::for_pid(pid).ok();
++        let Some((next, current)) = psn(self.next).zip(psn(self.current)) else {
++            return Primed::Skipped;
++        };
++        if !self.has_keyboard() {
++            return Primed::Skipped;
++        }
++        announce();
++        let _ = cg_ok(unsafe { _SLPSSetFrontProcessWithOptions(&next, 0, NO_WINDOWS) });
++        let _ = make_key_window_with_psn(current, self.window, || true);
++        let until = std::time::Instant::now() + LIMIT;
++        while !self.has_keyboard() {
++            if std::time::Instant::now() >= until {
++                return Primed::Lost;
++            }
++            std::thread::sleep(std::time::Duration::from_millis(1));
++        }
++        Primed::Done
++    }
++
++    /// Whether `current` has no other window, so that it may quit with it. Asks WindowServer, as
++    /// Rift does not know them all.
++    #[cfg(not(test))]
++    pub fn is_only_window(self) -> bool {
++        let mut owner = 0;
++        let Ok(current) = ProcessSerialNumber::for_pid(self.current) else { return false };
++        if unsafe { SLSGetConnectionIDForPSN(*G_CONNECTION, &current, &mut owner) } != 0
++            || owner == 0
++        {
++            return false;
++        }
++        let spaces = crate::sys::screen::diagnostic::all_spaces();
++        let spaces = unsafe { CFRetained::cast_unchecked::<CFArray<CFNumber>>(spaces) };
++        connection_windows(&spaces, owner as u32, true).flatten().is_some_and(|query| {
++            has_only_window(
++                (self.current, self.window),
++                std::iter::from_fn(|| {
++                    let window = query.advance()?;
++                    let id = WindowServerId::new(window.window_id());
++                    let shown = window_ordered_in(id) != Some(false);
++                    let invisible = window_is_effectively_invisible(window.alpha(), window.level());
++                    Some((window.pid(), id, iterator_window_tags(window.iter), shown, invisible))
++                }),
++            )
++        })
++    }
++
++    #[cfg(test)]
++    pub fn is_only_window(self) -> bool { TEST_ONLY_WINDOW.get() }
++
++    /// Whether `point` is where `window` has its close button. Minimize starts at about 33 points.
++    pub fn is_at_close_button(self, point: CGPoint) -> bool {
++        const CORNER: CGSize = CGSize { width: 32., height: 44. };
++        get_window_frame(self.window)
++            .is_some_and(|frame| CGRect::new(frame.origin, CORNER).contains(point))
++            && get_window_at_point(point) == Some(self.window)
++    }
++
++    #[cfg(not(test))]
++    pub fn has_keyboard(self) -> bool {
++        let Ok(current) = ProcessSerialNumber::for_pid(self.current) else { return false };
++        let (mut key, mut fallback) = (ProcessSerialNumber::default(), 0);
++        front_process().is_some_and(|front| front == current)
++            && cg_ok(unsafe { SLPSGetKeyFocusProcess(&mut key, &mut fallback) }).is_ok()
++            && key == current
++    }
++
++    /// Whether `current` may still get the keyboard back: it runs and no third app came forward.
++    pub fn is_unfinished(self) -> bool {
++        is_running(self.current)
++            && [self.next, self.current].iter().any(|&pid| is_active_app(pid) != Some(false))
++    }
++
++    /// Give `event` to no other app than `current`, and ask for the keyboard for it again unless
++    /// an app came forward for another reason.
++    pub fn insist(self, event: Option<&CGEvent>) {
++        if is_active_app(self.next) == Some(true) {
++            #[cfg(not(test))]
++            let _ = make_key_window(self.current, self.window);
++            #[cfg(test)]
++            TEST_KEYBOARD_ASKED.set(TEST_KEYBOARD_ASKED.get() + 1);
++        }
++        if let Some(_event) = event {
++            #[cfg(not(test))]
++            CGEvent::post_to_pid(self.current, Some(_event));
++        }
++    }
++
++    #[cfg(test)]
++    pub fn run(self, announce: impl FnOnce()) -> Primed {
++        let result = TEST_PRIMED.get();
++        if result != Primed::Skipped {
++            announce();
++        }
++        result
++    }
++
++    #[cfg(test)]
++    pub fn has_keyboard(self) -> bool { TEST_PRIMED.get() == Primed::Done }
++}
++
++/// Given windows with their app, tags, whether they are on screen and whether they are invisible.
++/// The list for an app also has the menu bar and the backdrop, which WindowServer owns.
++/// One off the screen can be a tab, minimized, or a document that was closed: that is a doubt.
++#[cfg_attr(test, allow(dead_code))]
++fn has_only_window(
++    (pid, window): (pid_t, WindowServerId),
++    windows: impl IntoIterator<Item = (pid_t, WindowServerId, SLSWindowTags, bool, bool)>,
++) -> bool {
++    let mut found = false;
++    windows.into_iter().filter(|w| w.0 == pid).all(|(_, id, tags, shown, invisible)| {
++        found |= id == window;
++        id == window || invisible || !shown && !tags.contains(SLSWindowTags::DOCUMENT)
++    }) && found
++}
++
++#[cfg(test)]
++thread_local! {
++    pub(crate) static TEST_ONLY_WINDOW: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
++    pub(crate) static TEST_PRIMED: std::cell::Cell<Primed> = const { std::cell::Cell::new(Primed::Done) };
++    pub(crate) static TEST_KEYBOARD_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++    pub(crate) static TEST_GONE_APP: std::cell::Cell<Option<pid_t>> = const { std::cell::Cell::new(None) };
++    pub(crate) static TEST_ACTIVE_APP: std::cell::Cell<Option<pid_t>> = const { std::cell::Cell::new(None) };
++}
++
+ pub fn allow_hide_mouse() -> Result<(), CGError> {
+     let cid = main_connection();
+     let property = CFString::from_str("SetsCursorInBackground");
+@@ -1304,6 +1485,25 @@ mod tests {
+ 
+     use super::{SLSWindowTags, WindowServerId, is_desktop_background_on, key_window_in_z_order};
+ 
++    #[test]
++    fn an_app_has_an_only_window_if_nothing_else_of_it_can_be_one() {
++        let (document, panel) = (SLSWindowTags::DOCUMENT, SLSWindowTags::FLOATING);
++        let id = WindowServerId::new;
++        let only = |others: &[_]| {
++            super::has_only_window((7, id(1)), [&[(7, id(1), document, true, false)], others].concat())
++        };
++        assert!(only(&[]));
++        // The menu bar.
++        assert!(only(&[(0, id(2), SLSWindowTags::empty(), true, false)]));
++        assert!(!only(&[(7, id(2), document, true, false)]));
++        assert!(!only(&[(7, id(2), panel, true, false)]));
++        // A tab, or a minimized window.
++        assert!(!only(&[(7, id(2), document, false, false)]));
++        // What AppKit keeps ready.
++        assert!(only(&[(7, id(2), panel, false, false), (7, id(3), document, true, true)]));
++        assert!(!super::has_only_window((7, id(1)), []));
++    }
++
+     #[test]
+     fn desktop_psn_only_uses_registration_for_proc_not_found() {
+         use super::{CGError, desktop_psn};
