@@ -1,0 +1,256 @@
+fix: hide the old workspace only once the new one is really on screen
+
+WindowServer reports a window in place up to 50 ms before its contents are
+shown, while hiding one takes a frame. On a switch the wallpaper could then
+show for a frame. The old windows now leave once the new ones have stayed in
+place for 50 ms.
+
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index de37881..2e3b464 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -1123,7 +1123,7 @@ impl Reactor {
+             let deadline = {
+                 let reactor = reactor.borrow();
+                 let parks = reactor.workspace_switch_manager.held_parks.values();
+-                let parks = parks.filter_map(|held| held.deadline);
++                let parks = parks.filter_map(|held| held.due());
+                 reactor.focus.deadline().into_iter().chain(parks).min()
+             };
+             if deadline != armed_deadline {
+diff --git a/src/actor/reactor/animation/mod.rs b/src/actor/reactor/animation/mod.rs
+index 0fbdba5..624b5e0 100644
+--- a/src/actor/reactor/animation/mod.rs
++++ b/src/actor/reactor/animation/mod.rs
+@@ -850,7 +850,7 @@ impl AnimationManager {
+                             reactor.window_tx_store.insert_position(wsid, txid, frame);
+                         }
+                         if let Some(held) = held.as_mut().filter(|_| switching && !park) {
+-                            held.reveals.push((wsid, frame));
++                            held.reveals.push((wsid, frame, None));
+                         }
+                     }
+                 }
+@@ -880,29 +880,36 @@ impl AnimationManager {
+ }
+ 
+ impl Reactor {
+-    /// Sends the held parks once every reveal is over (shown by WindowServer, failed,
+-    /// gone or parked again) or the deadline has passed. A park superseded by a later
+-    /// write of its window is dropped.
++    /// Sends the held parks once every reveal has stayed in place for `REVEAL_SETTLE` or is
++    /// over (failed, gone or parked again), or the deadline has passed. A park superseded by
++    /// a later write of its window is dropped.
+     pub(super) fn release_parks(&mut self, now: Instant) {
+         let store = &self.window_tx_store;
+         self.workspace_switch_manager.held_parks.retain(|&space, held| {
+-            held.reveals.retain_mut(|(id, target)| {
++            held.reveals.retain_mut(|(id, target, landed)| {
+                 let Some(write) = store.get(id) else {
+                     return false;
+                 };
+                 if let Some(latest) = write.target() {
+                     *target = latest;
++                    *landed = None;
+                     return !held.parks.iter().any(|(_, txid, ..)| *txid == write.txid);
+                 }
+                 // Apps answer before WindowServer applies the move. They also clamp sizes, so
+                 // compare centers, except off the screen, where the position is clamped too.
+                 let center = target.mid();
+                 let screen = self.space_state.screen_by_space(space);
+-                !write.needs_full_retry()
+-                    && screen.is_some_and(|screen| screen.frame.contains(center))
+-                    && window_server::get_window_frame(*id).is_some_and(|frame| {
+-                        !frame.contains(center) && !target.contains(frame.mid())
+-                    })
++                if write.needs_full_retry()
++                    || !screen.is_some_and(|screen| screen.frame.contains(center))
++                {
++                    return false;
++                }
++                let Some(frame) = window_server::get_window_frame(*id) else {
++                    return false;
++                };
++                let in_place = frame.contains(center) || target.contains(frame.mid());
++                *landed = in_place.then(|| landed.unwrap_or(now));
++                true
+             });
+             held.parks.retain_mut(|(_, txid, _, frames)| {
+                 frames.retain(|(wid, _)| {
+@@ -911,7 +918,7 @@ impl Reactor {
+                 });
+                 !frames.is_empty()
+             });
+-            if !held.parks.is_empty() && !held.reveals.is_empty() && Some(now) < held.deadline {
++            if !held.parks.is_empty() && !held.reveals.is_empty() && Some(now) < held.due() {
+                 return true;
+             }
+             for (pid, txid, mode, frames) in held.parks.drain(..) {
+diff --git a/src/actor/reactor/managers.rs b/src/actor/reactor/managers.rs
+index f730376..711840e 100644
+--- a/src/actor/reactor/managers.rs
++++ b/src/actor/reactor/managers.rs
+@@ -148,12 +148,24 @@ pub struct WorkspaceSwitchManager {
+ /// landed so the wallpaper never shows between the two.
+ #[derive(Default)]
+ pub(super) struct HeldParks {
+-    /// Each window to show, with its latest target.
+-    pub(super) reveals: Vec<(WindowServerId, CGRect)>,
++    /// Each window to show, with its latest target and since when WindowServer has it there.
++    pub(super) reveals: Vec<(WindowServerId, CGRect, Option<Instant>)>,
+     pub(super) parks: Vec<(pid_t, TransactionId, FrameMode, Vec<(WindowId, CGRect)>)>,
+     pub(super) deadline: Option<Instant>,
+ }
+ 
++impl HeldParks {
++    /// WindowServer reports a window in place up to 50 ms before its contents are on screen.
++    pub(super) const REVEAL_SETTLE: Duration = Duration::from_millis(50);
++
++    /// When the parks are due if nothing else happens.
++    pub(super) fn due(&self) -> Option<Instant> {
++        let landed = self.reveals.iter().map(|&(_, _, landed)| landed);
++        let landed = landed.collect::<Option<Vec<_>>>().and_then(|all| all.into_iter().max());
++        landed.map(|at| at + Self::REVEAL_SETTLE).into_iter().chain(self.deadline).min()
++    }
++}
++
+ impl WorkspaceSwitchManager {
+     pub fn start_workspace_switch(&mut self, space: SpaceId, origin: WorkspaceSwitchOrigin) {
+         self.active_workspace_switch = Some(space);
+diff --git a/src/actor/reactor/tests/held_parks.rs b/src/actor/reactor/tests/held_parks.rs
+index 73d390c..6a8bcf0 100644
+--- a/src/actor/reactor/tests/held_parks.rs
++++ b/src/actor/reactor/tests/held_parks.rs
+@@ -1,7 +1,10 @@
+ use test_log::test;
+ 
++use super::super::managers::HeldParks;
+ use super::*;
+ use crate::actor::app::FrameMode;
++use crate::sys::executor::Executor;
++use crate::sys::timer::Timer;
+ 
+ const SCREEN: CGRect = CGRect {
+     origin: CGPoint { x: 0., y: 0. },
+@@ -40,6 +43,11 @@ fn ack(reactor: &mut Reactor, wid: WindowId) {
+     reactor.handle_event(event);
+ }
+ 
++/// When the parks are due once every reveal has landed.
++fn due(reactor: &Reactor) -> Instant {
++    reactor.workspace_switch_manager.held_parks[&SpaceId::new(1)].due().unwrap()
++}
++
+ /// The windows written since the last call, and whether each write shows its window.
+ fn writes(apps: &mut Apps) -> Vec<(WindowId, bool)> {
+     let mut writes: Vec<_> = frame_writes(apps)
+@@ -173,18 +181,108 @@ fn parks_wait_until_window_server_shows_the_new_window() {
+     reactor.handle_loop_event(Event::WindowServerMoved);
+     assert_eq!(writes(&mut apps), []);
+ 
++    let before = Instant::now();
+     window_server::set_window_frame_override(id, Some(SCREEN));
+     reactor.handle_loop_event(Event::WindowServerMoved);
++    assert_eq!(writes(&mut apps), [], "its contents are not on screen yet");
++    let due = due(&reactor);
++    assert!(due >= before + HeldParks::REVEAL_SETTLE);
++    assert!(due <= Instant::now() + HeldParks::REVEAL_SETTLE);
++    reactor.release_parks(due - Duration::from_millis(1));
++    assert_eq!(writes(&mut apps), []);
++    reactor.release_parks(due);
++    assert_eq!(writes(&mut apps), [(app(1), false)]);
++    window_server::set_window_frame_override(id, None);
++}
++
++#[test]
++fn the_reactor_parks_after_the_settle_without_another_event() {
++    let (mut apps, reactor, id) = switch_with_window_server_at(SCREEN);
++    assert_eq!(writes(&mut apps), []);
++    let (events_tx, events) = actor::channel();
++    Executor::run(async move {
++        let wait = async {
++            Timer::sleep(HeldParks::REVEAL_SETTLE * 4).await;
++            drop(events_tx);
++        };
++        tokio::join!(Reactor::run_reactor_loop(Rc::new(RefCell::new(reactor)), events), wait);
++    });
++    assert_eq!(writes(&mut apps), [(app(1), false)]);
++    window_server::set_window_frame_override(id, None);
++}
++
++#[test]
++fn a_window_that_leaves_its_place_settles_again() {
++    let (mut apps, mut reactor, id) = switch_with_window_server_at(SCREEN);
++    let first = due(&reactor);
++    let late = first - Duration::from_millis(1);
++    window_server::set_window_frame_override(id, Some(PARKED));
++    reactor.release_parks(late);
++    window_server::set_window_frame_override(id, Some(SCREEN));
++    reactor.release_parks(late);
++    assert_eq!(due(&reactor), late + HeldParks::REVEAL_SETTLE);
++    reactor.release_parks(first);
++    assert_eq!(writes(&mut apps), []);
++
++    // The deadline still wins.
++    let held = &mut reactor.workspace_switch_manager.held_parks;
++    held.get_mut(&SpaceId::new(1)).unwrap().deadline = Some(first);
++    assert_eq!(due(&reactor), first);
++    reactor.release_parks(first);
+     assert_eq!(writes(&mut apps), [(app(1), false)]);
+     window_server::set_window_frame_override(id, None);
+ }
+ 
++#[test]
++fn a_switch_during_the_settle_replaces_the_parks() {
++    let (mut apps, mut reactor, id) = switch_with_window_server_at(SCREEN);
++    switch(&mut reactor, 0);
++    assert_eq!(writes(&mut apps), [(app(1), true)]);
++    // WindowServer knows no frame of this one, so it has nothing to settle.
++    ack(&mut reactor, app(1));
++    assert_eq!(writes(&mut apps), [(app(2), false)]);
++    window_server::set_window_frame_override(id, None);
++}
++
+ #[test]
+ fn a_window_clamped_to_another_size_has_landed() {
+     for side in [300., 2500.] {
+         let clamped = CGRect::new(SCREEN.origin, CGSize::new(side, side));
+-        let (mut apps, _, id) = switch_with_window_server_at(clamped);
++        let (mut apps, mut reactor, id) = switch_with_window_server_at(clamped);
++        let due = due(&reactor);
++        reactor.release_parks(due);
+         assert_eq!(writes(&mut apps), [(app(1), false)], "side: {side}");
+         window_server::set_window_frame_override(id, None);
+     }
+ }
++
++#[test]
++fn a_quick_return_does_not_take_a_window_yet_to_be_parked_for_a_landed_one() {
++    let (mut apps, mut reactor, shown) = switch_with_window_server_at(SCREEN);
++    let settled = due(&reactor);
++    reactor.release_parks(settled);
++    assert_eq!(writes(&mut apps), [(app(1), false)]);
++    // The app has answered, but WindowServer still shows its window at the old place.
++    let returning = reactor.test_window_server_id(app(1));
++    window_server::set_window_frame_override(returning, Some(SCREEN));
++    ack(&mut reactor, app(1));
++    switch(&mut reactor, 0);
++    assert_eq!(writes(&mut apps), [(app(1), true)]);
++    ack(&mut reactor, app(1));
++    let old = due(&reactor);
++
++    // The park lands after all, then the reveal.
++    window_server::set_window_frame_override(returning, Some(PARKED));
++    reactor.handle_loop_event(Event::WindowServerMoved);
++    reactor.release_parks(old);
++    assert_eq!(writes(&mut apps), []);
++    window_server::set_window_frame_override(returning, Some(SCREEN));
++    reactor.handle_loop_event(Event::WindowServerMoved);
++    assert_eq!(writes(&mut apps), []);
++    let settled = due(&reactor);
++    reactor.release_parks(settled);
++    assert_eq!(writes(&mut apps), [(app(2), false)]);
++    for id in [shown, returning] {
++        window_server::set_window_frame_override(id, None);
++    }
++}
