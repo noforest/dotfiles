@@ -243,6 +243,17 @@ git_filters() {
 # A link made there would land in the repository and point at itself.
 # The nearest directory that exists decides: readlink -f says nothing of a path
 # whose last two parts are missing.
+# Where a module file lands in $HOME. macOS reads VS Code's settings from
+# ~/Library, not ~/.config, so that one file is redirected there on macOS only.
+# Linux keeps the ~/.config path.
+mac_dst() {  # mac_dst <path relative to $HOME, as module_units prints it>
+    case "$(distro):$1" in
+        macos:.config/Code/User/settings.json)
+            printf '%s\n' "$HOME/Library/Application Support/Code/User/settings.json" ;;
+        *) printf '%s\n' "$HOME/$1" ;;
+    esac
+}
+
 through_repo() {
     local d; d=$(dirname "$1")
     while [ ! -d "$d" ]; do d=$(dirname "$d"); done
@@ -270,7 +281,7 @@ cmd_link() {
                 err "REFUSED (daemon state, not configuration): $rel"
                 failed=$((failed+1)); continue
             fi
-            src="$MODULES/$mod/$rel"; dst="$HOME/$rel"
+            src="$MODULES/$mod/$rel"; dst=$(mac_dst "$rel")
             if through_repo "$dst"; then
                 err "~/$(dirname "$rel") is a link into the repository, replace it with a directory: $rel skipped"
                 failed=$((failed+1)); continue
@@ -306,7 +317,7 @@ cmd_unlink() {
     while read -r mod; do
         while read -r rel; do
             [ -n "$rel" ] || continue
-            dst="$HOME/$rel"
+            dst=$(mac_dst "$rel")
             if [ -L "$dst" ] && [ "$(readlink -f "$dst")" = "$(readlink -f "$MODULES/$mod/$rel")" ]; then
                 if rm "$dst"; then n=$((n+1)); else failed=$((failed+1)); fi
             fi
@@ -536,7 +547,7 @@ cmd_status() {
     while read -r mod; do
         while read -r rel; do
             [ -n "$rel" ] || continue
-            dst="$HOME/$rel"
+            dst=$(mac_dst "$rel")
             if through_repo "$dst"; then
                 err "~/$(dirname "$rel") is a link into the repository, not a directory: $rel"; rc=1
             elif [ "$rel" = "$COPIED" ] && [ -f "$dst" ]; then
