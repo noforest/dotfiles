@@ -1,17 +1,33 @@
 #!/bin/sh
-# Okular's menus vanish for an instant each time it comes forward: Qt empties the menu bar
-# before it sets the same menu again. This removes that one call from an Okular, which must be
-# closed, and signs it again: KDE's signature is gone, but not the hardened runtime, and only
+# Two flashes of the menu bar that Okular causes, through Qt:
+# - its menus vanish each time it comes forward: Qt empties the bar before it sets the same menu
+#   again. This removes that one call.
+# - it comes forward by itself when it gets one more file, even one opened in the background: Qt
+#   does it for each window raised, unless QT_MAC_SET_RAISE_PROCESS is 0.
+# Okular must be closed. It is signed again: KDE's signature is gone, but not the hardened runtime, and only
 # KDE's libraries and the changed one may load. To run again after each update.
 # Usage: okular-menu.sh [app]. The original is kept in ~/.local/share/okular-original.
 set -e
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
 app=${1:-/Applications/okular.app}
-lib=$app/Contents/PlugIns/platforms/libqcocoa.dylib
-if pgrep -f "^$app/Contents/MacOS/okular" >/dev/null; then echo "Close Okular first." >&2; exit 1; fi
+keep=${OKULAR_BACKUP:-$HOME/.local/share/okular-original}
+closed() {
+    ! pgrep -f "^$app/Contents/MacOS/okular" >/dev/null || { echo "Close Okular first." >&2; exit 1; }
+}
+closed
+
+# Always from KDE's own: the app after an install or an update, else the original kept here.
+genuine() {
+    codesign --verify --deep --strict \
+        -R='anchor apple generic and certificate leaf[subject.OU] = "5433B4KXM8"' "$1" 2>/dev/null
+}
+from=$app
+genuine "$from" || from=$keep/okular.app.bak
+genuine "$from" || { echo "No Okular signed by KDE, install it again." >&2; exit 1; }
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-/usr/bin/python3 -I - "$lib" "$tmp/lib" <<'P'
+/usr/bin/python3 -I - "$from/Contents/PlugIns/platforms/libqcocoa.dylib" "$tmp/lib" <<'P'
 import struct, sys
 data = bytearray(open(sys.argv[1], 'rb').read())
 u32 = lambda o: struct.unpack_from('<I', data, o)[0]
@@ -39,16 +55,12 @@ for i in range(0, size, 32):  # adrp, ldr
         stubs.add(addr + i)
 addr, size, off = sections['__text']
 MOV_X2_NIL, NOP = 0xd2800002, 0xd503201f
-nil, done = [], False
+nil = []
 for i in range(4, size, 4):
     word = u32(off + i)
     if word >> 26 == 0x25 and addr + i + (signed(word & 0x3ffffff, 26) << 2) in stubs:
         if u32(off + i - 4) == MOV_X2_NIL:
             nil.append(off + i)
-        elif u32(off + i - 12) == NOP and u32(off + i - 16) == MOV_X2_NIL:
-            done = True
-if done and not nil:
-    sys.exit('already done')
 if len(nil) != 1:
     sys.exit(f'this version of Qt differs ({len(nil)} calls found): nothing changed')
 struct.pack_into('<I', data, nil[0], NOP)
@@ -57,13 +69,21 @@ P
 
 # Everything on a copy next to the app, swapped at the end.
 new=$app.new
-trap 'rm -rf "$tmp" "$new"' EXIT
+old=
+trap '[ -z "$old" ] || [ -e "$app" ] || mv "$old" "$app"; rm -rf "$tmp" "$new"' EXIT
 rm -rf "$new"
-cp -cR "$app" "$new"
+cp -cR "$from" "$new"
 lib=$new/Contents/PlugIns/platforms/libqcocoa.dylib
 cat "$tmp/lib" > "$lib"
-identity=-
-! security find-identity -p codesigning | grep -q '"RiftPatched"' || identity=RiftPatched
+info=$new/Contents/Info.plist
+plutil -extract LSEnvironment xml1 -o /dev/null "$info" 2>/dev/null ||
+    plutil -insert LSEnvironment -dictionary "$info"
+plutil -replace LSEnvironment.QT_MAC_SET_RAISE_PROCESS -string 0 "$info"
+identity=RiftPatched
+security find-identity -p codesigning | grep -q '"RiftPatched"' || {
+    identity=-
+    echo "No RiftPatched certificate: macOS will ask for the folders again after each run."
+}
 codesign --force --options runtime --sign "$identity" "$lib"
 hash=$(codesign -dvvv "$lib" 2>&1 | sed -n 's/^CDHash=//p')
 [ ${#hash} = 40 ]
@@ -78,9 +98,14 @@ codesign --force --options runtime --entitlements "$tmp/rights" \
     --library-constraint "$tmp/libraries" --sign "$identity" "$new"
 codesign --verify --deep "$new"
 
-keep=${OKULAR_BACKUP:-$HOME/.local/share/okular-original}
 mkdir -p "$keep"
-rm -rf "$keep/okular.app.bak"
-mv "$app" "$keep/okular.app.bak"
-mv "$new" "$app" || { mv "$keep/okular.app.bak" "$app"; exit 1; }
+closed
+if [ "$from" = "$app" ]; then
+    [ ! -e "$keep/okular.app.bak" ] || mv "$keep/okular.app.bak" "$tmp/previous.app"
+    old=$keep/okular.app.bak
+else
+    old=$tmp/old.app
+fi
+mv "$app" "$old"
+mv "$new" "$app"
 echo "Done. To undo: put $keep/okular.app.bak back as $app."
