@@ -1,0 +1,470 @@
+diff --git a/rift.default.toml b/rift.default.toml
+index b8b05a5..2e180a4 100644
+--- a/rift.default.toml
++++ b/rift.default.toml
+@@ -537,16 +537,19 @@ comb1 = "Alt + Shift"
+ # - resize_window_grow = "horizontal"|"vertical"|"smart"
+ # - resize_window_shrink = "horizontal"|"vertical"|"smart"
+ # - resize_window_by = { amount = 0.05 }
+-# - exec = "command" | exec = ["cmd", "arg1", "..."]
++# - exec = "command" | exec = ["cmd", "arg1", "..."] (the program does not get Rift's permissions)
+ # - focus_display = "left"|"right"|"up"|"down"|N|"<display_uuid>"
+ # - move_mouse_to_display = "left"|"right"|"up"|"down"|N|"<display_uuid>"
+ # - move_window_to_display = { selector = "left"|"right"|"up"|"down"|N|"<display_uuid>", window_id = 123 }
+ # - move_workspace_to_display = { selector = "left"|"right"|"up"|"down"|N|"<display_uuid>", wrap_around = true|false }
+ #   (window_id is optional for move_window_to_display; wrap_around defaults to false)
+ # - close_window / close_window = { window_server_id = 123 } (optional window id)
+-# - prepare_close_window (put it before an exec that closes the focused window. If its app may quit
++# - press_close_button = ["<bundle id>"] (the window's button, not Cmd+W. The apps listed lose all their
++#   tabs, not only the current one. [] for none)
++# - open_spotlight (Cmd+Space)
++# - prepare_close_window (put it before a command that closes the focused window. If its app may quit
+ #   with it, macOS then goes to the next floating window, not to a tile that would cover the others)
+-#   "Alt + W" = ["prepare_close_window", { exec = ["cmd", "arg1", "..."] }]
++#   "Alt + W" = ["prepare_close_window", { press_close_button = [] }]
+ # - focus_window = { window_id = 123, window_server_id = 456 }
+ # - show_mission_control_all / dismiss_mission_control (this is rift's own mission control, not macOS's)
+ 
+diff --git a/src/actor/wm_controller.rs b/src/actor/wm_controller.rs
+index 687b0d0..5da4913 100644
+--- a/src/actor/wm_controller.rs
++++ b/src/actor/wm_controller.rs
+@@ -20,6 +20,8 @@ use tracing::{debug, error, info, instrument, warn};
+ 
+ use crate::common::config::WorkspaceSelector;
+ use crate::sys::app::{ApplicationObservation, LaunchProperty, NSRunningApplicationExt, pid_t};
++use crate::sys::axuielement::AXUIElement;
++use crate::sys::window_server;
+ 
+ pub type Sender = actor::Sender<WmEvent>;
+ 
+@@ -160,6 +162,15 @@ pub enum WmCmd {
+     CloseWindow,
+     #[command(group = 0, label = "Prepare to close window", order = 12)]
+     PrepareCloseWindow,
++    #[command(
++        group = 0,
++        label = "Press close button",
++        order = 13,
++        sample = "Self::PressCloseButton(Vec::new())"
++    )]
++    PressCloseButton(Vec<String>),
++    #[command(order = 47)]
++    OpenSpotlight,
+ }
+ 
+ #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+@@ -542,6 +553,22 @@ impl WmController {
+             }
+             // Only means something before a key's other commands: the input thread runs it.
+             Command(Wm(PrepareCloseWindow)) => {}
++            Command(Wm(PressCloseButton(all_tabs))) => {
++                // Now: the window in front can change before the thread runs.
++                let front = window_server::front_pid();
++                std::thread::spawn(move || {
++                    if let Some(pid) = front
++                        && let Err(error) = press_close_button(pid, &all_tabs)
++                    {
++                        error!(pid, "Could not press the close button: {error}");
++                    }
++                });
++            }
++            Command(Wm(OpenSpotlight)) => {
++                if !crate::sys::event::post_command_space() {
++                    error!("Could not send Command-Space");
++                }
++            }
+             Command(Wm(Exec(cmd))) => {
+                 self.exec_cmd(cmd);
+             }
+@@ -726,7 +753,7 @@ impl WmController {
+                 error!("Empty argument list passed to exec");
+                 return;
+             };
+-            let output = std::process::Command::new(cmd).args(args).output();
++            let output = crate::sys::spawn::output(cmd, args);
+             let output = match output {
+                 Ok(o) => o,
+                 Err(e) => {
+@@ -746,6 +773,22 @@ impl WmController {
+     }
+ }
+ 
++/// The button only closes the current tab: an app of `all_tabs` loses its window whole.
++fn press_close_button(pid: pid_t, all_tabs: &[String]) -> crate::sys::axuielement::Result<()> {
++    let app = AXUIElement::application(pid);
++    let whole = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
++        .and_then(|app| app.bundleIdentifier())
++        .is_some_and(|id| all_tabs.contains(&id.to_string()));
++    let tabs = if whole { app.focused_window()?.native_tabs().max(1) } else { 1 };
++    for tab in 0..tabs {
++        if tab > 0 {
++            std::thread::sleep(Duration::from_millis(150));
++        }
++        app.focused_window()?.press_close_button()?;
++    }
++    Ok(())
++}
++
+ impl ExecCmd {
+     fn as_array(&self) -> Cow<'_, [String]> {
+         match self {
+diff --git a/src/common/config/tests.rs b/src/common/config/tests.rs
+index 11cac47..a2b6eb9 100644
+--- a/src/common/config/tests.rs
++++ b/src/common/config/tests.rs
+@@ -730,6 +730,26 @@ end tell
+     assert_eq!(config.binding_mode_specs[0].1, [("Alt + W".to_string(), expected)]);
+ }
+ 
++#[test]
++fn a_binding_can_press_the_close_button_or_open_spotlight() {
++    use crate::actor::wm_controller::WmCmd;
++
++    let text = r#"
++[settings]
++[keys]
++"Alt + C" = ["prepare_close_window", { press_close_button = ["org.app"] }]
++"Alt + P" = "open_spotlight"
++"#;
++    let config = Config::parse_validated(text).unwrap();
++    let close = WmCommand::Sequence(vec![
++        WmCommand::Wm(WmCmd::PrepareCloseWindow),
++        WmCommand::Wm(WmCmd::PressCloseButton(vec!["org.app".into()])),
++    ]);
++    let keys = &config.binding_mode_specs[0].1;
++    assert!(keys.contains(&("Alt + C".to_string(), close)));
++    assert!(keys.contains(&("Alt + P".to_string(), WmCommand::Wm(WmCmd::OpenSpotlight))));
++}
++
+ #[test]
+ fn command_arrays_parse_save_and_follow_keymap_renames() {
+     use crate::actor::wm_controller::WmCmd;
+diff --git a/src/common/util.rs b/src/common/util.rs
+index 13ebde1..9c23c70 100644
+--- a/src/common/util.rs
++++ b/src/common/util.rs
+@@ -66,11 +66,10 @@ pub fn execute_startup_commands(commands: &[String]) {
+             error!("Empty startup command at index {}", i);
+             continue;
+         };
+-        let mut process = std::process::Command::new(cmd);
+-        process.args(args);
++        let (cmd, args) = (cmd.clone(), args.to_vec());
+         let command_str = command.clone();
+ 
+-        std::thread::spawn(move || match process.output() {
++        std::thread::spawn(move || match crate::sys::spawn::output(&cmd, &args) {
+             Ok(output) => {
+                 if output.status.success() {
+                     trace!("Startup command completed successfully: {}", command_str);
+diff --git a/src/ipc/cli_exec.rs b/src/ipc/cli_exec.rs
+index 0e7299f..eaacad1 100644
+--- a/src/ipc/cli_exec.rs
++++ b/src/ipc/cli_exec.rs
+@@ -235,6 +235,11 @@ pub(crate) fn execute_serialized_cli_subscription(
+         return Err(std::io::Error::from_raw_os_error(rc_init));
+     }
+ 
++    if let Err(error) = crate::sys::spawn::disclaim(&mut attr) {
++        let _ = unsafe { posix_spawnattr_destroy(&mut attr) };
++        return Err(error);
++    }
++
+     let mut flags: i16 = 0;
+     flags |= POSIX_SPAWN_CLOEXEC_DEFAULT as i16; // close-on-exec default
+     flags |= POSIX_SPAWN_SETPGROUP as i16; // child in its own process group
+diff --git a/src/sys.rs b/src/sys.rs
+index 956baa3..c9de654 100644
+--- a/src/sys.rs
++++ b/src/sys.rs
+@@ -29,6 +29,7 @@ pub mod screen;
+ pub mod service;
+ pub mod skylight;
+ pub mod space_switch;
++pub mod spawn;
+ pub mod timer;
+ pub mod window_notify;
+ pub mod window_recovery;
+diff --git a/src/sys/axuielement.rs b/src/sys/axuielement.rs
+index cac220e..c73e00e 100644
+--- a/src/sys/axuielement.rs
++++ b/src/sys/axuielement.rs
+@@ -323,13 +323,25 @@ impl AXUIElement {
+ 
+     pub fn children(&self) -> Result<Vec<AXUIElement>> { self.elements_attribute("AXChildren") }
+ 
+-    pub fn has_native_tabs(&self) -> bool {
+-        self.children().is_ok_and(|children| {
+-            children.into_iter().any(|child| {
+-                child.role().is_ok_and(|role| role == "AXTabGroup")
+-                    && child.elements_attribute("AXTabs").is_ok_and(|tabs| tabs.len() > 1)
+-            })
+-        })
++    pub fn has_native_tabs(&self) -> bool { self.native_tabs() > 1 }
++
++    /// How many native tabs this window has, 0 without a tab bar.
++    pub fn native_tabs(&self) -> usize {
++        let groups = self.children().unwrap_or_default().into_iter();
++        groups
++            .filter(|child| child.role().is_ok_and(|role| role == "AXTabGroup"))
++            .map(|child| child.elements_attribute("AXTabs").map_or(0, |tabs| tabs.len()))
++            .max()
++            .unwrap_or(0)
++    }
++
++    pub fn press_close_button(&self) -> Result<()> {
++        let button = self.copy_required_attribute("AXCloseButton")?;
++        let button = self.downcast::<RawAXUIElement>(button)?;
++        match unsafe { button.perform_action(&CFString::from_static_str("AXPress")) } {
++            AXError::Success => Ok(()),
++            error => Err(Error::Ax(error)),
++        }
+     }
+ 
+     pub fn parent(&self) -> Result<Option<AXUIElement>> {
+diff --git a/src/sys/event.rs b/src/sys/event.rs
+index 5ffb18d..2324d1e 100644
+--- a/src/sys/event.rs
++++ b/src/sys/event.rs
+@@ -5,8 +5,8 @@ use objc2_app_kit::NSEvent;
+ use objc2_core_foundation::CGPoint;
+ use objc2_core_graphics::{
+     CGAssociateMouseAndMouseCursorPosition, CGDisplayHideCursor, CGDisplayShowCursor, CGError,
+-    CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGMouseButton,
+-    kCGNullDirectDisplay,
++    CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
++    CGMouseButton,    kCGNullDirectDisplay,
+ };
+ use serde::{Deserialize, Serialize};
+ 
+@@ -27,6 +27,7 @@ pub enum MouseState {
+ 
+ const RIFT_SYNTHETIC_EVENT_MARKER: i64 = 0x5249_4654;
+ const KEYCODE_W: u16 = 0x0d;
++const KEYCODE_SPACE: u16 = 0x31;
+ 
+ impl From<MouseState> for u8 {
+     fn from(state: MouseState) -> u8 { state as u8 }
+@@ -118,6 +119,19 @@ pub fn post_command_w(pid: crate::sys::app::pid_t) -> bool {
+     true
+ }
+ 
++/// Press Command-Space, Spotlight's shortcut. The flags are set: a modifier still held is left out.
++pub fn post_command_space() -> bool {
++    let keys = [true, false].map(|down| CGEvent::new_keyboard_event(None, KEYCODE_SPACE, down));
++    let [Some(down), Some(up)] = keys else {
++        return false;
++    };
++    for event in [down, up] {
++        CGEvent::set_flags(Some(&event), CGEventFlags::MaskCommand);
++        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
++    }
++    true
++}
++
+ /// The character typed with Command alone, whatever the keyboard layout.
+ pub fn command_character(event: &CGEvent) -> Option<char> {
+     let flags = CGEvent::flags(Some(event));
+diff --git a/src/sys/process.rs b/src/sys/process.rs
+index 1b92126..7ccb70e 100644
+--- a/src/sys/process.rs
++++ b/src/sys/process.rs
+@@ -57,6 +57,12 @@ pub struct ProcessSerialNumber {
+ }
+ 
+ impl ProcessSerialNumber {
++    pub(super) fn pid(&self) -> Option<pid_t> {
++        let mut pid = 0;
++        cg_ok(unsafe { GetProcessPID(self, &mut pid) }).ok()?;
++        (pid > 0).then_some(pid)
++    }
++
+     pub(super) fn for_pid(pid: pid_t) -> Result<Self, CGError> {
+         let mut psn = ProcessSerialNumber::default();
+         cg_ok(unsafe { GetProcessForPID(pid, &mut psn) })?;
+@@ -68,6 +74,7 @@ impl ProcessSerialNumber {
+ unsafe extern "C" {
+     // Deprecated in macOS 10.9.
+     fn GetProcessForPID(pid: pid_t, psn: *mut ProcessSerialNumber) -> CGError;
++    fn GetProcessPID(psn: *const ProcessSerialNumber, pid: *mut pid_t) -> CGError;
+ 
+     // Deprecated in macOS 10.9.
+     fn GetProcessInformation(psn: *const ProcessSerialNumber, info: *mut ProcessInfoRec)
+diff --git a/src/sys/spawn.rs b/src/sys/spawn.rs
+new file mode 100644
+index 0000000..199d192
+--- /dev/null
++++ b/src/sys/spawn.rs
+@@ -0,0 +1,157 @@
++//! Starts the programs a user configures, without lending them Rift's own permissions.
++//!
++//! macOS holds an app responsible for what it starts: a program would control the Mac and see the
++//! screen as Rift does, and any process can ask Rift, over its Mach service, to run one.
++use std::ffi::{CString, c_int};
++use std::io::{self, Read, pipe};
++use std::os::fd::AsRawFd;
++use std::os::unix::ffi::OsStrExt;
++use std::os::unix::process::ExitStatusExt;
++use std::process::{ExitStatus, Output};
++use std::ptr;
++
++use nix::libc::{self, posix_spawnattr_t};
++
++unsafe extern "C" {
++    fn responsibility_spawnattrs_setdisclaim(attr: *mut posix_spawnattr_t, disclaim: c_int)
++    -> c_int;
++}
++
++fn check(code: c_int) -> io::Result<()> {
++    if code == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(code)) }
++}
++
++/// Have what `attr` starts answer for itself. Do not start it if this fails.
++pub fn disclaim(attr: &mut posix_spawnattr_t) -> io::Result<()> {
++    check(unsafe { responsibility_spawnattrs_setdisclaim(attr, 1) })
++}
++
++/// `Command::output`, for a program that gets none of Rift's permissions.
++pub fn output(program: &str, args: &[String]) -> io::Result<Output> {
++    let argv = std::iter::once(program)
++        .chain(args.iter().map(String::as_str))
++        .map(CString::new)
++        .collect::<Result<Vec<_>, _>>()?;
++    let env = std::env::vars_os()
++        .map(|(key, value)| CString::new([key.as_bytes(), b"=", value.as_bytes()].concat()))
++        .collect::<Result<Vec<_>, _>>()?;
++    let pointers = |strings: &[CString]| -> Vec<*mut libc::c_char> {
++        strings.iter().map(|s| s.as_ptr().cast_mut()).chain([ptr::null_mut()]).collect()
++    };
++    let (argv_ptrs, env_ptrs) = (pointers(&argv), pointers(&env));
++
++    let (mut stdout, stdout_end) = pipe()?;
++    let (mut stderr, stderr_end) = pipe()?;
++    let mut pid = 0;
++    unsafe {
++        let mut attr: posix_spawnattr_t = std::mem::zeroed();
++        check(libc::posix_spawnattr_init(&mut attr))?;
++        let mut files: libc::posix_spawn_file_actions_t = std::mem::zeroed();
++        let mut spawned = check(libc::posix_spawn_file_actions_init(&mut files));
++        if spawned.is_ok() {
++            spawned = (|| {
++                disclaim(&mut attr)?;
++                // As Command does: Rust ignores SIGPIPE, the program must not.
++                let mut signals: libc::sigset_t = std::mem::zeroed();
++                libc::sigemptyset(&mut signals);
++                check(libc::posix_spawnattr_setsigmask(&mut attr, &signals))?;
++                libc::sigaddset(&mut signals, libc::SIGPIPE);
++                check(libc::posix_spawnattr_setsigdefault(&mut attr, &signals))?;
++                let flags = libc::POSIX_SPAWN_CLOEXEC_DEFAULT
++                    | libc::POSIX_SPAWN_SETSIGMASK
++                    | libc::POSIX_SPAWN_SETSIGDEF;
++                check(libc::posix_spawnattr_setflags(&mut attr, flags as _))?;
++                check(libc::posix_spawn_file_actions_addopen(
++                    &mut files,
++                    0,
++                    c"/dev/null".as_ptr(),
++                    libc::O_RDONLY,
++                    0,
++                ))?;
++                for (end, fd) in [(&stdout_end, 1), (&stderr_end, 2)] {
++                    check(libc::posix_spawn_file_actions_adddup2(&mut files, end.as_raw_fd(), fd))?;
++                }
++                check(libc::posix_spawnp(
++                    &mut pid,
++                    argv[0].as_ptr(),
++                    &files,
++                    &attr,
++                    argv_ptrs.as_ptr(),
++                    env_ptrs.as_ptr(),
++                ))
++            })();
++            libc::posix_spawn_file_actions_destroy(&mut files);
++        }
++        libc::posix_spawnattr_destroy(&mut attr);
++        spawned?;
++    }
++    drop((stdout_end, stderr_end));
++
++    // Both at once: a program blocks on the one nobody reads.
++    let errors = std::thread::spawn(move || {
++        let mut text = Vec::new();
++        stderr.read_to_end(&mut text).map(|_| text)
++    });
++    let mut text = Vec::new();
++    let read = stdout.read_to_end(&mut text);
++    let errors = errors.join().unwrap_or_else(|_| Ok(Vec::new()));
++    let mut status = 0;
++    while unsafe { libc::waitpid(pid, &mut status, 0) } < 0 {
++        let error = io::Error::last_os_error();
++        if error.kind() != io::ErrorKind::Interrupted {
++            return Err(error);
++        }
++    }
++    read?;
++    Ok(Output {
++        status: ExitStatus::from_raw(status),
++        stdout: text,
++        stderr: errors?,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use std::ffi::OsStr;
++
++    use super::*;
++
++    fn sh(script: &str) -> Output { output("sh", &["-c".into(), script.into()]).unwrap() }
++
++    #[test]
++    fn a_program_gives_its_output_and_status() {
++        let out = sh("echo out; echo err >&2; cat; exit 3");
++        assert_eq!((out.stdout, out.stderr), (b"out\n".to_vec(), b"err\n".to_vec()));
++        assert_eq!(out.status.code(), Some(3));
++        assert_eq!(sh("printf %s \"$HOME\"").stdout, std::env::var("HOME").unwrap().as_bytes());
++        // More than a pipe holds, on both.
++        let out = sh("head -c 300000 /dev/zero >&2; head -c 300000 /dev/zero");
++        assert_eq!((out.stdout.len(), out.stderr.len()), (300_000, 300_000));
++        assert_eq!(output("rift-no-such-program", &[]).unwrap_err().kind(), io::ErrorKind::NotFound);
++        assert!(output("true", &["nul\0".into()]).is_err());
++    }
++
++    #[test]
++    fn no_other_code_starts_a_configured_program() {
++        // Command cannot disclaim: only Rift itself and tools at a fixed path go through it.
++        fn visit(dir: &std::path::Path, found: &mut Vec<String>) {
++            for entry in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
++                if entry.is_dir() {
++                    visit(&entry, found);
++                } else if entry.extension() == Some(OsStr::new("rs")) && !entry.ends_with("spawn.rs")
++                {
++                    let text = std::fs::read_to_string(&entry).unwrap();
++                    found.extend(
++                        text.split("Command::new(")
++                            .skip(1)
++                            .map(|rest| rest.split(')').next().unwrap().to_string()),
++                    );
++                }
++            }
++        }
++        let mut found = Vec::new();
++        visit(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
++        found.sort();
++        assert_eq!(found, ["\"/usr/bin/curl\"", "LAUNCHCTL_PATH", "exe", "std::env::current_exe("]);
++    }
++}
+diff --git a/src/sys/window_server.rs b/src/sys/window_server.rs
+index b5c523d..a642eba 100644
+--- a/src/sys/window_server.rs
++++ b/src/sys/window_server.rs
+@@ -1294,6 +1294,9 @@ fn front_process() -> Option<ProcessSerialNumber> {
+     Some(front)
+ }
+ 
++/// The active app right now.
++pub fn front_pid() -> Option<pid_t> { front_process()?.pid() }
++
+ /// Whether `pid` is the active app right now. None if macOS does not tell.
+ #[cfg(not(test))]
+ pub fn is_active_app(pid: pid_t) -> Option<bool> {

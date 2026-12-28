@@ -198,37 +198,10 @@ modshift = "AltLeft + Shift"
 "mod + H" = { adjust_master_ratio = -0.05 }
 "mod + L" = { adjust_master_ratio = 0.05 }
 # Rift's own close_window sends Cmd+W, which closes a tmux pane in Ghostty and a
-# tab in Firefox. This presses the window's close button, with the Accessibility
-# permission Rift already has: macOS refuses it System Events without asking.
+# tab in Firefox. This presses the window's close button. It only closes the current
+# tab: FlowVision's window goes with all of them.
 # prepare_close_window has macOS go to the next floating window, not to a tile, if the app quits.
-"modshift + C" = ["prepare_close_window", { exec = ["osascript", "-l", "JavaScript", "-e", '''
-ObjC.import("ApplicationServices"); ObjC.import("AppKit")
-// Without these types, JavaScript cannot pass on the window it gets back.
-ObjC.bindFunction("AXUIElementCreateApplication", ["id", ["int"]])
-ObjC.bindFunction("AXUIElementCopyAttributeValue", ["int", ["id", "id", "id*"]])
-ObjC.bindFunction("AXUIElementPerformAction", ["int", ["id", "id"]])
-const front = $.NSWorkspace.sharedWorkspace.frontmostApplication
-const app = $.AXUIElementCreateApplication(front.processIdentifier)
-const get = (element, name) => {
-    const value = Ref(), err = $.AXUIElementCopyAttributeValue(element, $(name), value)
-    if (err) throw Error("close: " + name + ": AXError " + err)
-    return value[0]
-}
-const close = () => {
-    const err = $.AXUIElementPerformAction(get(get(app, "AXFocusedWindow"), "AXCloseButton"), $("AXPress"))
-    if (err) throw Error("close: AXError " + err)
-}
-// The button only closes the current tab: FlowVision's window goes with all of them.
-let tabs = 1
-if (front.bundleIdentifier.js === "netdcy.FlowVision") {
-    const children = get(get(app, "AXFocusedWindow"), "AXChildren")
-    for (let i = 0; i < children.count; i++) {
-        const child = children.objectAtIndex(i)
-        if (get(child, "AXRole").js === "AXTabGroup") tabs = Math.max(1, get(child, "AXTabs").count)
-    }
-}
-for (; tabs > 0; tabs--) { close(); if (tabs > 1) delay(0.15) }
-'''] }]
+"modshift + C" = ["prepare_close_window", { press_close_button = ["netdcy.FlowVision"] }]
 # Floats where and as large as it last did. To go back to the tile's size in the center, use the line below instead.
 "modshift + Space" = { toggle_window_floating = {} }
 # "modshift + Space" = { toggle_window_floating = { center = true } }
@@ -269,15 +242,7 @@ for (; tabs > 0; tabs--) { close(); if (tabs > 1) delay(0.15) }
 
 # Apps
 "modshift + Enter" = { exec = ["open", "-na", "Ghostty"] }
-# Cmd+Space, Spotlight. Its flags are set, so the Option still held is left out.
-"mod + P" = { exec = ["osascript", "-l", "JavaScript", "-e", '''
-ObjC.import("CoreGraphics")
-for (const down of [true, false]) {
-    const key = $.CGEventCreateKeyboardEvent(null, 49, down)
-    $.CGEventSetFlags(key, $.kCGEventFlagMaskCommand)
-    $.CGEventPost($.kCGHIDEventTap, key)
-}
-'''] }
+"mod + P" = "open_spotlight"
 "mod + G" = { exec = ["open", "-a", "Firefox"] }
 "mod + E" = { exec = ["/bin/sh", "-c", "open ~"] }
 "modshift + S" = { exec = ["open", "-a", "Screenshot"] }
