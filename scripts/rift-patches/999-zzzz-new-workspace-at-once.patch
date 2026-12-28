@@ -1,0 +1,963 @@
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 09e8640..43b285c 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -86,6 +86,9 @@ type Receiver = actor::Receiver<Event>;
+ /// own. Some never get one: menu bar agents, or windows Accessibility does not report.
+ const MOUSE_FOCUS_LAUNCH_HOLD: Duration = Duration::from_secs(5);
+ 
++/// How long after a focused window left its Space macOS may take to tell that it is in full screen.
++const FULLSCREEN_ENTRY: Duration = Duration::from_secs(1);
++
+ /// How long an app that came forward with no window on screen holds off the pointer: twice what a
+ /// cold launch took to show one. It must end, as clicking the desktop never shows any.
+ const MOUSE_FOCUS_WINDOW_HOLD: Duration = Duration::from_secs(2);
+@@ -1252,6 +1255,7 @@ impl Reactor {
+             }
+             Event::WindowServerMoved => {
+                 self.release_parks(Instant::now());
++                self.raise_over_old_windows();
+                 return;
+             }
+             Event::WindowServerReordered(wsid) => {
+@@ -1551,6 +1555,7 @@ impl Reactor {
+             let _ = tx.send(());
+         }
+         self.release_parks(Instant::now());
++        self.raise_over_old_windows();
+         self.drag_manager.sync_motion_gate();
+         self.replay_missed_hover();
+     }
+@@ -1647,6 +1652,10 @@ impl Reactor {
+             }
+             Event::SystemWoke => {
+                 self.windows.note_woke(Instant::now());
++                // Nor does it count for the windows still to be drawn.
++                for held in self.workspace_switch_manager.held_parks.values_mut() {
++                    held.reveals.iter_mut().for_each(|(.., landed)| *landed = None);
++                }
+                 self.drag_manager.reset();
+                 self.suppress_auto_workspace_switch_until_input = true;
+                 self.workspace_switch_manager.clear_auto_rollback();
+@@ -3569,6 +3578,34 @@ impl Reactor {
+         self.space_state.fullscreen_spaces.contains(&space)
+     }
+ 
++    /// Whether the active app has a window in native full screen, other than `except`.
++    fn active_app_has_fullscreen_window(&self, except: Option<WindowId>) -> bool {
++        let active = self.main_window_tracker.global_frontmost();
++        self.windows.iter_native_fullscreen_records().any(|record| {
++            let window = record.current_window_id;
++            Some(window.pid) == active && Some(window) != except
++        })
++    }
++
++    /// Whether `window` is on a workspace, not in full screen.
++    fn has_own_workspace(&self, window: WindowId) -> bool {
++        self.windows.workspace_for_window(window).is_some()
++            && !self.windows.is_window_native_fullscreen_suspended(window)
++    }
++
++    /// On its way to full screen, the focused window leaves `space` before macOS tells where to.
++    /// Closed or minimized, it no longer has the focus here.
++    fn may_be_leaving(&self, space: SpaceId) -> bool {
++        let engine = &self.layout_manager.layout_engine;
++        engine.focused_window().is_some_and(|focused| {
++            let moved =
++                |native: SpaceId| native != space && window_server::space_is_user(native.get());
++            self.windows.workspace_for_window(focused)
++                == engine.workspaces().active_workspace(space)
++                && !self.windows.native_space(focused).is_some_and(moved)
++        })
++    }
++
+     fn finalize_space_change(
+         &mut self,
+         changes: &mut Changes,
+@@ -3600,15 +3637,20 @@ impl Reactor {
+         changes.inventory_all = true;
+ 
+         let command_space = self.workspace_command_space();
+-        // The window with the keyboard can be in full screen, here before the display shows it or
+-        // on another display.
+-        let in_fullscreen = self
+-            .main_window()
+-            .is_some_and(|main| self.windows.is_window_native_fullscreen_suspended(main));
+-        if let Some(space) =
+-            command_space.filter(|space| !previously_active.contains(space) || !in_fullscreen)
+-        {
++        // The app with the keyboard can have its window in full screen, here before the display
++        // shows it or on another display. A window that Rift places has the keyboard itself.
++        let placed = self.main_window().is_some_and(|main| self.has_own_workspace(main));
++        let in_fullscreen = !placed && self.active_app_has_fullscreen_window(None);
++        if let Some(space) = command_space.filter(|&space| {
++            !previously_active.contains(&space) || !in_fullscreen && !self.may_be_leaving(space)
++        }) {
+             changes.desktop_focus = Some(space);
++        } else if command_space.is_some_and(|space| {
++            let active = self.layout_manager.layout_engine.workspaces().active_workspace(space);
++            active.is_some_and(|id| !self.windows.workspace_has_active_window(id))
++        }) {
++            // An app can also hide its window for good, which looks the same at first.
++            self.focus.leaves_by.get_or_insert(Instant::now() + FULLSCREEN_ENTRY);
+         }
+         if let Some(space) = command_space.or_else(|| {
+             self.space_state
+@@ -6373,7 +6415,13 @@ impl Reactor {
+             workspaces.last_focused_window(space, workspaces.active_workspace(space)?)
+         });
+         // A window that just opened can close before the layout hears of its focus.
+-        if let Some(wid) = focused.filter(departs).or_else(|| self.main_window().filter(departs))
++        // The one macOS shows during the way to full screen leaves the focus to the real one.
++        let main = || {
++            let main = self.main_window().filter(departs)?;
++            (self.has_own_workspace(main) || !self.active_app_has_fullscreen_window(Some(main)))
++                .then_some(main)
++        };
++        if let Some(wid) = focused.filter(departs).or_else(main)
+             && let Some(space) = self
+                 .layout_manager
+                 .layout_engine
+diff --git a/src/actor/reactor/animation/mod.rs b/src/actor/reactor/animation/mod.rs
+index 1587195..23b3e79 100644
+--- a/src/actor/reactor/animation/mod.rs
++++ b/src/actor/reactor/animation/mod.rs
+@@ -767,7 +767,8 @@ impl AnimationManager {
+         let switching = presentation == Presentation::WorkspaceSwitch;
+         let held_parks = &mut reactor.workspace_switch_manager.held_parks;
+         if switching {
+-            held_parks.entry(space).or_default().returning = false;
++            let held = held_parks.entry(space).or_default();
++            (held.returning, held.raised) = (false, false);
+         }
+         // Outside a switch too: an old window that moves during the hold is parked again.
+         let mut held = held_parks.get_mut(&space);
+@@ -889,6 +890,7 @@ impl Reactor {
+     pub(super) fn release_parks(&mut self, now: Instant) {
+         let store = &self.window_tx_store;
+         let mut held_parks = std::mem::take(&mut self.workspace_switch_manager.held_parks);
++        let mut drawn = Vec::new();
+         held_parks.retain(|&space, held| {
+             held.reveals.retain_mut(|(id, target, landed)| {
+                 let Some(write) = store.get(id) else {
+@@ -931,6 +933,10 @@ impl Reactor {
+             if !held.parks.is_empty() && !held.reveals.is_empty() && Some(now) < held.due() {
+                 return true;
+             }
++            // Only a wait that ran to its end gave the new windows the time to draw.
++            if held.redraws() {
++                drawn.extend(held.reveals.iter().map(|&(id, ..)| id));
++            }
+             for (pid, txid, mode, frames) in held.parks.drain(..) {
+                 if let Some(app) = self.apps.get(&pid) {
+                     let request =
+@@ -941,6 +947,11 @@ impl Reactor {
+             false
+         });
+         self.workspace_switch_manager.held_parks = held_parks;
++        for id in drawn {
++            if let Some(window) = self.windows.tracked_window_id(id) {
++                self.windows.note_drawn(window, now);
++            }
++        }
+     }
+ 
+     /// Whether a window to show may have to be drawn again where the wallpaper is not seen yet:
+diff --git a/src/actor/reactor/focus.rs b/src/actor/reactor/focus.rs
+index c2b0290..adafc84 100644
+--- a/src/actor/reactor/focus.rs
++++ b/src/actor/reactor/focus.rs
+@@ -10,7 +10,7 @@ use objc2_core_foundation::{CGPoint, CGRect};
+ use tracing::{info, trace};
+ 
+ use super::prime::{PrimeInputs, Priming};
+-use super::{Changes, Event, LayoutEvent, MenuState, Reactor, RefocusState};
++use super::{Changes, Event, FULLSCREEN_ENTRY, LayoutEvent, MenuState, Reactor, RefocusState};
+ use crate::actor::app::{Quiet, Request, WindowId};
+ use crate::actor::window_notify;
+ use crate::actor::wm_controller::WmEvent;
+@@ -187,6 +187,8 @@ pub(super) struct FocusState {
+     pub(super) recheck_at: Option<Instant>,
+     /// When to check anyway, if no event ends what a check waits for.
+     pub(super) unsettled_at: Option<Instant>,
++    /// When a focused window that left its Space must be known to be in full screen.
++    pub(super) leaves_by: Option<Instant>,
+     /// The last raise that Rift asked for, once done or cut short.
+     pub(super) raised_at: Option<Instant>,
+     /// The tiles put back below the floats since the last input, for which window with the
+@@ -276,6 +278,7 @@ impl FocusState {
+             .chain(self.stack_check())
+             .chain(self.recheck_at)
+             .chain(self.unsettled_at)
++            .chain(self.leaves_by)
+             .chain(self.priming.iter().map(|priming| priming.until))
+             .min()
+     }
+@@ -743,6 +746,61 @@ impl Reactor {
+         self.advance_stacking(generation, false);
+     }
+ 
++    /// Bring the windows that a switch shows in front of the old ones still held there while they
++    /// may be drawn again: the user need not wait for the old ones to leave.
++    pub(super) fn raise_over_old_windows(&mut self) {
++        let held = self.workspace_switch_manager.held_parks.iter();
++        let waiting = held.filter(|(_, held)| held.redraws() && !held.raised);
++        // Once the switch has given the keyboard to its window, which keeps it.
++        let Some((space, target, mut order)) = waiting.map(|(&space, _)| space).find_map(|space| {
++            let target = self.main_window().filter(|_| !self.blocks_stacking(space))?;
++            let order: Vec<_> = self.stacked_windows(space).collect();
++            order.contains(&target).then_some((space, target, order))
++        }) else {
++            return;
++        };
++        let held = self.workspace_switch_manager.held_parks.get_mut(&space).unwrap();
++        held.raised = true;
++        let last = order.last().copied();
++        let mut above = self.stacked_with_old(space).take_while(|&wid| Some(wid) != last);
++        let covered = above.any(|wid| self.window_in_non_active_workspace(space, wid));
++        drop(above);
++        // Raised first, the target keeps the keyboard. A window that covers it would need to go
++        // first, and one of its own app takes the keyboard for a moment when raised.
++        order.retain(|&wid| wid != target);
++        if !covered
++            || self.is_behind_another(target, space)
++            || order.iter().any(|wid| wid.pid == target.pid)
++        {
++            return;
++        }
++        order.reverse();
++        order.push(target);
++        let mut plan = FocusPlan {
++            focus_window: Some((target, None)),
++            focus_quiet: Quiet::Yes,
++            ..Default::default()
++        };
++        plan.bring_back(order);
++        self.submit_focus(plan, None);
++    }
++
++    /// The windows of the active workspace, front to back, with the old ones they come in front of.
++    fn stacked_with_old(&self, space: SpaceId) -> impl Iterator<Item = WindowId> {
++        let held = self.workspace_switch_manager.held_parks.get(&space).filter(|held| held.raised);
++        let parks = held.into_iter().flat_map(|held| &held.parks);
++        let old: HashSet<_> =
++            parks.flat_map(|(.., frames)| frames).map(|&(wid, _)| wid).collect();
++        window_server::space_window_list_for_connection(&[space.get()], 0, false)
++            .into_iter()
++            .filter_map(|id| self.windows.tracked_window_id(WindowServerId::new(id)))
++            .filter(move |&wid| {
++                old.contains(&wid)
++                    || self.windows.can_place_window(wid)
++                        && self.is_workspace_focus_candidate(space, wid)
++            })
++    }
++
+     pub(super) fn blocks_stacking(&self, space: SpaceId) -> bool {
+         self.focus.pending().is_some()
+             || self.focus.stacking.is_some()
+@@ -968,7 +1026,7 @@ impl Reactor {
+         }
+         let Some(space) = self.assigned_space_for_window_id(front) else { return true };
+         let order: Vec<_> =
+-            self.stacked_windows(space).filter(|wid| !stack.given_up.contains(wid)).collect();
++            self.stacked_with_old(space).filter(|wid| !stack.given_up.contains(wid)).collect();
+         let mut expected = vec![front];
+         expected.extend(stack.raised.iter().rev().filter(|&&window| window != front));
+         expected.retain(|window| order.contains(window));
+@@ -1141,6 +1199,18 @@ impl Reactor {
+         } else if self.focus.stack_check().is_some_and(|at| now >= at) {
+             self.step_stacking(now);
+         }
++        if self.focus.leaves_by.take_if(|at| now >= *at).is_some()
++            && let Some(space) = self.workspace_command_space().filter(|&s| self.may_be_leaving(s))
++            && self.main_window_tracker.global_frontmost()
++                == self.layout_manager.layout_engine.focused_window().map(|wid| wid.pid)
++        {
++            if self.focus.pending().is_some() || self.opening_window_has_focus(space) {
++                // Either can still come to nothing.
++                self.focus.leaves_by = Some(now + FULLSCREEN_ENTRY);
++            } else {
++                self.focus_desktop_if_active_workspace_empty(space);
++            }
++        }
+         let unsettled = self.focus.unsettled_at.take_if(|at| now >= *at).is_some();
+         if self.focus.recheck_at.take_if(|at| now >= *at).is_some() || unsettled {
+             if unsettled
+diff --git a/src/actor/reactor/managers.rs b/src/actor/reactor/managers.rs
+index bbf0981..3eedd81 100644
+--- a/src/actor/reactor/managers.rs
++++ b/src/actor/reactor/managers.rs
+@@ -156,12 +156,14 @@ pub(super) struct HeldParks {
+     pub(super) returning: bool,
+     /// How long every window to show has to stay in place.
+     pub(super) settle: Duration,
++    /// Whether the windows to show were brought in front of the old ones.
++    pub(super) raised: bool,
+ }
+ 
+ impl HeldParks {
+-    /// An app that dropped its contents took up to 157 ms to draw again, unseen behind the old
+-    /// windows, once its window was in place.
+-    pub(super) const REDRAW: Duration = Duration::from_millis(200);
++    /// An app that dropped its contents took up to 240 ms to draw again once its window was in
++    /// place. Until then the old windows show through it, not the wallpaper.
++    pub(super) const REDRAW: Duration = Duration::from_millis(300);
+     /// How long after its app answered WindowServer can still show a window at its old place.
+     pub(super) const LANDING: Duration = Duration::from_millis(50);
+ 
+@@ -171,6 +173,11 @@ impl HeldParks {
+         let landed = landed.collect::<Option<Vec<_>>>().and_then(|all| all.into_iter().max());
+         landed.map(|at| at + self.settle).or(self.deadline)
+     }
++
++    /// Whether every window to show is in place, but may have to be drawn again.
++    pub(super) fn redraws(&self) -> bool {
++        self.settle == Self::REDRAW && self.reveals.iter().all(|(.., landed)| landed.is_some())
++    }
+ }
+ 
+ impl WorkspaceSwitchManager {
+diff --git a/src/actor/reactor/tests/focus_sequences.rs b/src/actor/reactor/tests/focus_sequences.rs
+index 5f6bbb2..3666b7f 100644
+--- a/src/actor/reactor/tests/focus_sequences.rs
++++ b/src/actor/reactor/tests/focus_sequences.rs
+@@ -115,6 +115,8 @@ struct Sim {
+     stuck: Option<WindowId>,
+     /// It has yet to look at what Rift asks.
+     asleep: Option<pid_t>,
++    /// Gone to another Space. Its app may no longer list it, but Rift must not take it for closed.
++    away: Option<WindowId>,
+     /// How often Rift found nothing new after 10 ms.
+     waits: usize,
+     workspace: BTreeMap<WindowId, usize>,
+@@ -132,6 +134,8 @@ struct Sim {
+     covers_lost: usize,
+     /// How many windows Rift asked to focus or raise during the current action.
+     asked: usize,
++    /// Every window that got the keyboard, even for a moment.
++    keys: Vec<WindowId>,
+ }
+ 
+ impl Sim {
+@@ -188,6 +192,7 @@ impl Sim {
+             exposed: false,
+             stuck: None,
+             asleep: None,
++            away: None,
+             waits: 0,
+             workspace: BTreeMap::new(),
+             floating: BTreeMap::new(),
+@@ -200,6 +205,7 @@ impl Sim {
+             rng: Rng(1),
+             covers_lost: 0,
+             asked: 0,
++            keys: Vec::new(),
+         }
+     }
+ 
+@@ -306,6 +312,7 @@ impl Sim {
+         self.recent.insert(0, pid);
+         let main = self.main.insert(pid, window);
+         self.key = Some(window);
++        self.keys.push(window);
+         self.placed_key = Some(window);
+         if raise {
+             self.raise(window);
+@@ -435,8 +442,8 @@ impl Sim {
+                     self.send(pid, Event::ApplicationActivated(pid, Quiet::No));
+                 }
+                 Request::RefreshWindowInventory(token) => {
+-                    let known_visible =
+-                        self.order.iter().copied().filter(|w| w.pid == pid).collect();
++                    let windows = self.order.iter().chain(&self.away).copied();
++                    let known_visible = windows.filter(|w| w.pid == pid).collect();
+                     self.send(pid, Event::WindowsDiscovered {
+                         pid,
+                         token,
+@@ -2328,6 +2335,9 @@ fn switch(sim: &mut Sim, to: usize) {
+     sim.asked = 0;
+     sim.command(LayoutCommand::SwitchToWorkspace(to));
+     sim.settle().unwrap();
++    // macOS tells once it has moved them.
++    sim.reactor.handle_loop_event(Event::WindowServerMoved);
++    sim.settle().unwrap();
+ }
+ 
+ fn held(sim: &Sim) -> Option<&HeldParks> {
+@@ -2363,17 +2373,40 @@ fn the_old_windows_leave_at_once_unless_the_wallpaper_could_show_behind_them() {
+             } else {
+                 sim.reactor.windows.note_woke(Instant::now());
+             }
+-            let order = sim.order.clone();
++            let (order, (key, new, _)) = (sim.order.clone(), sim.left[&0].clone());
++            let (plans, mut raises) = actor::channel();
++            sim.reactor.focus_plans = Some(plans);
+             switch(&mut sim, 0);
+             let holds = same_area && !kept;
++            assert_eq!(raises_over_old(&mut raises), usize::from(holds), "{case}");
++            assert_eq!(sim.key, Some(key), "{case}");
++            if new.iter().any(|&w| sim.floats(w)) {
++                assert_eq!(sim.shown(), new, "{case}: they keep their own order");
++            }
+             assert_eq!(held(&sim).is_some(), holds, "{case}");
+             assert!(old.iter().all(|&w| on_screen(&sim, w) == holds), "{case}");
+-            if holds && shown.len() == 1 {
+-                assert_eq!(sim.order, order, "{case}: the old window is seen through the new one");
++            if holds {
++                assert!(sim.order[..new.len()].iter().all(|w| new.contains(w)), "{case}");
++                switch(&mut sim, 0);
++                assert_eq!(raises_over_old(&mut raises), 0, "{case}: once");
++            } else if shown.len() == 1 {
++                assert_eq!(sim.order, order, "{case}");
+             }
+ 
+             // Quick return, with the old windows still there or not.
+             switch(&mut sim, 1);
++            // A real app answers even when its window is there already.
++            for &window in &old {
++                let id = WindowServerId::new(window.idx.get());
++                let write = sim.reactor.window_tx_store.get(&id).unwrap();
++                if let Some(frame) = write.target() {
++                    let (txid, asked) = (Some(write.txid), Requested(true));
++                    let event = Event::WindowFrameChanged(window, frame, txid, asked, None);
++                    sim.reactor.handle_loop_event(event);
++                }
++            }
++            sim.settle().unwrap();
++            assert_eq!(raises_over_old(&mut raises), usize::from(holds), "{case}: back");
+             sim.pause().unwrap();
+             assert!(sim.order.iter().all(|&w| on_screen(&sim, w) == (sim.workspace[&w] == 1)));
+         }
+@@ -2381,6 +2414,109 @@ fn the_old_windows_leave_at_once_unless_the_wallpaper_could_show_behind_them() {
+     window_server::set_space_window_list_for_connection_override(None);
+ }
+ 
++/// How many times Rift asked to bring new windows in front of the old ones since the last call.
++fn raises_over_old(plans: &mut actor::Receiver<FocusPlan>) -> usize {
++    let plans = std::iter::from_fn(|| Some(plans.try_recv().ok()?.1));
++    plans.filter(|plan| plan.front.is_some()).count()
++}
++
++#[test]
++fn a_raise_over_the_old_windows_waits_for_a_slow_app_and_does_not_outlive_the_switch() {
++    for (salt, cut) in (1..20).flat_map(|salt| [(salt, true), (salt, false)]) {
++        let tile = Open(false, 0);
++        let mut sim = reach(salt, &[tile, Switch(1), tile, Switch(0), Switch(1)]);
++        let (old, new) = (sim.key.unwrap(), sim.left[&0].0);
++        sim.reactor.windows.note_woke(Instant::now());
++        let (plans, mut raises) = actor::channel();
++        sim.reactor.focus_plans = Some(plans);
++        sim.asleep = Some(new.pid);
++        switch(&mut sim, 0);
++        assert_eq!(raises_over_old(&mut raises), 0, "not in place, salt {salt}");
++        if !cut {
++            // It moves its window and takes the keyboard, then does not look at the raise in time.
++            let asked = (0..5).any(|_| {
++                sim.asleep = None;
++                sim.obey();
++                sim.asleep = Some(new.pid);
++                sim.settle().unwrap();
++                raises_over_old(&mut raises) == 1
++            });
++            assert!(asked && on_screen(&sim, new), "in place, salt {salt}");
++        }
++        switch(&mut sim, 1);
++        sim.asleep = None;
++        sim.settle().unwrap();
++        sim.pause().unwrap();
++        assert_eq!((sim.key, sim.order[0]), (Some(old), old), "cut: {cut}, salt {salt}");
++        assert!(!on_screen(&sim, new), "cut: {cut}, salt {salt}");
++    }
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
++#[test]
++fn a_raise_over_the_old_windows_never_moves_the_keyboard() {
++    let (tile, float, sibling) = (Open(false, 0), Open(true, 0), Open(false, 1));
++    // What the workspace shows, which of its windows has the keyboard, and whether they are raised.
++    let cases: [(&[Action], bool, bool); 6] = [
++        (&[tile, tile], true, true),
++        (&[tile, tile], false, true),
++        (&[tile, float], true, true),
++        (&[tile, float], false, false),
++        (&[tile, sibling], true, false),
++        (&[tile, sibling], false, false),
++    ];
++    for (shown, last, raised) in cases {
++        for (salt, reversed) in (1..20).flat_map(|salt| [(salt, false), (salt, true)]) {
++            let mut sim = reach(salt, shown);
++            let mut windows = sim.shown();
++            windows.sort_unstable_by_key(|w| w.idx);
++            let target = windows[usize::from(last)];
++            sim.hover(target);
++            sim.settle().unwrap();
++            for action in [Switch(1), tile] {
++                sim.play(Step { action, late: false, salt }).unwrap();
++            }
++            sim.pause().unwrap();
++            sim.reactor.windows.note_woke(Instant::now());
++            // Side by side, either tile can be in front.
++            if reversed && !windows.iter().any(|&w| sim.floats(w)) {
++                let at = |w| sim.order.iter().position(|&other| other == w).unwrap();
++                let (a, b) = (at(windows[0]), at(windows[1]));
++                sim.order.swap(a, b);
++                sim.reorder();
++            }
++            let (plans, mut raises) = actor::channel();
++            sim.reactor.focus_plans = Some(plans);
++            sim.keys.clear();
++            switch(&mut sim, 0);
++            let case = format!("{shown:?}, last: {last}, salt {salt}, reversed: {reversed}");
++            assert!(held(&sim).is_some_and(|held| held.redraws()), "{case}");
++            assert_eq!(raises_over_old(&mut raises), usize::from(raised), "{case}");
++            sim.keys.dedup();
++            assert_eq!(sim.keys, [target], "{case}");
++            if raised {
++                assert!(sim.order[..2].iter().all(|w| windows.contains(w)), "{case}");
++            }
++        }
++    }
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
++#[test]
++fn a_new_window_already_in_front_of_the_old_ones_is_not_raised() {
++    let tile = Open(false, 0);
++    let mut sim = reach(1, &[tile, Switch(1), tile, Switch(0), Switch(1)]);
++    sim.reactor.windows.note_woke(Instant::now());
++    sim.order.rotate_right(1);
++    sim.reorder();
++    let (plans, mut raises) = actor::channel();
++    sim.reactor.focus_plans = Some(plans);
++    switch(&mut sim, 0);
++    assert!(held(&sim).is_some_and(|held| held.redraws()));
++    assert_eq!(raises_over_old(&mut raises), 0);
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
+ #[test]
+ fn a_switch_keeps_the_order_and_the_keyboard_whichever_window_had_it() {
+     // The windows come in front of a tile that covers them all.
+@@ -2595,6 +2731,10 @@ fn a_full_screen_window_keeps_the_keyboard_beside_an_empty_display() {
+     window_server_appeared(&mut sim.reactor, id, space, SpaceEventKind::Fullscreen);
+     show(&mut sim, None, &[]);
+     assert_eq!(sim.key, Some(window));
++    // Closed there, it leaves the focus to that display.
++    sim.close(window, None);
++    sim.settle().unwrap();
++    assert_eq!(sim.front, Some(FIRST_PID - 1));
+     window_server::set_space_window_list_for_connection_override(None);
+ }
+ 
+@@ -2622,3 +2762,219 @@ fn a_click_during_the_return_from_full_screen_wins() {
+     }
+     window_server::set_space_window_list_for_connection_override(None);
+ }
++
++/// As macOS 27.3: `window` leaves its Space, whose list then changes, before anything tells that
++/// it is in full screen, and another window of its app stands for it on the way.
++fn enter_fullscreen_by_departure(sim: &mut Sim, window: WindowId, live: &[u64], stages: [bool; 4]) {
++    let [hidden, departs, listed, stand_in] = stages;
++    let (user, fullscreen) = (SpaceId::new(1), SpaceId::new(FULLSCREEN));
++    let id = WindowServerId::new(window.idx.get());
++    // For Rift to see that the list changes once the window left.
++    show_space(sim, Some(1), None);
++    window_server::set_window_spaces_override(id, Some(live.to_vec()));
++    let resized = Event::WindowFrameChanged(window, SCREEN, None, Requested(false), None);
++    sim.reactor.handle_loop_event(resized);
++    sim.order.retain(|&w| w != window);
++    sim.away = Some(window);
++    sim.reorder();
++    if hidden {
++        window_server::set_window_ordered_in_override(id, Some(false));
++        sim.reactor.handle_loop_event(Event::WindowServerHidden(id));
++    }
++    let other = WindowId::new(window.pid, 9_360);
++    let other_id = WindowServerId::new(other.idx.get());
++    if stand_in {
++        let focused = Event::WindowServerFocusChanged(other, fullscreen, None);
++        sim.reactor.handle_loop_event(focused);
++    }
++    if departs && live == [FULLSCREEN] {
++        window_server_destroyed(&mut sim.reactor, id, user, SpaceEventKind::User);
++    } else if departs {
++        // Not through the event: in tests, any window ordered out passes for a closed one.
++        let observations = topology_workflow::WindowServerDestroyedObservations {
++            resolved_space: Some(user),
++            ordered_in: Some(!hidden),
++            suitable: Some(true),
++        };
++        sim.reactor.commit_test(|reactor, changes| {
++            let kind = SpaceEventKind::User;
++            reactor.reconcile_native_departure(changes, id, user, kind, observations);
++        });
++    }
++    sim.settle().unwrap();
++    show_space(sim, Some(1), listed.then_some(window));
++    window_server::set_window_spaces_override(id, Some(vec![FULLSCREEN]));
++    window_server_appeared(&mut sim.reactor, id, fullscreen, SpaceEventKind::Fullscreen);
++    sim.settle().unwrap();
++    show_space(sim, Some(1), Some(window));
++    if stand_in {
++        let mut info = make_window_info(SCREEN, Some(other_id), "Stand-in", None);
++        info.is_standard = false;
++        window_server::set_window_spaces_override(other_id, Some(vec![FULLSCREEN]));
++        let known = vec![window, other];
++        sim.reactor.discover_test_windows(window.pid, vec![(other, info)], known);
++        let source = super::super::WindowInvalidationSource::AxDestroyedNotification;
++        sim.reactor.handle_loop_event(Event::WindowInvalidated(other, source));
++        sim.reactor.handle_loop_event(Event::WindowClosed(other_id));
++        sim.settle().unwrap();
++    }
++    show_space(sim, None, Some(window));
++}
++
++#[test]
++fn a_window_that_leaves_before_it_is_known_to_be_in_full_screen_keeps_the_keyboard() {
++    let (tile, float) = (Open(false, 0), Open(true, 0));
++    let cases: [&[Action]; 4] = [&[tile], &[tile, tile], &[tile, float], &[float, tile]];
++    // Where macOS says the window is when it leaves.
++    let lives: [&[u64]; 3] = [&[FULLSCREEN], &[], &[1]];
++    for (actions, live) in cases.iter().flat_map(|case| lives.map(|live| (case, live))) {
++        for bits in 0..16 {
++            let stages = [1, 2, 4, 8].map(|bit| bits & bit != 0);
++            let mut sim = reach(1, actions);
++            sim.pause().unwrap();
++            let window = sim.key.unwrap();
++            sim.asked = 0;
++            enter_fullscreen_by_departure(&mut sim, window, live, stages);
++            let case = format!("{actions:?}, live: {live:?}, {stages:?}");
++            assert_eq!((sim.key, sim.asked), (Some(window), 0), "{case}");
++            assert!(sim.reactor.windows.is_window_native_fullscreen_suspended(window), "{case}");
++        }
++    }
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
++#[test]
++fn a_window_moved_to_another_desktop_leaves_the_focus_to_an_empty_one() {
++    let mut sim = reach(1, &[Open(false, 0)]);
++    let window = sim.key.unwrap();
++    let id = WindowServerId::new(window.idx.get());
++    show_space(&mut sim, Some(1), None);
++    window_server::set_window_spaces_override(id, Some(vec![2]));
++    sim.order.clear();
++    sim.away = Some(window);
++    sim.reorder();
++    window_server_destroyed(&mut sim.reactor, id, SpaceId::new(1), SpaceEventKind::User);
++    show_space(&mut sim, Some(1), None);
++    assert_eq!(sim.front, Some(FIRST_PID - 1));
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
++#[test]
++fn a_window_that_its_app_hides_leaves_the_focus_to_the_desktop() {
++    for departs in [false, true] {
++        let mut sim = reach(1, &[Open(false, 0)]);
++        sim.pause().unwrap();
++        let window = sim.key.take().unwrap();
++        let id = WindowServerId::new(window.idx.get());
++        show_space(&mut sim, Some(1), None);
++        // Closed to the background, as Electron apps do: the window lives on, ordered out.
++        window_server::set_window_ordered_in_override(id, Some(false));
++        sim.order.clear();
++        sim.away = Some(window);
++        sim.reorder();
++        sim.reactor.handle_loop_event(Event::WindowServerHidden(id));
++        if departs {
++            let observations = topology_workflow::WindowServerDestroyedObservations {
++                resolved_space: Some(SpaceId::new(1)),
++                ordered_in: Some(false),
++                suitable: Some(true),
++            };
++            sim.reactor.commit_test(|reactor, changes| {
++                let (space, kind) = (SpaceId::new(1), SpaceEventKind::User);
++                reactor.reconcile_native_departure(changes, id, space, kind, observations);
++            });
++        }
++        show_space(&mut sim, Some(1), None);
++        sim.pause().unwrap();
++        assert_eq!(sim.front, Some(FIRST_PID - 1), "departs: {departs}");
++    }
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
++#[test]
++fn the_desktop_does_not_take_the_focus_from_a_window_that_opens_but_does_if_it_is_gone() {
++    // Another window opens, or gets the focus, just before Rift stops waiting for full screen.
++    for (opens, gone) in [(true, false), (true, true), (false, true)] {
++        let mut sim = reach(1, &[Switch(1), Open(false, 0), Switch(0), Open(false, 0)]);
++        sim.pause().unwrap();
++        let window = sim.key.take().unwrap();
++        let other = sim.left[&1].0;
++        let id = WindowServerId::new(window.idx.get());
++        show_space(&mut sim, Some(1), None);
++        window_server::set_window_ordered_in_override(id, Some(false));
++        sim.order.retain(|&w| w != window);
++        sim.away = Some(window);
++        sim.reorder();
++        sim.reactor.handle_loop_event(Event::WindowServerHidden(id));
++        show_space(&mut sim, Some(1), None);
++        let limit = sim.reactor.focus.leaves_by.unwrap();
++        let app = sim.requests.keys().position(|&pid| pid == window.pid).unwrap();
++        let new = opens.then(|| sim.open(false, app + sim.requests.len()));
++        if !opens {
++            let focus_window = Some((other, None));
++            sim.reactor.submit_focus(FocusPlan { focus_window, ..Default::default() }, None);
++        }
++        let case = format!("opens: {opens}, gone: {gone}");
++        sim.reactor.expire_focus(limit);
++        assert!(window_server::TEST_DESKTOP_FOCUS_DISPLAYS.take().is_empty(), "{case}");
++        if gone {
++            sim.reactor.cancel_focus();
++            sim.obey();
++            if let Some(new) = new {
++                sim.close(new, None);
++            }
++        }
++        sim.settle().unwrap();
++        sim.pause().unwrap();
++        let expected = if gone { FIRST_PID - 1 } else { window.pid };
++        assert_eq!((sim.front, sim.key), (Some(expected), new.filter(|_| !gone)), "{case}");
++    }
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
++/// The first window of an app is in full screen, and the display shows the desktop.
++fn with_sibling_in_fullscreen(salt: u32) -> (Sim, WindowId) {
++    let mut sim = reach(salt, &[Open(false, 0)]);
++    sim.pause().unwrap();
++    let window = sim.key.unwrap();
++    enter_fullscreen(&mut sim, window, 0);
++    show_space(&mut sim, Some(1), Some(window));
++    (sim, window)
++}
++
++#[test]
++fn a_moved_window_leaves_the_focus_to_the_desktop_beside_a_full_screen_sibling() {
++    let (mut sim, fullscreen) = with_sibling_in_fullscreen(1);
++    let window = sim.open(false, 1);
++    assert_eq!(window.pid, fullscreen.pid);
++    sim.settle().unwrap();
++    show_space(&mut sim, Some(1), Some(fullscreen));
++    let id = WindowServerId::new(window.idx.get());
++    window_server::set_window_spaces_override(id, Some(vec![2]));
++    sim.order.clear();
++    sim.reorder();
++    window_server_destroyed(&mut sim.reactor, id, SpaceId::new(1), SpaceEventKind::User);
++    show_space(&mut sim, Some(1), Some(fullscreen));
++    assert_eq!(sim.front, Some(FIRST_PID - 1));
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
++#[test]
++fn a_window_closed_at_once_leaves_the_focus_to_the_next_beside_a_full_screen_sibling() {
++    // At any time after it opened.
++    for (heard, salt) in (0..6).flat_map(|heard| (1..10).map(move |salt| (heard, salt))) {
++        let (mut sim, fullscreen) = with_sibling_in_fullscreen(salt);
++        let next = sim.open(false, 0);
++        sim.pause().unwrap();
++        let window = sim.open(false, 2);
++        assert_eq!(window.pid, fullscreen.pid);
++        for _ in 0..heard.min(sim.events.len()) {
++            let (_, event) = sim.events.remove(0);
++            sim.reactor.handle_loop_event(event);
++        }
++        sim.close(window, None);
++        sim.pause().unwrap();
++        assert_eq!(sim.key, Some(next), "heard: {heard}, salt {salt}");
++    }
++    window_server::set_space_window_list_for_connection_override(None);
++}
+diff --git a/src/actor/reactor/tests/held_parks.rs b/src/actor/reactor/tests/held_parks.rs
+index 70bb4d6..a386c49 100644
+--- a/src/actor/reactor/tests/held_parks.rs
++++ b/src/actor/reactor/tests/held_parks.rs
+@@ -205,6 +205,30 @@ fn parks_wait_until_window_server_shows_the_new_window() {
+     window_server::set_window_frame_override(id, None);
+ }
+ 
++#[test]
++fn the_new_window_is_not_raised_under_a_menu_or_while_another_one_has_the_keyboard() {
++    let (_apps, mut reactor, id) = switch_with_window_server_at(PARKED);
++    set_window_order(&reactor, &[app(1), app(2)]);
++    reactor.cancel_focus();
++    let (plans, mut raises) = actor::channel();
++    reactor.focus_plans = Some(plans);
++    window_server::set_window_frame_override(id, Some(SCREEN));
++    let mut raised = |reactor: &mut Reactor, keyboard: WindowId, menu| {
++        let focused = Event::WindowServerFocusChanged(keyboard, SpaceId::new(1), None);
++        for event in [Event::ApplicationGloballyActivated(keyboard.pid), focused] {
++            let _ = reactor.main_window_tracker.handle_event(&event);
++        }
++        reactor.menu_state = menu;
++        reactor.handle_loop_event(Event::WindowServerMoved);
++        raises.try_recv().is_ok()
++    };
++    assert!(!raised(&mut reactor, app(1), MenuState::Closed));
++    assert!(!raised(&mut reactor, app(2), MenuState::Open(2)));
++    assert!(raised(&mut reactor, app(2), MenuState::Closed));
++    window_server::set_window_frame_override(id, None);
++    window_server::set_space_window_list_for_connection_override(None);
++}
++
+ #[test]
+ fn the_reactor_parks_after_the_redraw_without_another_event() {
+     let (mut apps, reactor, id) = switch_with_window_server_at(SCREEN);
+@@ -312,16 +336,16 @@ fn parks_only_wait_for_a_window_that_may_be_blank_and_has_the_area_of_the_old_on
+     let (long, brief) = (secs(5), Duration::from_millis(200));
+     let cases = [
+         // Shown for how long and until when, before how long ago, if ever.
+-        (SCREEN, SCREEN, Some((long, secs(5))), false),
+-        (SCREEN, SCREEN, Some((long, secs(70))), true),
++        (SCREEN, SCREEN, Some((long, secs(3))), false),
++        (SCREEN, SCREEN, Some((long, secs(14))), true),
+         (SCREEN, SCREEN, None, true),
+         // A terminal that only takes whole cells.
+-        (SCREEN, CGRect::new(SCREEN.origin, CGSize::new(993., 989.)), Some((long, secs(70))), true),
++        (SCREEN, CGRect::new(SCREEN.origin, CGSize::new(993., 989.)), Some((long, secs(14))), true),
+         // It had no time to draw since.
+-        (SCREEN, SCREEN, Some((brief, secs(5))), true),
++        (SCREEN, SCREEN, Some((brief, secs(3))), true),
+         // From a float, then to a float.
+-        (half, SCREEN, Some((long, secs(70))), false),
+-        (SCREEN, half, Some((long, secs(70))), false),
++        (half, SCREEN, Some((long, secs(14))), false),
++        (SCREEN, half, Some((long, secs(14))), false),
+     ];
+     for (old, new, shown, waits) in cases {
+         let (mut apps, mut reactor) = one_window_per_workspace(2);
+@@ -355,6 +379,67 @@ fn parks_only_wait_for_a_window_that_may_be_blank_and_has_the_area_of_the_old_on
+     }
+ }
+ 
++#[test]
++fn a_wait_that_ran_to_its_end_is_not_paid_again_while_the_contents_last() {
++    for cut in [false, true] {
++        let (mut apps, mut reactor, id) = switch_with_window_server_at(SCREEN);
++        let end = due(&reactor);
++        if !cut {
++            reactor.release_parks(end);
++            assert_eq!(writes(&mut apps), [(app(1), false)]);
++        }
++        // Back before the window was shown for long, then to it again.
++        switch(&mut reactor, 0);
++        ack(&mut reactor, app(1));
++        reactor.release_parks(Instant::now() + HeldParks::REDRAW);
++        assert_eq!(writes(&mut apps), [(app(1), true), (app(2), false)], "cut: {cut}");
++        ack(&mut reactor, app(2));
++        window_server::set_window_frame_override(id, Some(PARKED));
++        switch(&mut reactor, 1);
++        ack(&mut reactor, app(2));
++        assert_eq!(writes(&mut apps), [(app(2), true)], "cut: {cut}");
++        window_server::set_window_frame_override(id, Some(SCREEN));
++        reactor.handle_loop_event(Event::WindowServerMoved);
++        let parked = if cut { vec![] } else { vec![(app(1), false)] };
++        assert_eq!(writes(&mut apps), parked, "cut: {cut}");
++
++        for (secs, lost) in [(5, cut), (6, true)] {
++            reactor.windows.note_shown(app(2), false, end);
++            reactor.windows.note_shown(app(2), true, end + Duration::from_secs(secs));
++            assert_eq!(reactor.windows.may_be_blank(app(2)), lost, "cut: {cut}, {secs} s");
++            reactor.windows.note_shown(app(2), false, end + Duration::from_secs(secs));
++        }
++        window_server::set_window_frame_override(id, None);
++    }
++}
++
++#[test]
++fn a_wait_cut_by_the_deadline_does_not_count_as_drawn() {
++    let (mut apps, mut reactor) = one_window_per_workspace(2);
++    switch(&mut reactor, 1);
++    apps.simulate_until_quiet(&mut reactor);
++    apps.make_app_and_settle(&mut reactor, 3, make_windows(1));
++    switch(&mut reactor, 0);
++    apps.simulate_until_quiet(&mut reactor);
++    let _ = writes(&mut apps);
++    let ids = [app(1), app(2), app(3)].map(|wid| reactor.test_window_server_id(wid));
++    for (id, frame) in ids.into_iter().zip([SCREEN, SCREEN, PARKED]) {
++        window_server::set_window_frame_override(id, Some(frame));
++    }
++    switch(&mut reactor, 1);
++    ack(&mut reactor, app(2));
++    ack(&mut reactor, app(3));
++    let _ = writes(&mut apps);
++    // One never gets to its place.
++    let held = &reactor.workspace_switch_manager.held_parks[&SpaceId::new(1)];
++    assert_eq!(held.settle, HeldParks::REDRAW);
++    let deadline = held.deadline.unwrap();
++    reactor.release_parks(deadline);
++    assert_eq!(writes(&mut apps), [(app(1), false)]);
++    assert!(reactor.windows.may_be_blank(app(2)));
++    ids.iter().for_each(|&id| window_server::set_window_frame_override(id, None));
++}
++
+ #[test]
+ fn a_window_that_stayed_on_screen_keeps_its_contents_but_not_through_sleep() {
+     let (_, mut reactor) = one_window_per_workspace(1);
+@@ -366,9 +451,9 @@ fn a_window_that_stayed_on_screen_keeps_its_contents_but_not_through_sleep() {
+     // As when a switch takes the window along: it is shown before and after.
+     assert!(!blank(true, 100));
+     blank(false, 200);
+-    assert!(!blank(true, 259));
++    assert!(!blank(true, 205));
+     blank(false, 300);
+-    assert!(blank(true, 361));
++    assert!(blank(true, 306));
+     // Its contents are there again, then lost while asleep.
+     blank(false, 370);
+     assert!(!blank(true, 375));
+@@ -389,3 +474,15 @@ fn windows_cover_another_together_unless_they_leave_a_gap() {
+     assert!(!covered(&[left, top, rect(500., 530., 500., 470.)]));
+     assert!(!covered(&[]));
+ }
++
++#[test]
++fn a_wait_that_slept_starts_again() {
++    let (mut apps, mut reactor, id) = switch_with_window_server_at(SCREEN);
++    let end = due(&reactor);
++    std::thread::sleep(Duration::from_millis(20));
++    reactor.handle_event(Event::SystemWoke);
++    reactor.release_parks(end);
++    assert!(writes(&mut apps).is_empty());
++    assert!(reactor.windows.may_be_blank(app(2)));
++    window_server::set_window_frame_override(id, None);
++}
+diff --git a/src/model/window_store.rs b/src/model/window_store.rs
+index 2e2b8f9..41bb425 100644
+--- a/src/model/window_store.rs
++++ b/src/model/window_store.rs
+@@ -46,8 +46,8 @@ struct PendingExternalMove {
+ 
+ /// How long a window must be shown to count as drawn: Ghostty had not in 0.2 s after 2 minutes.
+ const DRAW_TIME: Duration = Duration::from_secs(1);
+-/// How long a hidden window keeps its contents: all did for 76 s, but not for 127 s.
+-const CONTENTS_LIFETIME: Duration = Duration::from_secs(60);
++/// How long a hidden window keeps its contents: some had lost them after 14 s, none after 3 s.
++const CONTENTS_LIFETIME: Duration = Duration::from_secs(5);
+ 
+ /// The complete reactor-owned state for one AX window identity.
+ #[derive(Debug, Default)]
+@@ -69,7 +69,7 @@ pub struct WindowRecord {
+     opened_at: Option<Instant>,
+     /// Since when its workspace is shown.
+     shown_at: Option<Instant>,
+-    /// When it was last known to be shown for `DRAW_TIME`.
++    /// When it was last known to be shown for `DRAW_TIME`, or in place for a whole redraw wait.
+     drawn_at: Option<Instant>,
+     /// The last frame its user or its app gave it while floating, or the one it had when its
+     /// workspace left the floating layout.
+@@ -1215,6 +1215,13 @@ impl WindowStore {
+         }
+     }
+ 
++    /// Note that `window` had the time to draw where it is shown.
++    pub(crate) fn note_drawn(&mut self, window: WindowId, now: Instant) {
++        if let Some(record) = self.windows.get_mut(&window) {
++            record.drawn_at = Some(now);
++        }
++    }
++
+     /// The time asleep does not count in an `Instant`, so no window is sure to have its contents.
+     pub(crate) fn note_woke(&mut self, now: Instant) {
+         for record in self.windows.values_mut() {
