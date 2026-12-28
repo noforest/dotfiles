@@ -1,7 +1,8 @@
 #!/bin/sh
 # Okular's menus vanish for an instant each time it comes forward: Qt empties the menu bar
 # before it sets the same menu again. This removes that one call from an Okular, which must be
-# closed, and signs it again, with KDE's signature gone. To run again after each update.
+# closed, and signs it again: KDE's signature is gone, but not the hardened runtime, and only
+# KDE's libraries and the changed one may load. To run again after each update.
 # Usage: okular-menu.sh [app]. The original is kept in ~/.local/share/okular-original.
 set -e
 app=${1:-/Applications/okular.app}
@@ -59,10 +60,22 @@ new=$app.new
 trap 'rm -rf "$tmp" "$new"' EXIT
 rm -rf "$new"
 cp -cR "$app" "$new"
-cat "$tmp/lib" > "$new/Contents/PlugIns/platforms/libqcocoa.dylib"
-# Without the hardened runtime, which refuses KDE's libraries under another signature.
-codesign --force --sign - "$new/Contents/PlugIns/platforms/libqcocoa.dylib"
-codesign --force --sign - "$new"
+lib=$new/Contents/PlugIns/platforms/libqcocoa.dylib
+cat "$tmp/lib" > "$lib"
+identity=-
+! security find-identity -p codesigning | grep -q '"RiftPatched"' || identity=RiftPatched
+codesign --force --options runtime --sign "$identity" "$lib"
+hash=$(codesign -dvvv "$lib" 2>&1 | sed -n 's/^CDHash=//p')
+[ ${#hash} = 40 ]
+plist() {
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>%s</dict></plist>\n' "$1"
+}
+# The runtime refuses the libraries of another team, KDE's: allow them, then only them.
+plist '<key>com.apple.security.cs.disable-library-validation</key><true/>' > "$tmp/rights"
+plist "<key>\$or</key><dict><key>team-identifier</key><string>5433B4KXM8</string>
+<key>cdhash</key><data>$(printf %s "$hash" | xxd -r -p | base64)</data></dict>" > "$tmp/libraries"
+codesign --force --options runtime --entitlements "$tmp/rights" \
+    --library-constraint "$tmp/libraries" --sign "$identity" "$new"
 codesign --verify --deep "$new"
 
 keep=${OKULAR_BACKUP:-$HOME/.local/share/okular-original}
