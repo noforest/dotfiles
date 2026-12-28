@@ -166,6 +166,7 @@
     "git.confirmSync": false,
     "window.newWindowProfile": "Data Science Profile",
     "claudeCode.hideOnboarding": true,
+    "claudeCode.newLook": true,
     "github.copilot.enable": {
         "*": false,
         "plaintext": false,
