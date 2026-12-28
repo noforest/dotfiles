@@ -1,0 +1,416 @@
+diff --git a/crates/rift-protocol/src/commands.rs b/crates/rift-protocol/src/commands.rs
+index 97851c6..11f2d38 100644
+--- a/crates/rift-protocol/src/commands.rs
++++ b/crates/rift-protocol/src/commands.rs
+@@ -214,6 +214,9 @@ pub enum ReactorCommand {
+     SwitchSpace(Direction),
+     #[command(skip)]
+     ToggleSpaceActivated,
++    /// Mark the workspace of an app that was asked to open something in the background.
++    #[command(skip)]
++    MarkUrgent { app_id: String },
+     /// Cycle through tiled, stacked and floating windows by app name and window ID.
+     #[command(group = 1, label = "Cycle workspace windows", order = 56)]
+     CycleWorkspaceWindows {
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 91e60a7..663fc91 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -1120,12 +1120,12 @@ impl Reactor {
+             tracing::info!("no Screen Recording access: workspace switches are not covered");
+         } else if let Some(events_tx) = events_tx {
+             let (jobs_tx, jobs) = std::sync::mpsc::channel();
+-            reactor.borrow_mut().workspace_switch_manager.covers.jobs = Some(jobs_tx);
++            reactor.borrow_mut().workspace_switch_manager.covers.jobs = Some(jobs_tx.clone());
+             std::thread::Builder::new()
+                 .name("rift-cover".into())
+                 .spawn(move || {
+                     crate::sys::dispatch::set_current_thread_user_interactive();
+-                    cover::run(jobs, events_tx);
++                    cover::run(jobs, jobs_tx, events_tx);
+                 })
+                 .expect("cover thread");
+         }
+@@ -2842,6 +2842,10 @@ impl Reactor {
+                 unsafe { window_server::switch_space(direction) };
+                 return Ok(());
+             }
++            Event::Command(Command::Reactor(ReactorCommand::MarkUrgent { app_id })) => {
++                self.mark_app_urgent(changes, &app_id);
++                return Ok(());
++            }
+             Event::Command(Command::Reactor(ReactorCommand::ToggleSpaceActivated)) => {
+                 self.toggle_space(changes);
+                 return Ok(());
+@@ -3311,6 +3315,10 @@ impl Reactor {
+         self.direct_window = changes.direct;
+         let layout_changed = arrange && self.commit_layouts(&mut changes);
+         self.direct_window = None;
++        if let Some(space) = changes.desktop_after_switch {
++            self.workspace_switch_manager.covers.wait_for_capture();
++            self.focus_desktop_if_active_workspace_empty(space);
++        }
+         if arrange && dragging {
+             self.refresh_active_drag_scene();
+         }
+@@ -5815,6 +5823,32 @@ impl Reactor {
+             .is_some_and(|target| workspaces.active_workspace(target.space) != Some(target.id))
+     }
+ 
++    /// As if the app had asked for the keyboard: what it opened in the background may still have
++    /// no window.
++    fn mark_app_urgent(&mut self, changes: &mut Changes, app_id: &str) {
++        let is_app = |info: &AppInfo| info.bundle_id.as_deref() == Some(app_id);
++        let known = self.apps.iter().filter(|(_, app)| is_app(&app.info)).map(|(&pid, _)| pid);
++        let mut pids: Vec<_> = known.collect();
++        if pids.is_empty() {
++            let running = crate::sys::app::running_apps(Some(app_id.to_owned()));
++            pids.extend(running.filter(|(_, info)| is_app(info)).map(|(pid, _)| pid));
++        }
++        for pid in pids {
++            let windows: Vec<_> = self.windows.window_ids_for_pid(pid).into_iter().collect();
++            let placed = |&wid: &WindowId| Some((wid, self.assigned_space_for_window_id(wid)?));
++            let placed: Vec<_> = windows.iter().filter_map(placed).collect();
++            let hidden =
++                |&(wid, space): &(_, _)| self.window_in_non_active_workspace(space, wid);
++            if placed.is_empty() {
++                self.refused_apps.insert(pid, Instant::now());
++            } else if placed.iter().all(hidden) {
++                let main = self.main_window_tracker.app_main_window(pid);
++                let main = main.filter(|main| placed.iter().any(|(wid, _)| wid == main));
++                self.mark_urgent(changes, main.unwrap_or(placed[0].0));
++            }
++        }
++    }
++
+     fn mark_urgent(&mut self, changes: &mut Changes, window: WindowId) {
+         debug!(?window, "Marking the workspace of an activated window urgent");
+         self.urgent_windows.insert(window);
+@@ -6143,6 +6177,16 @@ impl Reactor {
+             if !workspace_switch && self.opening_window_has_focus(space) {
+                 return;
+             }
++            let switch = changes.for_space(space).presentation == Some(Presentation::WorkspaceSwitch);
++            let active = self.layout_manager.layout_engine.workspaces().active_workspace(space);
++            if switch && active.is_some_and(|id| !self.windows.workspace_has_active_window(id)) {
++                self.layout_manager
++                    .layout_engine
++                    .commit_workspace_focus(&mut self.windows, space, None);
++                changes.desktop_after_switch = Some(space);
++                changes.desktop_focus.take_if(|other| *other == space);
++                return;
++            }
+             if self.focus_desktop_if_active_workspace_empty(space) {
+                 if changes.desktop_focus == Some(space) {
+                     changes.desktop_focus = None;
+diff --git a/src/actor/reactor/changes.rs b/src/actor/reactor/changes.rs
+index 1f561ac..ca390f7 100644
+--- a/src/actor/reactor/changes.rs
++++ b/src/actor/reactor/changes.rs
+@@ -55,6 +55,9 @@ pub(super) struct Changes {
+     tiled_transfer: Option<(WindowId, SpaceId, Option<CGRect>)>,
+     extra_transfers: Vec<(WindowId, SpaceId, Option<CGRect>)>,
+     pub(super) desktop_focus: Option<SpaceId>,
++    /// The empty workspace switched to: the desktop gets the keyboard once the image of the old
++    /// one is taken, as its app draws the window as inactive at once.
++    pub(super) desktop_after_switch: Option<SpaceId>,
+     pub(super) fallback_focus: Option<(SpaceId, Option<WindowId>)>,
+     pub(super) focus: Option<FocusPlan>,
+     pub(super) mouse_warp: Option<CGPoint>,
+diff --git a/src/actor/reactor/cover.rs b/src/actor/reactor/cover.rs
+index eacf044..d3f54c5 100644
+--- a/src/actor/reactor/cover.rs
++++ b/src/actor/reactor/cover.rs
+@@ -36,11 +36,15 @@ const COVER_LIMIT: Duration = Duration::from_secs(1);
+ /// An app may take this long to answer while it opens its first window.
+ const OPENING_LIMIT: Duration = Duration::from_secs(3);
+ /// How long an app that starts may take to announce a window, and how old the image kept ready
+-/// for it may get. A capture under way would delay the cover, so not more often.
++/// for it may get.
+ const START_LIMIT: Duration = Duration::from_secs(10);
+-const READY_AGE: Duration = Duration::from_millis(500);
++const READY_AGE: Duration = Duration::from_millis(250);
+ /// Between two images of a live cover.
+ const LIVE_PAUSE: Duration = Duration::from_millis(15);
++/// How long a switch may wait for its capture to begin, so that keys go to the new window soon.
++const BEGIN_LIMIT: Duration = Duration::from_millis(20);
++/// An app draws its title bar as active up to 120 ms after its window got the keyboard.
++pub(super) const ACTIVE: Duration = Duration::from_millis(150);
+ /// A parked window keeps a strip of 1 pt on screen.
+ const PARKED_STRIP: f64 = 4.;
+ /// A terminal only takes whole cells of its tile.
+@@ -111,7 +115,7 @@ pub(super) struct Cover {
+ impl Cover {
+     pub(super) fn due(&self) -> Instant {
+         let over = self.shown.zip(self.gone);
+-        let over = over.map(|(shown, gone)| (shown + self.settle).max(gone + HeldParks::LANDING));
++        let over = over.map(|(shown, gone)| (shown + self.settle).max(gone + ACTIVE));
+         over.map_or(self.limit, |over| over.min(self.limit))
+     }
+ 
+@@ -131,6 +135,8 @@ pub(super) enum Job {
+         /// Or why not.
+         show: Result<Arc<Still>, &'static str>,
+         capture: Result<(), &'static str>,
++        /// Told once the capture begins, and dropped once it is over or if there is none.
++        begun: mpsc::Sender<()>,
+         /// Every window that Rift places there, and whether it is on the workspace left.
+         placed: HashMap<u32, bool>,
+     },
+@@ -138,6 +144,8 @@ pub(super) enum Job {
+     Ready(Live),
+     /// Its window is about to come on screen: cover it.
+     Open(u64, Live),
++    /// The image for `Ready`, taken on another thread: showing it cannot wait for a capture.
++    Taken(SpaceId, Option<Arc<Still>>),
+     Hide(SpaceId),
+ }
+ 
+@@ -172,9 +180,18 @@ pub(super) struct Covers {
+     last_id: u64,
+     pub(super) shots: HashMap<(SpaceId, VirtualWorkspaceId), Shot>,
+     pub(super) up: HashMap<SpaceId, Cover>,
++    /// Closed once the capture that the last switch began is over.
++    capturing: Option<mpsc::Receiver<()>>,
+ }
+ 
+ impl Covers {
++    /// Lets the capture under way end first: nobody types on an empty workspace.
++    pub(super) fn wait_for_capture(&mut self) {
++        if let Some(over) = self.capturing.take() {
++            let _ = over.recv_timeout(CAPTURE_LIMIT);
++        }
++    }
++
+     pub(super) fn last_switch(&self) -> u64 { self.last_id }
+ 
+     fn send(&self, job: Job) {
+@@ -357,7 +374,9 @@ impl Reactor {
+                 replaced.log_end("next switch");
+             }
+         }
++        let (begun, begins) = mpsc::channel();
+         covers.send(Job::Switch {
++            begun,
+             id,
+             space,
+             screen,
+@@ -370,6 +389,11 @@ impl Reactor {
+                 .map(|(id, (_, on, ..))| (id.as_u32(), on.is_some() && *on == left))
+                 .collect(),
+         });
++        // The old window loses the keyboard next: its app must not draw it as inactive before.
++        covers.capturing = None;
++        if capture.is_ok() && begins.recv_timeout(BEGIN_LIMIT).is_ok() {
++            covers.capturing = Some(begins);
++        }
+         capture.ok()
+     }
+ 
+@@ -521,7 +545,11 @@ pub(super) fn next_job(
+ 
+ /// Runs on a thread of its own: a capture would hold up the reactor, and an image must go in time
+ /// even if the reactor is stuck.
+-pub(super) fn run(jobs: mpsc::Receiver<Job>, reactor: actor::Sender<Event>) {
++pub(super) fn run(
++    jobs: mpsc::Receiver<Job>,
++    own_jobs: mpsc::Sender<Job>,
++    reactor: actor::Sender<Event>,
++) {
+     let mut panels: HashMap<SpaceId, Panel> = HashMap::default();
+     let mut view: Option<View> = None;
+     loop {
+@@ -541,11 +569,21 @@ pub(super) fn run(jobs: mpsc::Receiver<Job>, reactor: actor::Sender<Event>) {
+                 None => {
+                     view.take_if(|view| view.live.until <= now);
+                     if let Some(due) = view.take_if(|view| view.next <= now) {
+-                        view = due.refresh(&mut panels, &reactor);
++                        view = due.renew(&mut panels, &own_jobs, &reactor);
+                     }
+                 }
+                 Some(Job::Ready(live)) => {
+-                    view = View::merge(view.take(), live, None).refresh(&mut panels, &reactor);
++                    let next = View::merge(view.take(), live, None);
++                    view = next.renew(&mut panels, &own_jobs, &reactor);
++                }
++                Some(Job::Taken(space, still)) => {
++                    // A cover that is up has taken newer ones.
++                    if let Some(view) = &mut view
++                        && view.live.space == space
++                        && view.cover.is_none()
++                    {
++                        view.image = still.map(|still| still.image.clone());
++                    }
+                 }
+                 Some(Job::Open(id, live)) => {
+                     let mut next = View::merge(view.take(), live, Some(id));
+@@ -560,7 +598,17 @@ pub(super) fn run(jobs: mpsc::Receiver<Job>, reactor: actor::Sender<Event>) {
+                         panel.hide();
+                     }
+                 }
+-                Some(Job::Switch { id, space, screen, scale, until, show, capture, placed }) => {
++                Some(Job::Switch {
++                    id,
++                    space,
++                    screen,
++                    scale,
++                    until,
++                    show,
++                    capture,
++                    begun,
++                    placed,
++                }) => {
+                     let windows = window_server::on_screen_windows(screen, LEVEL);
+                     let (own, windows): (Vec<_>, Vec<_>) =
+                         windows.into_iter().partition(|window| window.pid == std::process::id() as pid_t);
+@@ -586,8 +634,10 @@ pub(super) fn run(jobs: mpsc::Receiver<Job>, reactor: actor::Sender<Event>) {
+                             return Err("a tab bar is on screen");
+                         }
+                         let ids = to_capture(&windows, &placed).ok_or("a protected window")?;
++                        let _ = begun.send(());
+                         self::capture(&ids, screen, scale).ok_or("failed")
+                     });
++                    drop(begun);
+                     debug!(cover = ?shown, capture = ?image.as_ref().map(|_| ()), "switch");
+                     if shown.is_err() && let Some(panel) = panels.get_mut(&space) {
+                         panel.hide();
+@@ -623,16 +673,36 @@ impl View {
+         Self { live, cover: cover.or(old.cover), image: old.image, next: old.next }
+     }
+ 
++    fn renew(
++        mut self,
++        panels: &mut HashMap<SpaceId, Panel>,
++        jobs: &mpsc::Sender<Job>,
++        reactor: &actor::Sender<Event>,
++    ) -> Option<Self> {
++        if self.cover.is_some() {
++            return self.refresh(panels, reactor);
++        }
++        self.next = Instant::now() + READY_AGE;
++        let (live, jobs) = (self.live.clone(), jobs.clone());
++        let panels: Vec<_> = panels.values().map(|panel| panel.window.id()).collect();
++        std::thread::spawn(move || {
++            crate::sys::dispatch::set_current_thread_user_interactive();
++            autoreleasepool(|_| {
++                let still = live.take(&panels).map(|image| Still { image, others: Vec::new() });
++                let _ = jobs.send(Job::Taken(live.space, still.map(Arc::new)));
++            });
++        });
++        Some(self)
++    }
++
+     /// Takes the next image, and shows it if there is a cover. None if it cannot.
+     fn refresh(
+         mut self,
+         panels: &mut HashMap<SpaceId, Panel>,
+         reactor: &actor::Sender<Event>,
+     ) -> Option<Self> {
+-        let mut windows = window_server::on_screen_windows(self.live.screen, LEVEL);
+-        windows.retain(|window| panels.values().all(|panel| panel.window.id() != window.id));
+-        let image = self.live.to_capture(&windows);
+-        let image = image.and_then(|ids| capture(&ids, self.live.screen, self.live.scale));
++        let own: Vec<_> = panels.values().map(|panel| panel.window.id()).collect();
++        let image = self.live.take(&own);
+         let done = image.is_some_and(|image| {
+             let shown = self.cover.is_none() || self.show(&image, panels);
+             self.image = Some(image);
+@@ -648,7 +718,7 @@ impl View {
+             }
+             return None;
+         }
+-        self.next = Instant::now() + if self.cover.is_some() { LIVE_PAUSE } else { READY_AGE };
++        self.next = Instant::now() + LIVE_PAUSE;
+         Some(self)
+     }
+ 
+@@ -663,6 +733,12 @@ impl View {
+ }
+ 
+ impl Live {
++    fn take(&self, panels: &[u32]) -> Option<CFRetained<CGImage>> {
++        let mut windows = window_server::on_screen_windows(self.screen, LEVEL);
++        windows.retain(|window| !panels.contains(&window.id));
++        capture(&self.to_capture(&windows)?, self.screen, self.scale)
++    }
++
+     /// What is on screen but the windows being opened, front to back, if all may be captured.
+     pub(super) fn to_capture(&self, windows: &[OnScreen]) -> Option<Vec<u32>> {
+         let opening = |window: &&OnScreen| {
+diff --git a/src/actor/reactor/tests/cover.rs b/src/actor/reactor/tests/cover.rs
+index 519a089..93b3f15 100644
+--- a/src/actor/reactor/tests/cover.rs
++++ b/src/actor/reactor/tests/cover.rs
+@@ -6,7 +6,7 @@ use objc2_core_graphics::{
+ };
+ use test_log::test;
+ 
+-use super::super::cover::{Done, Job, Look, Still, is_whole_display, next_job, to_capture};
++use super::super::cover::{ACTIVE, Done, Job, Look, Still, is_whole_display, next_job, to_capture};
+ use super::super::managers::HeldParks;
+ use super::held_parks::{PARKED, SCREEN, app, one_window_per_workspace};
+ use super::*;
+@@ -312,7 +312,7 @@ fn a_cover_stays_until_the_new_window_has_the_keyboard() {
+     let confirmed = Instant::now() + HeldParks::REDRAW * 2;
+     reactor.release_parks(confirmed);
+     assert!(is_up(&reactor), "its app still has to draw it active");
+-    reactor.release_parks(confirmed + HeldParks::LANDING);
++    reactor.release_parks(confirmed + ACTIVE);
+     assert!(!is_up(&reactor));
+ }
+ 
+@@ -522,3 +522,31 @@ fn a_live_image_lacks_only_the_windows_being_opened() {
+     let hidden = OnScreen { protected: true, ..window(4, 1, 0) };
+     assert_eq!(live.to_capture(&[hidden]), None);
+ }
++
++#[test]
++fn an_app_that_opens_something_in_the_background_marks_its_workspace() {
++    let mark = || {
++        let app_id = "com.testapp1234".into();
++        let command = crate::model::reactor::ReactorCommand::MarkUrgent { app_id };
++        Event::Command(crate::model::reactor::Command::Reactor(command))
++    };
++    for (workspace, first) in [(1, false), (1, true), (0, false), (0, true)] {
++        let (mut apps, mut reactor, _jobs) = opening(workspace);
++        let window = WindowId::new(1234, 1);
++        let mut open = |reactor: &mut Reactor| {
++            let mut info = make_window(1);
++            info.sys_id = Some(new_window());
++            reactor.handle_event(Event::WindowCreated(window, info, None, None));
++            apps.simulate_until_quiet(reactor);
++        };
++        if first {
++            open(&mut reactor);
++            assert!(reactor.urgent_windows.is_empty());
++        }
++        reactor.handle_event(mark());
++        if !first {
++            open(&mut reactor);
++        }
++        assert_eq!(reactor.urgent_windows.contains(&window), workspace == 1, "{workspace} {first}");
++    }
++}
+diff --git a/src/bin/rift-cli.rs b/src/bin/rift-cli.rs
+index 0be1538..48b5c9b 100644
+--- a/src/bin/rift-cli.rs
++++ b/src/bin/rift-cli.rs
+@@ -293,6 +293,8 @@ enum SpaceCommands {
+ 
+ #[derive(Subcommand)]
+ enum WorkspaceCommands {
++    /// Mark the hidden workspace of an app as urgent, such as after `open -g`
++    MarkUrgent { app_id: String },
+     /// Switch to next workspace
+     Next { skip_empty: Option<bool> },
+     /// Switch to previous workspace
+@@ -937,6 +939,9 @@ fn parse_layout_mode(value: &str) -> Result<LayoutMode, String> {
+ 
+ fn map_workspace_command(cmd: WorkspaceCommands) -> Result<CliCommand, String> {
+     match cmd {
++        WorkspaceCommands::MarkUrgent { app_id } => Ok(CliCommand::Reactor(
++            reactor::Command::Reactor(reactor::ReactorCommand::MarkUrgent { app_id }),
++        )),
+         WorkspaceCommands::Next { skip_empty } => Ok(CliCommand::Reactor(
+             reactor::Command::Layout(LayoutCommand::NextWorkspace(skip_empty)),
+         )),

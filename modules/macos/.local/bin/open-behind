@@ -1,0 +1,18 @@
+#!/bin/sh
+# Opens files without leaving the current app, whose name stays in the menu bar.
+# Rift then marks the workspace they opened on. Usage: open-behind [-b bundle-id] file...
+open -g "$@" || exit
+# Only the patched build knows the command. Homebrew's comes first in the PATH.
+cli=~/.local/share/rift-patched/RiftPatched.app/Contents/MacOS/rift-cli
+[ -x "$cli" ] || exit 0
+if [ "$1" = -b ]; then
+    id=$2
+else
+    id=$(osascript -l JavaScript -e "
+ObjC.import('AppKit');
+function run(argv) {
+  const app = \$.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL(\$.NSURL.fileURLWithPath(argv[0]));
+  return \$.NSBundle.bundleWithURL(app).bundleIdentifier.js;
+}" -- "$1") || exit 0
+fi
+"$cli" execute workspace mark-urgent "$id" >/dev/null 2>&1 || true
