@@ -194,6 +194,9 @@ Okular is not in Homebrew: take the latest `macos-arm64` image from
 [KDE's builds](https://cdn.kde.org/ci-builds/graphics/okular/), signed by KDE, and drag it
 to Applications. Updates are by hand too.
 
+Its menus vanish for an instant each time it comes forward, because of Qt.
+`scripts/okular-menu.sh` fixes that, with Okular closed. Run it again after each update.
+
 ```sh
 brew install --cask flowvision
 brew tap homebrew-zathura/zathura
