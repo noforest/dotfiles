@@ -146,6 +146,7 @@ app_rules = [
     { app_id = "com.apple.Notes", floating = true },
     { app_id = "com.apple.Music", floating = true },
     { app_id = "com.apple.Photos", floating = true },
+    { app_id = "com.apple.QuickTimePlayerX", floating = true },
     { app_id = "com.apple.TV", floating = true },
     { app_id = "com.apple.podcasts", floating = true },
     { app_id = "com.apple.iBooksX", floating = true }, # Books
@@ -241,7 +242,9 @@ modshift = "AltLeft + Shift"
 "modshift + ;" = { move_window_to_display = { selector = "right" } }
 
 # Apps
-"modshift + Enter" = { exec = ["open", "-na", "Ghostty"] }
+# A window of the Ghostty that runs, not a new Ghostty that stays once its window is closed.
+# -g: Ghostty comes forward with its window, not before, or Rift would refuse it for a moment
+"modshift + Enter" = { exec = ["/bin/sh", "-c", "open -g -a Ghostty ~"] }
 "mod + P" = "open_spotlight"
 "mod + G" = { exec = ["open", "-a", "Firefox"] }
 "mod + E" = { exec = ["/bin/sh", "-c", "open ~"] }

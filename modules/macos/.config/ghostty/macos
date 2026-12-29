@@ -9,6 +9,17 @@ background-opacity = 0.95
 # In nvim too, whose theme paints its own background
 background-opacity-cells = true
 
+# Rift's Option+Shift+Enter opens the home folder in Ghostty: a window, not a tab
+macos-dock-drop-behavior = new-window
+# Rift gives a window its place: maximized, it would cover the others until then
+maximize = false
+# Opens on the right half of the 1470 pt screen, where Rift puts it, not over the master
+window-position-x = 735
+window-position-y = 0
+# macOS shifts each new window from the last: a wider one would not fit and go to the left
+window-width = 72
+window-height = 20
+
 # The three modifiers do what they do on Linux: Option is Super (the window
 # manager), Command is Alt (tmux) and Control is the terminal. Copy and paste are
 # on Command too, as in every Mac app. Right Option still types { [ | ~.
