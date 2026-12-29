@@ -1,0 +1,188 @@
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 663fc91..70e2584 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -5845,7 +5845,16 @@ impl Reactor {
+                 let main = self.main_window_tracker.app_main_window(pid);
+                 let main = main.filter(|main| placed.iter().any(|(wid, _)| wid == main));
+                 self.mark_urgent(changes, main.unwrap_or(placed[0].0));
++            } else if let Some((window, space)) = placed.iter().find_map(|&(_, space)| {
++                Some((self.stacked_windows(space).find(|wid| wid.pid == pid)?, space))
++            }) {
++                // What it opened here is in front of its other windows, but behind those of others.
++                self.reconcile_layout_event(changes, LayoutEvent::WindowFocused(space, window));
++                self.stage_layout_focus(changes, Vec::new(), window, Quiet::No);
+             }
++            // The same for a window that it has yet to open here.
++            let focused = self.layout_manager.layout_engine.focused_window();
++            self.kept_focus = Some((pid, focused, Instant::now()));
+         }
+     }
+ 
+diff --git a/src/actor/reactor/cover.rs b/src/actor/reactor/cover.rs
+index 5a6c836..59f4f2e 100644
+--- a/src/actor/reactor/cover.rs
++++ b/src/actor/reactor/cover.rs
+@@ -10,7 +10,7 @@ use cgs::compositor::{
+ };
+ use objc2::rc::{Retained, autoreleasepool};
+ use objc2::runtime::AnyObject;
+-use objc2_core_foundation::{CFRetained, CGPoint, CGRect};
++use objc2_core_foundation::{CFRetained, CGPoint, CGRect, Type};
+ use objc2_core_graphics::CGImage;
+ use objc2_quartz_core::CALayer;
+ use tracing::{debug, warn};
+@@ -573,7 +573,11 @@ pub(super) fn run(
+             }
+             match job {
+                 None => {
+-                    view.take_if(|view| view.live.until <= now);
++                    if let Some(over) = view.take_if(|view| view.live.until <= now)
++                        && let Some(panel) = panels.get_mut(&over.live.space)
++                    {
++                        panel.hide();
++                    }
+                     if let Some(due) = view.take_if(|view| view.next <= now) {
+                         view = due.renew(&mut panels, &own_jobs, &reactor);
+                     }
+@@ -589,15 +593,27 @@ pub(super) fn run(
+                         && view.cover.is_none()
+                     {
+                         view.image = still.map(|still| still.image.clone());
++                        // Loading it takes longer than a frame: only the order is left for later.
++                        let Live { screen, scale, .. } = view.live;
++                        if let Some(image) = &view.image
++                            && let Ok(panel) = panel(&mut panels, space, screen, scale)
++                            && panel.until.is_none()
++                        {
++                            let _ = panel.load(image);
++                        }
+                     }
+                 }
+                 Some(Job::Open(id, live)) => {
+                     let mut next = View::merge(view.take(), live, Some(id));
+-                    // At once, even if it is a little old: the window is coming.
+-                    if let Some(image) = next.image.take() {
+-                        next.show(&image, &mut panels);
+-                    }
+-                    view = next.refresh(&mut panels, &reactor);
++                    // At once, even if it is a little old: the window is coming. A capture now
++                    // would keep it off the screen until it is over.
++                    view = match next.image.take() {
++                        Some(image) if next.show(&image, &mut panels) => {
++                            next.next = Instant::now() + LIVE_PAUSE;
++                            Some(next)
++                        }
++                        _ => next.refresh(&mut panels, &reactor),
++                    };
+                 }
+                 Some(Job::Hide(space)) => {
+                     if let Some(panel) = panels.get_mut(&space) {
+@@ -782,11 +798,22 @@ fn show(
+     image: &CGImage,
+     until: Instant,
+ ) -> Result<(), CgsWindowError> {
++    let shown = panel(panels, space, screen, scale)?.show(image, until);
++    if shown.is_err() {
++        panels.remove(&space);
++    }
++    shown
++}
++
++fn panel(
++    panels: &mut HashMap<SpaceId, Panel>,
++    space: SpaceId,
++    screen: CGRect,
++    scale: f64,
++) -> Result<&mut Panel, CgsWindowError> {
+     let kept = panels.remove(&space).filter(|p| (p.frame, p.scale) == (screen, scale));
+-    let mut panel = kept.map_or_else(|| Panel::new(screen, scale), Ok)?;
+-    panel.show(image, until)?;
+-    panels.insert(space, panel);
+-    Ok(())
++    let panel = kept.map_or_else(|| Panel::new(screen, scale), Ok)?;
++    Ok(panels.entry(space).or_insert(panel))
+ }
+ 
+ fn others(windows: &[OnScreen], placed: &HashMap<u32, bool>) -> Vec<(u32, CGRect)> {
+@@ -832,6 +859,8 @@ struct Panel {
+     root: Retained<CALayer>,
+     frame: CGRect,
+     scale: f64,
++    /// What it shows once on screen.
++    image: Option<CFRetained<CGImage>>,
+     /// When it has to go at the latest, while it is on screen.
+     until: Option<Instant>,
+ }
+@@ -848,14 +877,23 @@ impl Panel {
+         root.setFrame(bounds);
+         root.setContentsScale(scale);
+         let surface = WindowSurface::new_scaled(window.id(), bounds, &root, scale)?;
+-        Ok(Self { surface, window, root, frame, scale, until: None })
++        Ok(Self { surface, window, root, frame, scale, image: None, until: None })
+     }
+ 
+-    fn show(&mut self, image: &CGImage, until: Instant) -> Result<(), CgsWindowError> {
++    fn load(&mut self, image: &CGImage) -> Result<(), CgsWindowError> {
++        if self.image.as_deref().is_some_and(|loaded| std::ptr::eq(loaded, image)) {
++            return Ok(());
++        }
+         if let Some(space) = CGImage::color_space(Some(image)) {
+             self.surface.set_color_space(&space)?;
+         }
+         self.set_contents(Some(image.as_ref()));
++        self.image = Some(image.retain());
++        Ok(())
++    }
++
++    fn show(&mut self, image: &CGImage, until: Instant) -> Result<(), CgsWindowError> {
++        self.load(image)?;
+         self.window.order_above(None)?;
+         self.until = Some(until);
+         Ok(())
+@@ -864,6 +902,8 @@ impl Panel {
+     fn hide(&mut self) {
+         if self.until.take().is_some() {
+             let _ = self.window.order_out();
++        }
++        if self.image.take().is_some() {
+             self.set_contents(None);
+         }
+     }
+diff --git a/src/actor/reactor/tests/cover.rs b/src/actor/reactor/tests/cover.rs
+index 7814faa..086c3f4 100644
+--- a/src/actor/reactor/tests/cover.rs
++++ b/src/actor/reactor/tests/cover.rs
+@@ -565,10 +565,16 @@ fn an_app_that_opens_something_in_the_background_marks_its_workspace() {
+             open(&mut reactor);
+             assert!(reactor.urgent_windows.is_empty());
+         }
++        let stack = first.then(|| vec![1, new_window().as_u32()]);
++        window_server::set_space_window_list_for_connection_override(stack);
+         reactor.handle_event(mark());
++        window_server::set_space_window_list_for_connection_override(None);
+         if !first {
+             open(&mut reactor);
+         }
+         assert_eq!(reactor.urgent_windows.contains(&window), workspace == 1, "{workspace} {first}");
++        // On the workspace that is shown, it comes in front instead.
++        let focused = reactor.layout_manager.layout_engine.focused_window();
++        assert_eq!(focused == Some(window), workspace == 0, "{workspace} {first}");
+     }
+ }
+diff --git a/src/actor/wm_controller.rs b/src/actor/wm_controller.rs
+index cf22cce..53dfb14 100644
+--- a/src/actor/wm_controller.rs
++++ b/src/actor/wm_controller.rs
+@@ -403,7 +403,10 @@ impl WmController {
+                         continue;
+                     }
+                     let info = AppInfo::from(&*app);
+-                    if !app.isFinishedLaunching() {
++                    // Some finish launching long before they show a window.
++                    if app.launchDate().is_none_or(|at| {
++                        -at.timeIntervalSinceNow() < STARTUP_LAUNCH_TIMEOUT.as_secs_f64()
++                    }) {
+                         self.events_tx.send(Event::ApplicationStarting(app.pid(), info.clone()));
+                     }
+                     self.consider_app(app, info, AppDiscoverySource::Process, Some(deadline));
