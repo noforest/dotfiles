@@ -1,0 +1,54 @@
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 6676993..1191ffd 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -6800,6 +6800,7 @@ fn window_opened_here_by_an_app_refused_for_its_hidden_one_takes_focus() {
+         // The keyboard is back before the window shows up.
+         apps.simulate_until_quiet(&mut reactor);
+         assert_eq!(reactor.main_window(), Some(current));
++        assert!(reactor.urgent_windows.contains(&hidden));
+         if let Some((_, _, refused_at)) = &mut reactor.kept_focus {
+             *refused_at = Instant::now().checked_sub(Duration::from_secs(secs)).unwrap();
+         }
+@@ -6814,6 +6815,7 @@ fn window_opened_here_by_an_app_refused_for_its_hidden_one_takes_focus() {
+         reactor.handle_event(Event::WindowCreated(opened, info, None, None));
+         window_server::set_window_spaces_override(id, None);
+         assert!(reactor.test_active_workspace_windows(space).contains(&opened));
++        assert_eq!(reactor.urgent_windows.contains(&hidden), secs == 4, "{secs}");
+         let requested = focus_requests(&mut apps);
+         assert_eq!(!requested.is_empty(), focused == opened, "{secs}: {requested:?}");
+         for (window, _, mode) in requested {
+diff --git a/src/actor/reactor/window_lifecycle.rs b/src/actor/reactor/window_lifecycle.rs
+index cfd61db..cbbcf70 100644
+--- a/src/actor/reactor/window_lifecycle.rs
++++ b/src/actor/reactor/window_lifecycle.rs
+@@ -484,15 +484,21 @@ impl Reactor {
+             && self.window_is_standard(window)
+             && let Some(space) = self.assigned_space_for_window_id(window)
+             && !self.window_in_non_active_workspace(space, window)
+-            && (self.kept_focus.take_if(|(pid, ..)| *pid == window.pid).is_some_and(
+-                |(_, kept, at)| {
+-                    at.elapsed() < REFUSAL_HOLD
+-                        && kept == self.layout_manager.layout_engine.focused_window()
+-                },
+-            ) || self.desktop_awaits_window(space, window.pid))
+         {
+-            self.reconcile_layout_event(changes, LayoutEvent::WindowFocused(space, window));
+-            self.stage_layout_focus(changes, Vec::new(), window, Quiet::No);
++            let kept = self.kept_focus.take_if(|(pid, ..)| *pid == window.pid);
++            let kept = kept.filter(|(.., at)| at.elapsed() < REFUSAL_HOLD);
++            if kept.is_some() {
++                // shortcut: also drops a mark from before the refusal, tell them apart if missed
++                self.urgent_windows.retain(|marked| marked.pid != window.pid);
++                changes.refresh_menu = true;
++            }
++            let focused = self.layout_manager.layout_engine.focused_window();
++            if kept.is_some_and(|(_, kept, _)| kept == focused)
++                || self.desktop_awaits_window(space, window.pid)
++            {
++                self.reconcile_layout_event(changes, LayoutEvent::WindowFocused(space, window));
++                self.stage_layout_focus(changes, Vec::new(), window, Quiet::No);
++            }
+         }
+         if let Some(space) = self.assigned_space_for_window_id(window)
+             && effects.source_workspace.is_none()
