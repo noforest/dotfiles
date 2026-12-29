@@ -233,6 +233,9 @@ modshift = "AltLeft + Shift"
 "modshift + !" = { move_window_to_workspace = { workspace = 7, follow = false } }
 "modshift + ç" = { move_window_to_workspace = { workspace = 8, follow = false } }
 "mod + Tab" = "switch_to_last_workspace"
+# Swallow the macOS app switcher while Rift runs: already in the default mode, so a no-op
+"Meta + Tab" = { binding_mode = "default" }
+"Meta + Shift + Tab" = { binding_mode = "default" }
 "mod + A" = { prev_workspace = false }
 "mod + Z" = { next_workspace = false }
 
