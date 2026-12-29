@@ -212,6 +212,7 @@
     "jupyter.widgetScriptSources": [
         "jsdelivr.com",
         "unpkg.com"
-    ]
+    ],
+    "editor.accessibilitySupport": "off"
 
 }
