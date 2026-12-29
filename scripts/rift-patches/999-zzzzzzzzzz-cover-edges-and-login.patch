@@ -1,0 +1,137 @@
+diff --git a/src/actor/reactor/cover.rs b/src/actor/reactor/cover.rs
+index d3f54c5..5a6c836 100644
+--- a/src/actor/reactor/cover.rs
++++ b/src/actor/reactor/cover.rs
+@@ -562,8 +562,14 @@ pub(super) fn run(
+             {
+                 panel.hide();
+             }
+-            if let Some(Job::Switch { space, .. } | Job::Hide(space)) = &job {
+-                view.take_if(|view| view.live.space == *space);
++            match &job {
++                Some(Job::Switch { space, .. }) => {
++                    view.take_if(|view| view.live.space == *space);
++                }
++                Some(Job::Hide(space)) => {
++                    view.take_if(|view| view.live.space == *space && !view.awaits_another());
++                }
++                _ => {}
+             }
+             match job {
+                 None => {
+@@ -651,26 +657,44 @@ pub(super) fn run(
+ }
+ 
+ /// A live image, on screen once there is a cover for it.
+-struct View {
++pub(super) struct View {
+     live: Live,
+     cover: Option<u64>,
++    /// The apps whose window the cover hides.
++    opened: Vec<pid_t>,
+     image: Option<CFRetained<CGImage>>,
+     next: Instant,
+ }
+ 
+ impl View {
+     /// Apps that open at the same time are hidden together.
+-    fn merge(old: Option<View>, mut live: Live, cover: Option<u64>) -> Self {
++    pub(super) fn merge(old: Option<View>, mut live: Live, cover: Option<u64>) -> Self {
++        let mut opened = if cover.is_some() { live.pids.clone() } else { Vec::new() };
+         let old = old.filter(|old| {
+             old.live.space == live.space && (old.live.screen, old.live.scale) == (live.screen, live.scale)
+         });
+         let Some(old) = old else {
+-            return Self { live, cover, image: None, next: Instant::now() };
++            return Self { live, cover, opened, image: None, next: Instant::now() };
+         };
+         live.pids.extend(old.live.pids);
++        opened.extend(old.opened);
+         live.keep.extend(old.live.keep);
+         live.until = live.until.max(old.live.until);
+-        Self { live, cover: cover.or(old.cover), image: old.image, next: old.next }
++        Self {
++            live,
++            cover: cover.or(old.cover),
++            opened,
++            image: old.image,
++            next: old.next,
++        }
++    }
++
++    /// Without its cover, whether an image must stay ready for another app that starts.
++    pub(super) fn awaits_another(&mut self) -> bool {
++        self.cover = None;
++        self.live.pids.retain(|pid| !self.opened.contains(pid));
++        self.opened.clear();
++        !self.live.pids.is_empty()
+     }
+ 
+     fn renew(
+@@ -777,8 +801,8 @@ pub(super) fn to_capture(windows: &[OnScreen], placed: &HashMap<u32, bool>) -> O
+ }
+ 
+ fn capture(ids: &[u32], screen: CGRect, scale: f64) -> Option<CFRetained<CGImage>> {
+-    // Ignores the clip shape, at the best resolution.
+-    const OPTIONS: u32 = (1 << 11) | (1 << 8);
++    // Ignores the clip shape, at the best resolution, with the edge macOS draws on windows.
++    const OPTIONS: u32 = (1 << 11) | (1 << 8) | 1;
+     let images = unsafe {
+         let count = ids.len() as i32;
+         let images = SLSHWCaptureWindowList(*G_CONNECTION, ids.as_ptr(), count, OPTIONS);
+diff --git a/src/actor/reactor/tests/cover.rs b/src/actor/reactor/tests/cover.rs
+index 93b3f15..7814faa 100644
+--- a/src/actor/reactor/tests/cover.rs
++++ b/src/actor/reactor/tests/cover.rs
+@@ -6,7 +6,9 @@ use objc2_core_graphics::{
+ };
+ use test_log::test;
+ 
+-use super::super::cover::{ACTIVE, Done, Job, Look, Still, is_whole_display, next_job, to_capture};
++use super::super::cover::{
++    ACTIVE, Done, Job, Look, Still, View, is_whole_display, next_job, to_capture,
++};
+ use super::super::managers::HeldParks;
+ use super::held_parks::{PARKED, SCREEN, app, one_window_per_workspace};
+ use super::*;
+@@ -523,6 +525,26 @@ fn a_live_image_lacks_only_the_windows_being_opened() {
+     assert_eq!(live.to_capture(&[hidden]), None);
+ }
+ 
++#[test]
++fn an_image_stays_ready_for_the_next_app_once_a_window_is_hidden() {
++    let (_apps, mut reactor, jobs) = opening(1);
++    let info = reactor.apps[&1234].info.clone();
++    reactor.handle_loop_event(Event::ApplicationStarting(1234, info));
++    let Ok(Job::Ready(first)) = jobs.try_recv() else { panic!("no image ready") };
++    let mut second = first.clone();
++    second.pids = vec![5678];
++    let ready = |live| View::merge(None, live, None);
++
++    let mut alone = View::merge(Some(ready(first.clone())), first.clone(), Some(1));
++    assert!(!alone.awaits_another(), "its only app has its window");
++
++    let both = View::merge(Some(ready(first.clone())), second.clone(), None);
++    let mut both = View::merge(Some(both), first, Some(1));
++    assert!(both.awaits_another(), "the second app has no window yet");
++    let mut last = View::merge(Some(both), second, Some(2));
++    assert!(!last.awaits_another());
++}
++
+ #[test]
+ fn an_app_that_opens_something_in_the_background_marks_its_workspace() {
+     let mark = || {
+diff --git a/src/actor/wm_controller.rs b/src/actor/wm_controller.rs
+index 5da4913..cf22cce 100644
+--- a/src/actor/wm_controller.rs
++++ b/src/actor/wm_controller.rs
+@@ -403,6 +403,9 @@ impl WmController {
+                         continue;
+                     }
+                     let info = AppInfo::from(&*app);
++                    if !app.isFinishedLaunching() {
++                        self.events_tx.send(Event::ApplicationStarting(app.pid(), info.clone()));
++                    }
+                     self.consider_app(app, info, AppDiscoverySource::Process, Some(deadline));
+                 }
+             }
