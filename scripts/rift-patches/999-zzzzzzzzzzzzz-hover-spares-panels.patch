@@ -1,0 +1,127 @@
+Leaves a panel open when the pointer moves over another window.
+
+The command bar or the camera preview of a menu bar app such as Vorssaint closes as soon as another
+app comes forward. Rift did not know that such a panel had the keyboard, so the first move of the
+mouse gave the focus to the window under it. A click still does.
+
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 1868902..88ed927 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -2669,6 +2669,11 @@ impl Reactor {
+                 if is_main && self.layout_manager.layout_engine.focused_window() == Some(window) {
+                     return Ok(());
+                 }
++                if !is_main
++                    && window_server::panel_has_keyboard(|id| !self.is_unmanaged_transient(id))
++                {
++                    return Ok(());
++                }
+                 if let Some(space) = active_space {
+                     if !is_main && self.would_raise_itself(window, space) {
+                         return Ok(());
+@@ -7149,6 +7154,7 @@ impl Reactor {
+                 .workspaces()
+                 .windows_in_active_workspace(&self.windows, space)
+                 .is_empty()
++            || window_server::panel_has_keyboard(|id| !self.is_unmanaged_transient(id))
+         {
+             return false;
+         }
+diff --git a/src/actor/reactor/tests.rs b/src/actor/reactor/tests.rs
+index 1191ffd..bb3fa96 100644
+--- a/src/actor/reactor/tests.rs
++++ b/src/actor/reactor/tests.rs
+@@ -9236,6 +9236,31 @@ fn hovering_a_tile_waits_briefly_for_the_first_window_of_the_frontmost_app() {
+     }
+ }
+ 
++#[test]
++fn hovering_does_not_take_the_keyboard_from_a_panel() {
++    let (mut apps, mut reactor) = test_context();
++    let space = SpaceId::new(1);
++    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 1000.));
++    apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(2));
++    let (focused, tile) = (WindowId::new(1, 1), WindowId::new(1, 2));
++    come_forward(&mut reactor, space, focused);
++    apps.simulate_until_quiet(&mut reactor);
++    reactor.handle_event(Event::FocusInput);
++    let layout_focus = reactor.layout_manager.layout_engine.focused_window();
++    apps.requests();
++
++    window_server::TEST_PANEL_HAS_KEYBOARD.set(true);
++    hover(&mut reactor, tile);
++    assert!(focus_requests(&mut apps).is_empty());
++    assert!(reactor.focus.pending().is_none());
++    assert_eq!(reactor.layout_manager.layout_engine.focused_window(), layout_focus);
++
++    // Once it closed, the next move focuses as usual.
++    window_server::TEST_PANEL_HAS_KEYBOARD.set(false);
++    hover(&mut reactor, tile);
++    assert_eq!(focus_requests(&mut apps)[0].0, tile);
++}
++
+ #[test]
+ fn a_reopened_window_does_not_hold_off_the_pointer() {
+     let (mut apps, mut reactor) = test_context();
+diff --git a/src/sys/window_server.rs b/src/sys/window_server.rs
+index 44d8fac..dc438a5 100644
+--- a/src/sys/window_server.rs
++++ b/src/sys/window_server.rs
+@@ -1321,6 +1321,48 @@ pub fn is_active_app(pid: pid_t) -> Option<bool> {
+     Some(ProcessSerialNumber::for_pid(pid).is_ok_and(|psn| psn == front))
+ }
+ 
++/// Whether a panel above the other windows has the keyboard, as a launcher's or a menu bar app's:
++/// most close as soon as another app comes forward. `is_managed` leaves out the active app's own.
++#[cfg(not(test))]
++pub fn panel_has_keyboard(is_managed: impl Fn(WindowServerId) -> bool) -> bool {
++    let Some(front) = front_process() else { return false };
++    let (mut key, mut fallback) = (ProcessSerialNumber::default(), 0);
++    // macOS falls back to the active app unless a panel took the keyboard without activating its own.
++    if cg_ok(unsafe { SLPSGetKeyFocusProcess(&mut key, &mut fallback) }).is_ok()
++        && fallback == 0
++        && key != front
++    {
++        return true;
++    }
++    let Some(pid) = front.pid().filter(|&pid| pid != std::process::id() as pid_t) else {
++        return false;
++    };
++    let windows = get_visible_windows_raw::<CFDictionary<CFString, CFType>>();
++    let mut panels = windows
++        .iter()
++        .filter(|entry| {
++            get_num(entry, unsafe { kCGWindowOwnerPID }) == Some(pid.into())
++                && get_num(entry, unsafe { kCGWindowLayer }).is_some_and(|layer| layer > 0)
++        })
++        .filter_map(|entry| get_num(&entry, unsafe { kCGWindowNumber })?.try_into().ok())
++        .map(WindowServerId::new)
++        .filter(|&id| !is_managed(id))
++        .peekable();
++    if panels.peek().is_none() {
++        return false;
++    }
++    // Only the app knows which of its windows has the keyboard. Do not wait for one that hangs.
++    let app = AXUIElement::application(pid);
++    let _ = unsafe { app.set_messaging_timeout(0.1) };
++    let focused = app.focused_window().and_then(|window| WindowServerId::try_from(&window));
++    focused.is_ok_and(|focused| panels.any(|id| id == focused))
++}
++
++#[cfg(test)]
++pub fn panel_has_keyboard(_is_managed: impl Fn(WindowServerId) -> bool) -> bool {
++    TEST_PANEL_HAS_KEYBOARD.get()
++}
++
+ #[cfg(not(test))]
+ fn is_running(pid: pid_t) -> bool { ProcessSerialNumber::for_pid(pid).is_ok() }
+ 
+@@ -1510,6 +1552,7 @@ thread_local! {
+     pub(crate) static TEST_PRIMED: std::cell::Cell<Primed> = const { std::cell::Cell::new(Primed::Done) };
+     pub(crate) static TEST_KEYBOARD_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+     pub(crate) static TEST_GONE_APP: std::cell::Cell<Option<pid_t>> = const { std::cell::Cell::new(None) };
++    pub(crate) static TEST_PANEL_HAS_KEYBOARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+     pub(crate) static TEST_ACTIVE_APP: std::cell::Cell<Option<pid_t>> = const { std::cell::Cell::new(None) };
+ }
+ 
