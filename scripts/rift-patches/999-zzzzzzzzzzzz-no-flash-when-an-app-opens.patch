@@ -1,0 +1,491 @@
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 70e2584..1868902 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -217,6 +217,9 @@ pub enum Event {
+     WindowServerMoved,
+     #[serde(skip)]
+     CoverDone(cover::Done),
++    /// An app that opens made a window for this space, most often not shown yet.
++    #[serde(skip)]
++    WindowMade(SpaceId, WindowServerId, pid_t, Instant),
+     #[serde(skip)]
+     OverviewSelectWorkspace {
+         display: String,
+@@ -1298,6 +1301,12 @@ impl Reactor {
+                 self.cover_done(done);
+                 return;
+             }
++            Event::WindowMade(space, id, pid, until) => {
++                self.cover_opening(space, id, pid, until);
++                // It may be parked already, and nothing else happen.
++                self.release_parks(Instant::now());
++                return;
++            }
+             Event::WindowServerReordered(wsid) => {
+                 self.note_reordered(wsid);
+                 if !self.watches_self_raise(wsid) {
+@@ -1510,6 +1519,7 @@ impl Reactor {
+         // This signal only releases the lifecycle guard. Ordinary typing must
+         // not commit camera presentations or trigger layout/focus side effects.
+         if matches!(event, Event::FocusInput) {
++            self.prepare_reopening();
+             self.focus_input();
+             self.focus.resting_at = None;
+             self.suppress_auto_workspace_switch_until_input = false;
+@@ -2072,6 +2082,7 @@ impl Reactor {
+                 if visible {
+                     self.note_reordered(wsid);
+                     self.learn_self_raise(changes, wsid);
++                    self.cover_reopening(wsid);
+                 }
+                 // WindowServer hidden/unhidden means ordered out/in, not AX
+                 // minimization or application hiding. Keep lifecycle suspension
+@@ -2125,11 +2136,11 @@ impl Reactor {
+                     .filter(|(info, _, _)| tracked_window.is_none_or(|wid| wid.pid == info.pid));
+                 if let Some((info, native, _)) = queried {
+                     let space = resolved.unwrap_or(sid);
+-                    if tracked_window.is_none()
+-                        && info.layer == 0
+-                        && matches!(kind, SpaceEventKind::User)
+-                    {
+-                        self.cover_opening(space, wsid, info.pid);
++                    // Its app may have told of it first.
++                    let hidden = tracked_window
++                        .is_none_or(|wid| self.window_in_non_active_workspace(space, wid));
++                    if hidden && info.layer == 0 && matches!(kind, SpaceEventKind::User) {
++                        self.cover_opening(space, wsid, info.pid, Instant::now() + cover::OPENING_LIMIT);
+                     }
+                     self.transient_focus.native(info.id, info.pid, space, native);
+                     if let Some(wid) = tracked_window {
+@@ -2701,7 +2712,9 @@ impl Reactor {
+                 self.stack_finished(generation);
+                 return Ok(());
+             }
+-            Event::FocusInput | Event::ApplicationStarting(..) => return Ok(()),
++            Event::FocusInput | Event::ApplicationStarting(..) | Event::WindowMade(..) => {
++                return Ok(());
++            }
+             Event::ConfigUpdated(new_cfg) => {
+                 if new_cfg.virtual_workspaces.mode == crate::common::config::WorkspaceMode::Global
+                     && !crate::sys::screen::displays_have_separate_spaces()
+diff --git a/src/actor/reactor/cover.rs b/src/actor/reactor/cover.rs
+index 59f4f2e..abdf1b4 100644
+--- a/src/actor/reactor/cover.rs
++++ b/src/actor/reactor/cover.rs
+@@ -21,12 +21,12 @@ use super::parking_occluders::COVER_LEVEL as STRIP_LEVEL;
+ use super::{Event, Reactor, WindowId};
+ use crate::actor;
+ use crate::actor::app::{AppInfo, pid_t};
+-use crate::common::collections::HashMap;
++use crate::common::collections::{HashMap, HashSet};
+ use crate::model::virtual_workspace::VirtualWorkspaceId;
+ use crate::sys::geometry::{CGRectExt, SameAs};
+ use crate::sys::screen::SpaceId;
+ use crate::sys::skylight::{SLSHWCaptureWindowList, SLSWindowTags};
+-use crate::sys::window_server::{self, OnScreen, WindowServerId};
++use crate::sys::window_server::{self, OnScreen, WindowServerId, WindowServerInfo};
+ 
+ /// Just below the Dock and the menu bar, which stay as they are during a switch.
+ const LEVEL: i32 = 19;
+@@ -34,11 +34,19 @@ const LEVEL: i32 = 19;
+ const CAPTURE_LIMIT: Duration = Duration::from_millis(100);
+ const COVER_LIMIT: Duration = Duration::from_secs(1);
+ /// An app may take this long to answer while it opens its first window.
+-const OPENING_LIMIT: Duration = Duration::from_secs(3);
++pub(super) const OPENING_LIMIT: Duration = Duration::from_secs(3);
+ /// How long an app that starts may take to announce a window, and how old the image kept ready
+ /// for it may get.
+ const START_LIMIT: Duration = Duration::from_secs(10);
+ const READY_AGE: Duration = Duration::from_millis(250);
++/// How long after a click in the Dock an app may show again the window it had closed.
++const REOPEN_LIMIT: Duration = Duration::from_secs(1);
++/// How often to look for the window of an app that opens, most often made before it is shown.
++const LOOK_AGAIN: Duration = Duration::from_millis(2);
++/// How long the cover thread hides such a window by itself, until the reactor answers.
++const ANSWER_LIMIT: Duration = Duration::from_millis(200);
++/// Smaller ones are not what an app opens, such as the strips it keeps for its title bar.
++const SMALLEST: f64 = 50.;
+ /// Between two images of a live cover.
+ const LIVE_PAUSE: Duration = Duration::from_millis(15);
+ /// How long a switch may wait for its capture to begin, so that keys go to the new window soon.
+@@ -158,7 +166,7 @@ pub(super) struct Live {
+     pub(super) pids: Vec<pid_t>,
+     /// The windows of these apps that do belong there.
+     keep: Vec<u32>,
+-    until: Instant,
++    pub(super) until: Instant,
+ }
+ 
+ /// What became of a `Job::Switch`.
+@@ -219,7 +227,7 @@ impl Covers {
+ impl Reactor {
+     /// The image to cover the windows that `pid` opens on `space` with, if a rule sends them to a
+     /// hidden workspace. Its app shows them here first, and may even bring them in front.
+-    fn live(&self, space: SpaceId, pid: pid_t, info: &AppInfo, limit: Duration) -> Option<Live> {
++    fn live(&self, space: SpaceId, pid: pid_t, info: &AppInfo, until: Instant) -> Option<Live> {
+         self.workspace_switch_manager.covers.jobs.as_ref()?;
+         if self.config.settings.auto_switch_workspace_on_activation
+             || self.is_mission_control_active()
+@@ -229,30 +237,63 @@ impl Reactor {
+         }
+         let screen = self.space_state.screen_by_space(space)?;
+         let keep = self.windows.window_ids_for_pid(pid).into_iter();
+-        let keep = keep.filter(|&wid| !self.window_in_non_active_workspace(space, wid));
++        // A closed one may be what opens again.
++        let keep = keep.filter(|&wid| {
++            !self.window_in_non_active_workspace(space, wid) && !self.is_ordered_out(wid)
++        });
+         Some(Live {
+             space,
+             screen: self.layout_manager.parking_occluders.physical_bounds(screen),
+             scale: screen.backing_scale,
+             pids: vec![pid],
+             keep: keep.filter_map(|wid| Some(self.windows.window(wid)?.info.sys_id?.as_u32())).collect(),
+-            until: Instant::now() + limit,
++            until,
+         })
+     }
+ 
+     pub(super) fn prepare_cover(&self, pid: pid_t, info: &AppInfo) {
+         let space = self.workspace_command_space();
+-        if let Some(live) = space.and_then(|space| self.live(space, pid, info, START_LIMIT)) {
++        if let Some(live) = space.and_then(|space| self.live(space, pid, info, Instant::now() + START_LIMIT)) {
++            self.workspace_switch_manager.covers.send(Job::Ready(live));
++        }
++    }
++
++    /// A click in the Dock, or in another panel above the covers, may make a running app show a
++    /// window, too soon after its announcement for a capture.
++    pub(super) fn prepare_reopening(&self) {
++        let clicked = window_server::window_under_cursor();
++        let level = clicked.and_then(|id| window_server::window_level(id.as_u32()));
++        if level.is_none_or(|level| level <= LEVEL as _) {
++            return;
++        }
++        let Some(space) = self.workspace_command_space() else { return };
++        let until = Instant::now() + REOPEN_LIMIT;
++        let apps = self.apps.iter();
++        let lives = apps.filter_map(|(&pid, app)| self.live(space, pid, &app.info, until));
++        // One image for all of them.
++        let live = lives.reduce(|mut all, live| {
++            all.pids.extend(live.pids);
++            all.keep.extend(live.keep);
++            all
++        });
++        if let Some(live) = live {
+             self.workspace_switch_manager.covers.send(Job::Ready(live));
+         }
+     }
+ 
+-    /// WindowServer announces a window some 30 ms before it is on screen, long before its app
+-    /// answers and Rift can park it.
+-    pub(super) fn cover_opening(&mut self, space: SpaceId, id: WindowServerId, pid: pid_t) {
++    /// WindowServer announces a window about when it comes on screen, and the cover thread often
++    /// sees it before, both long before its app answers and Rift can park it.
++    pub(super) fn cover_opening(
++        &mut self,
++        space: SpaceId,
++        id: WindowServerId,
++        pid: pid_t,
++        until: Instant,
++    ) {
+         let info = self.apps.get(&pid).map(|app| app.info.clone());
+         let info = info.unwrap_or_else(|| crate::actor::process::app_info_for_pid(pid));
+-        let Some(live) = self.live(space, pid, &info, OPENING_LIMIT) else { return };
++        let until = until.min(Instant::now() + OPENING_LIMIT);
++        let Some(live) = self.live(space, pid, &info, until) else { return };
+         let covers = &mut self.workspace_switch_manager.covers;
+         if let Some(cover) = covers.up.get_mut(&space) {
+             cover.old.push(id);
+@@ -260,7 +301,7 @@ impl Reactor {
+                 return;
+             }
+             cover.gone = None;
+-            cover.limit = live.until;
++            cover.limit = live.until.max(cover.limit);
+             let job = Job::Open(cover.id, live);
+             covers.send(job);
+             return;
+@@ -281,6 +322,27 @@ impl Reactor {
+         covers.send(Job::Open(covers.last_id, live));
+     }
+ 
++    /// A window that was only closed comes back without `WindowServerAppeared`.
++    pub(super) fn cover_reopening(&mut self, id: WindowServerId) {
++        let space = match self.windows.tracked_window_id(id) {
++            Some(wid) => self
++                .assigned_space_for_window_id(wid)
++                .filter(|&space| self.window_in_non_active_workspace(space, wid)),
++            None => self.resolve_native_space(id, None),
++        };
++        let Some(space) = space else { return };
++        if self.workspace_switch_manager.held_parks.contains_key(&space) {
++            return;
++        }
++        let screen = self.space_state.screen_by_space(space).map(|screen| screen.frame);
++        if let Some((window, screen)) = window_server::get_window(id).zip(screen)
++            && window.layer == 0
++            && is_seen(window.frame, screen)
++        {
++            self.cover_opening(space, id, window.pid, Instant::now() + OPENING_LIMIT);
++        }
++    }
++
+     /// Covers the switch about to be written if the new workspace still looks as it did, and
+     /// takes an image of the old one, unless it is itself still settling.
+     pub(super) fn cover_switch(
+@@ -456,11 +518,7 @@ impl Reactor {
+                         }
+                     }
+                     let frame = window_server::get_window_frame(id).zip(screen);
+-                    let seen = frame.map(|(frame, screen)| frame.intersection(&screen).size);
+-                    answered(&id)
+-                        && seen.is_none_or(|seen| {
+-                            seen.width <= PARKED_STRIP || seen.height <= PARKED_STRIP
+-                        })
++                    answered(&id) && frame.is_none_or(|(frame, screen)| !is_seen(frame, screen))
+                 });
+             cover.shown = shown.then(|| cover.shown.unwrap_or(now));
+             cover.gone = gone.then(|| cover.gone.unwrap_or(now));
+@@ -517,6 +575,12 @@ impl Reactor {
+     }
+ }
+ 
++/// Whether a window is on `screen` with more than the strip that a parked one keeps there.
++fn is_seen(window: CGRect, screen: CGRect) -> bool {
++    let seen = window.intersection(&screen).size;
++    seen.width.min(seen.height) > PARKED_STRIP
++}
++
+ /// Whether `event` ends a live cover too: what an app does as it opens, or a click, does not.
+ pub(super) fn ends_live(event: &Event) -> bool {
+     matches!(
+@@ -554,7 +618,8 @@ pub(super) fn run(
+     let mut view: Option<View> = None;
+     loop {
+         let limits = panels.values().filter_map(|panel| panel.until);
+-        let limit = limits.chain(view.as_ref().map(|view| view.next)).min();
++        let looks = view.as_ref().and_then(|view| view.look);
++        let limit = limits.chain(view.as_ref().map(|view| view.next)).chain(looks).min();
+         let Ok(job) = next_job(&jobs, limit) else { return };
+         autoreleasepool(|_| {
+             let now = Instant::now();
+@@ -578,6 +643,9 @@ pub(super) fn run(
+                     {
+                         panel.hide();
+                     }
++                    if let Some(view) = view.as_mut().filter(|view| view.look.is_some_and(|at| at <= now)) {
++                        view.look_for_window(&mut panels, &reactor);
++                    }
+                     if let Some(due) = view.take_if(|view| view.next <= now) {
+                         view = due.renew(&mut panels, &own_jobs, &reactor);
+                     }
+@@ -593,6 +661,7 @@ pub(super) fn run(
+                         && view.cover.is_none()
+                     {
+                         view.image = still.map(|still| still.image.clone());
++                        view.look = view.image.as_ref().map(|_| now);
+                         // Loading it takes longer than a frame: only the order is left for later.
+                         let Live { screen, scale, .. } = view.live;
+                         if let Some(image) = &view.image
+@@ -680,6 +749,10 @@ pub(super) struct View {
+     opened: Vec<pid_t>,
+     image: Option<CFRetained<CGImage>>,
+     next: Instant,
++    /// When to look for a window of these apps, once an image is ready.
++    look: Option<Instant>,
++    /// The windows already looked at.
++    seen: HashSet<u32>,
+ }
+ 
+ impl View {
+@@ -690,7 +763,8 @@ impl View {
+             old.live.space == live.space && (old.live.screen, old.live.scale) == (live.screen, live.scale)
+         });
+         let Some(old) = old else {
+-            return Self { live, cover, opened, image: None, next: Instant::now() };
++            let (look, seen) = (None, HashSet::default());
++            return Self { live, cover, opened, image: None, next: Instant::now(), look, seen };
+         };
+         live.pids.extend(old.live.pids);
+         opened.extend(old.opened);
+@@ -702,6 +776,41 @@ impl View {
+             opened,
+             image: old.image,
+             next: old.next,
++            look: old.look.filter(|_| cover.is_none()),
++            // One seen before may be of the app that opens now.
++            seen: HashSet::default(),
++        }
++    }
++
++    /// Tells the reactor of a window that these apps made here, before it is on screen.
++    fn look_for_window(
++        &mut self,
++        panels: &mut HashMap<SpaceId, Panel>,
++        reactor: &actor::Sender<Event>,
++    ) {
++        let new: Vec<_> = window_server::all_window_ids()
++            .into_iter()
++            .filter(|id| self.seen.insert(*id))
++            .map(WindowServerId::new)
++            .collect();
++        self.look = Some(Instant::now() + LOOK_AGAIN);
++        if new.is_empty() {
++            return;
++        }
++        let mut windows = window_server::get_windows(&new);
++        windows.retain(|window| self.live.pids.contains(&window.pid));
++        if let Some(window) = windows.iter().find(|window| self.live.opens(window)) {
++            // Before the reactor, which may be busy with this very app.
++            if let Some(image) = &self.image {
++                let Live { space, screen, scale, .. } = self.live;
++                let _ = show(panels, space, screen, scale, image, Instant::now() + ANSWER_LIMIT);
++            }
++            reactor.send(Event::WindowMade(self.live.space, window.id, window.pid, self.live.until));
++            return;
++        }
++        // One of theirs may still get its size.
++        for window in windows {
++            self.seen.remove(&window.id.as_u32());
+         }
+     }
+ 
+@@ -773,6 +882,15 @@ impl View {
+ }
+ 
+ impl Live {
++    pub(super) fn opens(&self, window: &WindowServerInfo) -> bool {
++        let size = window.frame.size;
++        window.layer == 0
++            && self.pids.contains(&window.pid)
++            && !self.keep.contains(&window.id.as_u32())
++            && size.width.min(size.height) >= SMALLEST
++            && is_seen(window.frame, self.screen)
++    }
++
+     fn take(&self, panels: &[u32]) -> Option<CFRetained<CGImage>> {
+         let mut windows = window_server::on_screen_windows(self.screen, LEVEL);
+         windows.retain(|window| !panels.contains(&window.id));
+diff --git a/src/actor/reactor/tests/cover.rs b/src/actor/reactor/tests/cover.rs
+index 086c3f4..edd8522 100644
+--- a/src/actor/reactor/tests/cover.rs
++++ b/src/actor/reactor/tests/cover.rs
+@@ -503,6 +503,64 @@ fn a_window_bound_for_a_hidden_workspace_is_covered_until_it_is_parked() {
+     window_server::set_window_ordered_in_override(new_window(), None);
+ }
+ 
++#[test]
++fn a_click_in_the_dock_keeps_an_image_ready_for_an_app_without_a_window() {
++    let click = |reactor: &mut Reactor, on| {
++        window_server::set_cursor_location_override(Some(CGPoint::new(500., 900.)));
++        window_server::TEST_WINDOW_AT_POINT.set(Some(on));
++        reactor.handle_loop_event(Event::FocusInput);
++        window_server::TEST_WINDOW_AT_POINT.set(None);
++        window_server::set_cursor_location_override(None);
++    };
++    let (_apps, mut reactor, jobs) = opening(1);
++    click(&mut reactor, WindowServerId::new(1));
++    assert!(jobs.try_recv().is_err());
++    click(&mut reactor, window_server::TEST_DOCK);
++    assert!(matches!(jobs.try_recv(), Ok(Job::Ready(live)) if live.pids == [1234]));
++    assert!(jobs.try_recv().is_err() && !is_up(&reactor));
++
++    let (_apps, mut reactor, jobs) = opening(0);
++    click(&mut reactor, window_server::TEST_DOCK);
++    assert!(jobs.try_recv().is_err());
++}
++
++#[test]
++fn a_window_is_covered_as_soon_as_it_is_made_or_comes_back() {
++    let made = |until| Event::WindowMade(space(), new_window(), 1234, until);
++    let (_apps, mut reactor, jobs) = opening(1);
++    let until = Instant::now() + Duration::from_millis(500);
++    reactor.handle_loop_event(made(until));
++    assert!(matches!(jobs.try_recv(), Ok(Job::Open(_, live)) if live.until == until));
++    assert!(is_up(&reactor));
++
++    // One that was only closed is not announced again.
++    let (_apps, mut reactor, jobs) = opening(1);
++    reactor.windows.set_window_server_space(new_window(), Some(space()));
++    reactor.handle_loop_event(Event::WindowServerUnhidden(new_window()));
++    assert!(matches!(jobs.try_recv(), Ok(Job::Open(..))));
++
++    let (_apps, mut reactor, jobs) = opening(0);
++    reactor.handle_loop_event(made(until));
++    assert!(jobs.try_recv().is_err() && !is_up(&reactor));
++}
++
++#[test]
++fn only_a_window_worth_covering_is_looked_for() {
++    let (_apps, mut reactor, jobs) = opening(1);
++    let info = reactor.apps[&1234].info.clone();
++    reactor.handle_loop_event(Event::ApplicationStarting(1234, info));
++    let Ok(Job::Ready(live)) = jobs.try_recv() else { panic!("no image ready") };
++    let window = |pid, layer, frame| {
++        let mut window = window_server::get_windows(&[new_window()]).remove(0);
++        (window.pid, window.layer, window.frame) = (pid, layer, frame);
++        live.opens(&window)
++    };
++    let strip = CGRect::new(CGPoint::ZERO, CGSize::new(1470., 33.));
++    assert!(window(1234, 0, SCREEN));
++    assert!(!window(1, 0, SCREEN) && !window(1234, 25, SCREEN));
++    assert!(!window(1234, 0, PARKED) && !window(1234, 0, strip));
++}
++
+ #[test]
+ fn a_window_that_opens_here_is_not_covered() {
+     let (_apps, mut reactor, jobs) = opening(0);
+diff --git a/src/sys/window_server.rs b/src/sys/window_server.rs
+index a642eba..44d8fac 100644
+--- a/src/sys/window_server.rs
++++ b/src/sys/window_server.rs
+@@ -11,11 +11,11 @@ use nix::libc::{RTLD_DEFAULT, dlsym};
+ use objc2_app_kit::NSWindowLevel;
+ use objc2_application_services::AXError;
+ use objc2_core_foundation::{
+-    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect,
+-    CGSize, Type, kCFBooleanTrue,
++    CFArray, CFBoolean, CFDictionary, CFNumber, CFRange, CFRetained, CFString, CFType, CGPoint,
++    CGRect, CGSize, Type, kCFBooleanTrue,
+ };
+ use objc2_core_graphics::{
+-    CGError, CGEvent, CGWindowID, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID,
++    CGError, CGEvent, CGWindowID, CGWindowListCopyWindowInfo, CGWindowListCreate, CGWindowListOption, kCGNullWindowID,
+     kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
+     kCGWindowSharingState,
+ };
+@@ -592,6 +592,18 @@ pub(crate) fn on_screen_windows(screen: CGRect, top: i32) -> Vec<OnScreen> {
+     list.iter().filter_map(window).collect()
+ }
+ 
++/// Every window there is, on screen or not. Quick enough to be called every few ms.
++pub(crate) fn all_window_ids() -> Vec<u32> {
++    let Some(list) = CGWindowListCreate(CGWindowListOption::OptionAll, kCGNullWindowID) else {
++        return Vec::new();
++    };
++    // The values are the ids themselves, not objects.
++    let mut ids = vec![std::ptr::null(); list.count() as usize];
++    let range = CFRange { location: 0, length: list.count() };
++    unsafe { list.values(range, ids.as_mut_ptr()) };
++    ids.into_iter().map(|id: *const std::ffi::c_void| id as usize as u32).collect()
++}
++
+ fn get_visible_windows_raw<T: Type>() -> CFRetained<CFArray<T>> {
+     get_windows_raw(
+         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+@@ -951,7 +963,12 @@ pub fn window_under_cursor() -> Option<WindowServerId> {
+ }
+ 
+ #[cfg(test)]
+-pub fn window_level(_wid: u32) -> Option<NSWindowLevel> { Some(0) }
++pub(crate) const TEST_DOCK: WindowServerId = WindowServerId(99_000_020);
++
++#[cfg(test)]
++pub fn window_level(wid: u32) -> Option<NSWindowLevel> {
++    Some(if wid == TEST_DOCK.0 { 20 } else { 0 })
++}
+ 
+ #[cfg(not(test))]
+ pub fn window_level(wid: u32) -> Option<NSWindowLevel> {
