@@ -22,11 +22,12 @@ hot_reload = true
 # one would send every new terminal to tag 2.
 # What already runs is left alone: Rift runs this at each of its own starts too.
 # Ghostty would also restore its last windows, next to this terminal or in its place.
+# Behind the others it opens no window until it comes forward, unless given a folder: ~
 run_on_start = ['''/bin/sh -c "
 if ! pgrep -xq ghostty; then
     rules=$(rift-cli execute config get | /usr/bin/jq -c '(.virtual_workspaces.app_rules | map(map_values(values))) + [{app_id: \"com.mitchellh.ghostty\", workspace: 1}]')
     rift-cli execute config set virtual_workspaces.app_rules \"$rules\"
-    open -gna Ghostty --args --window-save-state=never -e /opt/homebrew/bin/tmux new-session -A -s main
+    open -gna Ghostty ~ --args --window-save-state=never -e /opt/homebrew/bin/tmux new-session -A -s main
     for i in $(seq 50); do
         rift-cli query workspaces | grep -q com.mitchellh.ghostty && break
         sleep 0.2
