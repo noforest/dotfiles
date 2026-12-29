@@ -17,8 +17,8 @@ edit = [
 ]
 play = [
 	{ run = 'vlc %s', desc = "VLC", orphan = true, for = "linux" },
-	{ run = 'open-behind -b org.videolan.vlc %s', desc = "VLC", for = "macos" },
 	{ run = 'open-behind -b com.apple.QuickTimePlayerX %s', desc = "QuickTime Player", for = "macos" },
+	{ run = 'open-behind -b org.videolan.vlc %s', desc = "VLC", for = "macos" },
 	{ run = 'open-behind %s', desc = "Default app", for = "macos" },
 	{ run = "mediainfo %s1; echo 'Press enter to exit'; read _", desc = "Show media info", block = true, for = "unix" },
 ]
