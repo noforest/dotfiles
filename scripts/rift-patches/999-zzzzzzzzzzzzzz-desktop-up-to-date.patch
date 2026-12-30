@@ -1,0 +1,61 @@
+fix: show the desktop as it is on a workspace switch
+
+A switch is hidden behind an image of the new workspace, taken when it was last left. On an empty
+one, or one with a small window, the image is mostly the desktop: files and widgets that changed
+meanwhile were missing until it went, then popped up. Such a workspace no longer has an image.
+
+diff --git a/src/actor/reactor/cover.rs b/src/actor/reactor/cover.rs
+index abdf1b4..a22decc 100644
+--- a/src/actor/reactor/cover.rs
++++ b/src/actor/reactor/cover.rs
+@@ -15,7 +15,7 @@ use objc2_core_graphics::CGImage;
+ use objc2_quartz_core::CALayer;
+ use tracing::{debug, warn};
+ 
+-use super::animation::is_in_place;
++use super::animation::{is_covered, is_in_place};
+ use super::managers::HeldParks;
+ use super::parking_occluders::COVER_LEVEL as STRIP_LEVEL;
+ use super::{Event, Reactor, WindowId};
+@@ -412,6 +412,11 @@ impl Reactor {
+         let id = covers.last_id;
+         let capture = left.filter(|_| settled).ok_or("unsettled").and_then(|workspace| {
+             let look = look(workspace, false).ok_or("unknown order")?;
++            // Files and widgets change there meanwhile: an image would show them as they were.
++            let frames: Vec<_> = look.windows.iter().map(|&(_, had)| had).collect();
++            if !is_covered(usable, &frames) {
++                return Err("the desktop is in view");
++            }
+             let whole = look.windows.iter().all(|(id, had)| {
+                 on_screen(had) && self.windows.has_contents(placed[id].0, now)
+             });
+diff --git a/src/actor/reactor/tests/cover.rs b/src/actor/reactor/tests/cover.rs
+index edd8522..109fe04 100644
+--- a/src/actor/reactor/tests/cover.rs
++++ b/src/actor/reactor/tests/cover.rs
+@@ -383,16 +383,18 @@ fn the_new_windows_are_not_raised_under_a_cover() {
+ }
+ 
+ #[test]
+-fn an_empty_workspace_has_an_image_too() {
++fn a_workspace_that_shows_the_desktop_has_no_image() {
+     let (mut apps, mut reactor, jobs) = covered(1);
+     reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
+     finish(&mut apps, &mut reactor, 0, 1);
+-    let (id, _, capture) = switch(&mut reactor, &jobs, 0);
+-    assert!(capture);
+-    place(&reactor, &[1], 1);
+-    apps.simulate_until_quiet(&mut reactor);
+-    done(&mut reactor, id, Some(still()));
+-    assert!(has_shot(&reactor, 1));
++    assert!(!switch(&mut reactor, &jobs, 0).2, "empty");
++
++    for (width, captured) in [(1000., true), (500., false)] {
++        let (_apps, mut reactor, jobs) = covered(2);
++        let window = reactor.windows.window_mut(app(1)).unwrap();
++        window.frame_monotonic.size.width = width;
++        assert_eq!(switch(&mut reactor, &jobs, 1).2, captured, "width: {width}");
++    }
+ }
+ 
+ #[test]
