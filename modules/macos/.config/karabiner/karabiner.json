@@ -4,7 +4,7 @@
             "complex_modifications": {
                 "rules": [
                     {
-                        "description": "Right Option + ^ $ types [ ], with Shift { }, and + ` types |",
+                        "description": "Right Option + ^ $ types [ ], with Shift { }, and + P types |",
                         "manipulators": [
                             {
                                 "from": {
@@ -100,30 +100,7 @@
                             },
                             {
                                 "from": {
-                                    "key_code": "backslash",
-                                    "modifiers": {
-                                        "mandatory": [
-                                            "right_option"
-                                        ],
-                                        "optional": [
-                                            "caps_lock"
-                                        ]
-                                    }
-                                },
-                                "to": [
-                                    {
-                                        "key_code": "l",
-                                        "modifiers": [
-                                            "right_option",
-                                            "right_shift"
-                                        ]
-                                    }
-                                ],
-                                "type": "basic"
-                            },
-                            {
-                                "from": {
-                                    "key_code": "non_us_pound",
+                                    "key_code": "p",
                                     "modifiers": {
                                         "mandatory": [
                                             "right_option"
@@ -468,7 +445,7 @@
             "complex_modifications": {
                 "rules": [
                     {
-                        "description": "Right Option + ^ $ types [ ], with Shift { }, and + ` types |",
+                        "description": "Right Option + ^ $ types [ ], with Shift { }, and + P types |",
                         "manipulators": [
                             {
                                 "from": {
@@ -564,30 +541,7 @@
                             },
                             {
                                 "from": {
-                                    "key_code": "backslash",
-                                    "modifiers": {
-                                        "mandatory": [
-                                            "right_option"
-                                        ],
-                                        "optional": [
-                                            "caps_lock"
-                                        ]
-                                    }
-                                },
-                                "to": [
-                                    {
-                                        "key_code": "l",
-                                        "modifiers": [
-                                            "right_option",
-                                            "right_shift"
-                                        ]
-                                    }
-                                ],
-                                "type": "basic"
-                            },
-                            {
-                                "from": {
-                                    "key_code": "non_us_pound",
+                                    "key_code": "p",
                                     "modifiers": {
                                         "mandatory": [
                                             "right_option"
