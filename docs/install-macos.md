@@ -217,12 +217,13 @@ defaults write netdcy.FlowVision AppleWindowTabbingMode -string always
 To make them the default: Get Info on a PDF, Open with, Okular, Change All, then FlowVision
 on a PNG, a JPEG and a GIF. yazi and `open` follow.
 
-### Karabiner: brackets on ^ and $, Caps Lock as Escape
+### Karabiner: brackets on ^ and $, pipe on `, Caps Lock as Escape
 
 Optional, whichever window manager runs. With
 [Karabiner-Elements](https://karabiner-elements.pqrs.org), the two keys right of
 P type brackets as on a QWERTY keyboard: right Option + `^` `$` gives `[ ]`, and
-with Shift `{ }`. The usual combinations still work. `€` was on right Option +
+with Shift `{ }`. Right Option + `` ` `` (left of Return) gives `|`, it was `@`,
+which has its own key. The usual combinations still work. `€` was on right Option +
 `$`: left Option + `$` still types it, except in Ghostty.
 
 bootstrap offers to install it, Homebrew then asks for your password. By hand:
@@ -233,7 +234,7 @@ brew install --cask karabiner-elements
 ```
 
 Open Karabiner-Elements once and allow what it asks for. Its config comes with the
-links: the brackets, Caps Lock as Escape (macOS's own setting does not reach
+links: the brackets and the pipe, Caps Lock as Escape (macOS's own setting does not reach
 Karabiner's keyboard), the ISO type, and "Swap ISO layout-specific keys", without
 which `@ #` and `< >` trade places on the built-in keyboard.
 
