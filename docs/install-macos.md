@@ -629,6 +629,40 @@ brew uninstall paneru
 Then remove paneru from Privacy & Security > Accessibility. It changed nothing
 in the Dock and used no tap.
 
+### 5f. Rectangle, with macOS's own desktops
+
+No tiling and no workspaces of its own: macOS keeps its desktops (Spaces), Rectangle
+places the windows, and Karabiner turns left Option into the shortcuts of both. bootstrap
+does not offer it. macOS has no shortcut to send a window to a desktop: hold its title
+bar with the mouse and press Option + 1..9.
+
+Stop Rift (`rift service stop`) or whichever runs, then, with Rectangle and
+Karabiner-Elements installed:
+
+```sh
+defaults write com.knollsoft.Rectangle alternateDefaultShortcuts -bool true
+defaults write com.knollsoft.Rectangle subsequentExecutionMode -int 1
+defaults write com.knollsoft.Rectangle largerWidth -dict-add keyCode -float 37 modifierFlags -float 786432
+defaults write com.knollsoft.Rectangle smallerWidth -dict-add keyCode -float 4 modifierFlags -float 786432
+defaults write com.knollsoft.Rectangle tileAll -dict-add keyCode -float 17 modifierFlags -float 917504
+defaults write com.apple.dock mru-spaces -bool false && killall Dock
+/Applications/Karabiner-Elements.app/Contents/Helpers/karabiner_cli --select-profile Rectangle
+open -a Rectangle
+```
+
+Then, by hand:
+
+- Privacy & Security > Accessibility: allow Rectangle, and pick its Recommended shortcuts.
+- Mission Control (F3): add desktops up to 9.
+- Keyboard > Keyboard Shortcuts > Mission Control: turn on "Switch to Desktop 1" to 9 on
+  Ctrl+1 to 9, and keep Ctrl+Left and Ctrl+Right.
+- Keyboard > Keyboard Shortcuts > Keyboard: set "Move focus to active or next window" to
+  Ctrl+Option+Cmd+J, which Option+J sends. Its default, Ctrl+F4, never got out of Karabiner 17.
+- To open an app on one desktop: right click its Dock icon > Options > Assign To.
+
+To go back, quit Rectangle, select the profile `Default profile` in Karabiner and start
+the other window manager.
+
 ## Keys
 
 | Keys (left Option = Super) | yabai | AeroSpace | Rift | OmniWM | Paneru |
