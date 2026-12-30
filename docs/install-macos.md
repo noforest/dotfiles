@@ -635,6 +635,7 @@ No tiling and no workspaces of its own: macOS keeps its desktops (Spaces), Recta
 places the windows, and Karabiner turns left Option into the shortcuts of both. bootstrap
 does not offer it. macOS has no shortcut to send a window to a desktop: hold its title
 bar with the mouse and press Option + 1..9.
+Option + ? shows or hides the shortcuts (`~/.config/rectangle/help.html`).
 
 Stop Rift (`rift service stop`) or whichever runs, then, with Rectangle and
 Karabiner-Elements installed:
@@ -645,6 +646,7 @@ defaults write com.knollsoft.Rectangle subsequentExecutionMode -int 1
 defaults write com.knollsoft.Rectangle largerWidth -dict-add keyCode -float 37 modifierFlags -float 786432
 defaults write com.knollsoft.Rectangle smallerWidth -dict-add keyCode -float 4 modifierFlags -float 786432
 defaults write com.knollsoft.Rectangle tileAll -dict-add keyCode -float 17 modifierFlags -float 917504
+defaults write com.knollsoft.Rectangle launchOnLogin -bool true
 defaults write com.apple.dock mru-spaces -bool false && killall Dock
 /Applications/Karabiner-Elements.app/Contents/Helpers/karabiner_cli --select-profile Rectangle
 open -a Rectangle

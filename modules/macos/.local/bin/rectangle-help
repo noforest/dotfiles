@@ -1,0 +1,5 @@
+#!/bin/sh
+# Shows the shortcuts of the Rectangle profile in a Quick Look window, or closes it.
+# Detached: Karabiner stops a command that still runs when the next one starts.
+page=~/.config/rectangle/help.html
+pkill -f "^qlmanage -p $page" || ~/.config/yazi/quicklook "$page" >/dev/null 2>&1 &
