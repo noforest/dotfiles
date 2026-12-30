@@ -1,0 +1,217 @@
+fix: have every window leave at once for an empty workspace
+
+Without an image to hide them, several windows left one after the other, for about 50 ms. A switch
+to an empty workspace is now covered with an image of the desktop taken at that moment, so that
+nothing on it is out of date, and the windows only leave behind it.
+
+diff --git a/src/actor/reactor/cover.rs b/src/actor/reactor/cover.rs
+index a22decc..f3e6ac4 100644
+--- a/src/actor/reactor/cover.rs
++++ b/src/actor/reactor/cover.rs
+@@ -97,11 +97,11 @@ impl Look {
+     }
+ }
+ 
+-/// An image being taken of the workspace that a switch left.
++/// The images being taken for a switch.
+ pub(super) struct Capture {
+     id: u64,
+-    workspace: VirtualWorkspaceId,
+-    look: Look,
++    /// The workspace left, if one is taken of it.
++    left: Option<(VirtualWorkspaceId, Look)>,
+     pub(super) until: Instant,
+ }
+ 
+@@ -123,7 +123,9 @@ pub(super) struct Cover {
+ impl Cover {
+     pub(super) fn due(&self) -> Instant {
+         let over = self.shown.zip(self.gone);
+-        let over = over.map(|(shown, gone)| (shown + self.settle).max(gone + ACTIVE));
++        // The desktop has no title bar to wait for.
++        let active = if self.new.is_empty() { HeldParks::LANDING } else { ACTIVE };
++        let over = over.map(|(shown, gone)| (shown + self.settle).max(gone + active));
+         over.map_or(self.limit, |over| over.min(self.limit))
+     }
+ 
+@@ -133,6 +135,14 @@ impl Cover {
+     }
+ }
+ 
++/// What to cover a switch with.
++pub(super) enum Show {
++    Still(Arc<Still>),
++    /// The desktop as it is now, for an empty workspace: an earlier image would lack the files
++    /// and widgets that changed since.
++    Desktop,
++}
++
+ pub(super) enum Job {
+     Switch {
+         id: u64,
+@@ -141,7 +151,7 @@ pub(super) enum Job {
+         scale: f64,
+         until: Instant,
+         /// Or why not.
+-        show: Result<Arc<Still>, &'static str>,
++        show: Result<Show, &'static str>,
+         capture: Result<(), &'static str>,
+         /// Told once the capture begins, and dropped once it is over or if there is none.
+         begun: mpsc::Sender<()>,
+@@ -420,15 +430,19 @@ impl Reactor {
+             let whole = look.windows.iter().all(|(id, had)| {
+                 on_screen(had) && self.windows.has_contents(placed[id].0, now)
+             });
+-            let until = now + CAPTURE_LIMIT;
+-            whole.then_some(Capture { id, workspace, look, until }).ok_or("not drawn or off screen")
++            whole.then_some((workspace, look)).ok_or("not drawn or off screen")
+         });
+         let shot = covers.shots.get(&(space, active)).ok_or("no image");
+         let new_look = look(active, true);
+-        let show = shot.and_then(|shot| {
+-            let same = new_look.is_some_and(|new| shot.look.matches(&new));
+-            same.then(|| shot.still.clone()).ok_or("other windows or places")
+-        });
++        let show = if new.is_empty() {
++            Ok(Show::Desktop)
++        } else {
++            shot.and_then(|shot| {
++                let same = new_look.is_some_and(|new| shot.look.matches(&new));
++                same.then(|| Show::Still(shot.still.clone())).ok_or("other windows or places")
++            })
++        };
++        let desktop = matches!(show, Ok(Show::Desktop));
+         let limit = now + COVER_LIMIT;
+         if show.is_err() {
+             covers.hide(space, "next switch");
+@@ -458,10 +472,13 @@ impl Reactor {
+         });
+         // The old window loses the keyboard next: its app must not draw it as inactive before.
+         covers.capturing = None;
+-        if capture.is_ok() && begins.recv_timeout(BEGIN_LIMIT).is_ok() {
++        let taken = capture.is_ok() || desktop;
++        if taken && begins.recv_timeout(BEGIN_LIMIT).is_ok() {
+             covers.capturing = Some(begins);
+         }
+-        capture.ok()
++        // The old windows must not leave before the desktop covers them, and may wait behind it.
++        let until = now + CAPTURE_LIMIT * if desktop { 2 } else { 1 };
++        taken.then(|| Capture { id, left: capture.ok(), until })
+     }
+ 
+     pub(super) fn cover_done(&mut self, done: Done) {
+@@ -471,7 +488,7 @@ impl Reactor {
+         }
+         for (&space, held) in &mut manager.held_parks {
+             // One that ended too late may lack the windows that were parked meanwhile.
+-            if let Some(Capture { workspace, look, .. }) =
++            if let Some(Capture { left: Some((workspace, look)), .. }) =
+                 held.capture.take_if(|capture| capture.id == done.id)
+             {
+                 match done.still.clone() {
+@@ -716,10 +733,18 @@ pub(super) fn run(
+                     let others = others(&windows, &placed);
+                     // First, as WindowServer does nothing else during a capture.
+                     let shown = show.and_then(|show| {
+-                        if show.others != others {
+-                            return Err("other windows on screen");
+-                        }
+-                        let shown = self::show(&mut panels, space, screen, scale, &show.image, until);
++                        let image = match show {
++                            Show::Still(still) if still.others != others => {
++                                return Err("other windows on screen");
++                            }
++                            Show::Still(still) => still.image.clone(),
++                            Show::Desktop => {
++                                let ids = desktop(&windows, &placed).ok_or("a protected window")?;
++                                let _ = begun.send(());
++                                self::capture(&ids, screen, scale).ok_or("no image of the desktop")?
++                            }
++                        };
++                        let shown = self::show(&mut panels, space, screen, scale, &image, until);
+                         shown.map_err(|error| {
+                             warn!(?error, "failed to cover a workspace switch");
+                             "failed"
+@@ -950,6 +975,12 @@ pub(super) fn to_capture(windows: &[OnScreen], placed: &HashMap<u32, bool>) -> O
+     windows.map(|window| (!window.protected).then_some(window.id)).collect()
+ }
+ 
++/// The desktop and what else Rift does not place, front to back, if all may be captured.
++pub(super) fn desktop(windows: &[OnScreen], placed: &HashMap<u32, bool>) -> Option<Vec<u32>> {
++    let windows = windows.iter().filter(|window| !placed.contains_key(&window.id));
++    windows.map(|window| (!window.protected).then_some(window.id)).collect()
++}
++
+ fn capture(ids: &[u32], screen: CGRect, scale: f64) -> Option<CFRetained<CGImage>> {
+     // Ignores the clip shape, at the best resolution, with the edge macOS draws on windows.
+     const OPTIONS: u32 = (1 << 11) | (1 << 8) | 1;
+diff --git a/src/actor/reactor/tests/cover.rs b/src/actor/reactor/tests/cover.rs
+index 109fe04..a2369ef 100644
+--- a/src/actor/reactor/tests/cover.rs
++++ b/src/actor/reactor/tests/cover.rs
+@@ -7,7 +7,7 @@ use objc2_core_graphics::{
+ use test_log::test;
+ 
+ use super::super::cover::{
+-    ACTIVE, Done, Job, Look, Still, View, is_whole_display, next_job, to_capture,
++    ACTIVE, Done, Job, Look, Show, Still, View, desktop, is_whole_display, next_job, to_capture,
+ };
+ use super::super::managers::HeldParks;
+ use super::held_parks::{PARKED, SCREEN, app, one_window_per_workspace};
+@@ -384,11 +384,6 @@ fn the_new_windows_are_not_raised_under_a_cover() {
+ 
+ #[test]
+ fn a_workspace_that_shows_the_desktop_has_no_image() {
+-    let (mut apps, mut reactor, jobs) = covered(1);
+-    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
+-    finish(&mut apps, &mut reactor, 0, 1);
+-    assert!(!switch(&mut reactor, &jobs, 0).2, "empty");
+-
+     for (width, captured) in [(1000., true), (500., false)] {
+         let (_apps, mut reactor, jobs) = covered(2);
+         let window = reactor.windows.window_mut(app(1)).unwrap();
+@@ -397,6 +392,44 @@ fn a_workspace_that_shows_the_desktop_has_no_image() {
+     }
+ }
+ 
++#[test]
++fn an_empty_workspace_is_covered_with_the_desktop_of_now_before_the_windows_leave() {
++    // Whether an image is taken of the workspace left makes no difference.
++    for width in [1000., 500.] {
++        let (mut apps, mut reactor, jobs) = covered(1);
++        let window = reactor.windows.window_mut(app(1)).unwrap();
++        window.frame_monotonic.size.width = width;
++        reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
++        let id = jobs.try_iter().find_map(|job| match job {
++            Job::Switch { id, show: Ok(Show::Desktop), .. } => Some(id),
++            _ => None,
++        });
++        let id = id.expect("the desktop as it is now");
++        assert!(is_up(&reactor));
++        assert!(frame_writes(&mut apps).is_empty(), "width: {width}: it left before the cover");
++
++        done(&mut reactor, id, None);
++        assert!(!has_shot(&reactor, 1));
++        apps.simulate_until_quiet(&mut reactor);
++        place(&reactor, &[], 1);
++        let gone = Instant::now();
++        reactor.release_parks(gone);
++        assert!(is_up(&reactor));
++        reactor.release_parks(gone + HeldParks::LANDING);
++        assert!(!is_up(&reactor));
++        assert!(!switch(&mut reactor, &jobs, 0).2, "no image is kept of the desktop");
++    }
++}
++
++#[test]
++fn the_image_of_the_desktop_lacks_every_window_that_rift_places() {
++    let window = |id, protected| OnScreen { id, frame: SCREEN, layer: 0, pid: 1, protected };
++    let placed = [(1, true), (2, false)].into_iter().collect();
++    let windows = [window(1, true), window(2, false), window(3, false)];
++    assert_eq!(desktop(&windows, &placed), Some(vec![3]));
++    assert_eq!(desktop(&[window(4, true)], &placed), None);
++}
++
+ #[test]
+ fn whatever_the_user_or_the_system_does_removes_the_cover_at_once() {
+     let id = |reactor: &Reactor| reactor.test_window_server_id(app(1));
