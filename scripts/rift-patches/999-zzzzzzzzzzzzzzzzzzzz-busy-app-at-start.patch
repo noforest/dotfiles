@@ -1,0 +1,181 @@
+fix: manage the window of an app that is busy as it starts
+
+When the app did not answer in time, the observer refused that notification for good, so
+Rift gave up and the window stayed on every workspace until clicked. Retry with a new
+observer, and for up to a minute.
+
+diff --git a/src/actor/app.rs b/src/actor/app.rs
+index 2511b00..90bc821 100644
+--- a/src/actor/app.rs
++++ b/src/actor/app.rs
+@@ -740,6 +740,15 @@ pub fn spawn_app_thread(
+     }
+ }
+ 
++/// How long to try to watch an app that starts. One that is too busy to answer may take long, and
++/// if given up its window would stay on screen, on every workspace.
++fn registration_limit(err: &AxError, patience: Duration) -> Duration {
++    match err {
++        AxError::Ax(AXError::CannotComplete) => patience.max(Duration::from_secs(60)),
++        _ => patience,
++    }
++}
++
+ const DISCOVERY_RETRY_DELAYS: [Duration; 4] = [
+     Duration::from_millis(50),
+     Duration::from_millis(150),
+@@ -1653,56 +1662,67 @@ impl State {
+     #[must_use]
+     fn init(&mut self, handle: AppThreadHandle, info: AppInfo) -> bool {
+         let extended_timeout_prefixes = ["com.jetbrains.", "org.gnu.Emacs"];
+-        let timeout = Instant::now()
+-            + match info.bundle_id.as_deref() {
+-                Some(id)
+-                    if extended_timeout_prefixes.iter().any(|prefix| id.starts_with(prefix)) =>
+-                {
+-                    Duration::from_secs(60)
+-                }
+-
+-                // Busy apps can reject the first AX requests.
+-                _ => Duration::from_secs(2),
+-            };
++        let slow = info
++            .bundle_id
++            .as_deref()
++            .is_some_and(|id| extended_timeout_prefixes.iter().any(|prefix| id.starts_with(prefix)));
++        // Busy apps can reject the first AX requests.
++        let patience = Duration::from_secs(if slow { 60 } else { 2 });
++        let started = Instant::now();
++        let mut timeout = started + patience;
+         let mut sleep_dur = Duration::from_millis(20);
+-        let mut sleep = || {
++        let mut sleep = |timeout: Instant| {
+             let now = Instant::now();
+             let Some(remaining) = timeout.checked_duration_since(now) else {
+                 return false;
+             };
+             thread::sleep(Duration::min(sleep_dur, remaining));
+-            sleep_dur = Duration::min(sleep_dur * 2, Duration::from_secs(1));
++            sleep_dur = Duration::min(sleep_dur * 2, Duration::from_millis(250));
+             true
+         };
+-        for &(kind, notif) in APP_NOTIFICATIONS {
+-            // App-level notifications are not tied to a specific window, but the
+-            // observer callback still recovers the notification kind by decoding
+-            // the refcon hint (see `decode_notification_data`). Registering with the
+-            // plain `add_notification` would attach a zero hint, which decodes to an
+-            // invalid tag and causes the notification to be silently dropped - so
+-            // encode the kind here just like the per-window registrations do.
+-            let data = encode_notification_data(kind, None);
+-            loop {
+-                match self.observer.try_add_notification_with_data(&self.app, notif, data) {
+-                    Ok(()) => break,
+-                    #[allow(non_upper_case_globals)]
+-                    Err(AxError::Ax(AXError::NotificationAlreadyRegistered)) => {
+-                        debug!(
+-                            pid = ?self.pid,
+-                            "Watching app for {notif} was already registered; continuing"
+-                        );
+-                        break;
+-                    }
+-                    Err(err) => {
+-                        debug!(pid = ?self.pid, ?err, "Watching app for {notif} failed");
+-                        if !sleep() {
+-                            return false;
++        'watch: loop {
++            for &(kind, notif) in APP_NOTIFICATIONS {
++                // App-level notifications are not tied to a specific window, but the
++                // observer callback still recovers the notification kind by decoding
++                // the refcon hint (see `decode_notification_data`). Registering with the
++                // plain `add_notification` would attach a zero hint, which decodes to an
++                // invalid tag and causes the notification to be silently dropped - so
++                // encode the kind here just like the per-window registrations do.
++                let data = encode_notification_data(kind, None);
++                loop {
++                    match self.observer.try_add_notification_with_data(&self.app, notif, data) {
++                        Ok(()) => break,
++                        #[allow(non_upper_case_globals)]
++                        Err(AxError::Ax(AXError::NotificationAlreadyRegistered)) => {
++                            debug!(
++                                pid = ?self.pid,
++                                "Watching app for {notif} was already registered; continuing"
++                            );
++                            break;
++                        }
++                        Err(err) => {
++                            debug!(pid = ?self.pid, ?err, "Watching app for {notif} failed");
++                            if self.running_app.isTerminated()
++                                || !sleep(started + registration_limit(&err, patience))
++                            {
++                                return false;
++                            }
++                            if matches!(err, AxError::Ax(AXError::CannotComplete))
++                                && let Ok(observer) = self.observer.renewed(self.pid)
++                            {
++                                self.observer = observer;
++                                continue 'watch;
++                            }
+                         }
+                     }
+                 }
+             }
++            break;
+         }
+ 
++        // It answers now, maybe after more than the time above.
++        timeout = timeout.max(Instant::now() + Duration::from_secs(2));
++
+         // Electron and Chromium apps (Discord, Slack, VS Code) keep their
+         // accessibility tree off until an assistive app asks, so their windows
+         // are invisible here and never get hidden with their workspace. Ask now
+@@ -1711,7 +1731,7 @@ impl State {
+             self.app.set_bool_attribute("AXManualAccessibility", true),
+             Err(AxError::Ax(AXError::CannotComplete))
+         ) {
+-            if !sleep() {
++            if !sleep(timeout) {
+                 break;
+             }
+         }
+@@ -1719,7 +1739,7 @@ impl State {
+         let initial_windows = loop {
+             match self.app.windows() {
+                 Ok(elems) => break elems,
+-                Err(AxError::Ax(AXError::CannotComplete)) if sleep() => {}
++                Err(AxError::Ax(AXError::CannotComplete)) if sleep(timeout) => {}
+                 Err(_) => {
+                     self.discovery_retry.arm(Instant::now());
+                     break Vec::new();
+@@ -4037,6 +4057,15 @@ mod tests {
+         ));
+     }
+ 
++    #[test]
++    fn only_an_app_that_is_busy_as_it_starts_gets_more_time() {
++        use super::{AXError, AxError, registration_limit};
++        let [short, long] = [2, 60].map(Duration::from_secs);
++        assert_eq!(registration_limit(&AxError::Ax(AXError::CannotComplete), short), long);
++        assert_eq!(registration_limit(&AxError::Ax(AXError::NotImplemented), short), short);
++        assert_eq!(registration_limit(&AxError::Ax(AXError::NotImplemented), long), long);
++    }
++
+     #[test]
+     fn discovery_retry_backs_off_clears_on_registration_and_stops_at_budget() {
+         let mut retry = DiscoveryRetry::default();
+diff --git a/src/sys/observer.rs b/src/sys/observer.rs
+index 20d9f36..0be7ced 100644
+--- a/src/sys/observer.rs
++++ b/src/sys/observer.rs
+@@ -150,6 +150,12 @@ impl<F> ObserverBuilder<F> {
+ }
+ 
+ impl Observer {
++    /// The same callback on a new native observer, without its notifications. Once an app was too
++    /// busy to answer a registration, the old one refuses that notification for good.
++    pub fn renewed(&self, pid: pid_t) -> Result<Self, AxError> {
++        Ok(Self::new::<fn(AXUIElement, usize)>(pid)?.install_inner(self.callback.clone()))
++    }
++
+     pub fn add_notification(
+         &self,
+         elem: &AXUIElement,
