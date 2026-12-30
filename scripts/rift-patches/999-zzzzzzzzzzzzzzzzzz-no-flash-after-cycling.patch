@@ -1,0 +1,463 @@
+fix: no old window or empty window during a switch
+
+A switch had a cover only with an earlier image of the same windows in the same order: none after
+the focus went to another floating window, nor for a new one. What is on screen covers it now. The
+cover also stays when the next command only moves the focus, and until an app that dropped the
+contents of its window has drawn them again.
+
+diff --git a/src/actor/reactor.rs b/src/actor/reactor.rs
+index 88ed927..fe39b26 100644
+--- a/src/actor/reactor.rs
++++ b/src/actor/reactor.rs
+@@ -1542,7 +1542,7 @@ impl Reactor {
+         if matches!(event, Event::DragMotion(..)) {
+             self.handle_event_inner(event);
+         } else {
+-            let command = matches!(event, Event::Command(_));
++            let command = matches!(event, Event::Command(_)) && !cover::only_focuses(&event);
+             let last_switch = self.workspace_switch_manager.covers.last_switch();
+             self.handle_event_traced(event);
+             // Any other command changes what is beneath the image.
+diff --git a/src/actor/reactor/cover.rs b/src/actor/reactor/cover.rs
+index 8c6605a..03331f9 100644
+--- a/src/actor/reactor/cover.rs
++++ b/src/actor/reactor/cover.rs
+@@ -152,8 +152,9 @@ impl Cover {
+ 
+ /// What to cover a switch with.
+ pub(super) enum Show {
+-    /// An earlier image, unless these windows are soon drawn at these places.
+-    Still(Arc<Still>, Windows),
++    /// What is on screen, until these windows are drawn at these places. If that takes too long,
++    /// an earlier image of them, if there is one that still fits.
++    Still(Option<Arc<Still>>, Windows),
+     /// The desktop as it is now, for an empty workspace: an earlier image would lack the files
+     /// and widgets that changed since.
+     Desktop,
+@@ -168,6 +169,8 @@ pub(super) enum Job {
+         until: Instant,
+         /// Or why not.
+         show: Result<Show, &'static str>,
++        /// Whether an app may have dropped what its window had in it.
++        blank: bool,
+         capture: Result<(), &'static str>,
+         since: Instant,
+         /// Told once the capture begins, or once the cover is up if the new windows have to wait
+@@ -450,17 +453,20 @@ impl Reactor {
+             });
+             whole.then_some((workspace, look)).ok_or("not drawn or off screen")
+         });
+-        let shot = covers.shots.get(&(space, active)).ok_or("no image");
++        let shot = covers.shots.get(&(space, active));
+         let new_look = look(active, true);
+         let show = if new.is_empty() {
+             Ok(Show::Desktop)
+         } else {
+-            shot.and_then(|shot| {
+-                let new = new_look.filter(|new| shot.look.matches(new));
+-                let new = new.ok_or("other windows or places")?;
+-                Ok(Show::Still(shot.still.clone(), new.windows))
++            // None fits a workspace not seen yet, or whose windows changed places or order.
++            new_look.ok_or("unknown order").map(|mut new| {
++                let shot = shot.filter(|shot| shot.look.matches(&new));
++                let focus = workspaces.last_focused_window(space, active);
++                new.windows.sort_by_key(|(id, _)| Some(placed[id].0) != focus);
++                Show::Still(shot.map(|shot| shot.still.clone()), new.windows)
+             })
+         };
++        let blank = new.iter().any(|(wid, ..)| !self.windows.has_contents(*wid, now));
+         let desktop = matches!(show, Ok(Show::Desktop));
+         let limit = now + COVER_LIMIT;
+         if show.is_err() {
+@@ -485,6 +491,7 @@ impl Reactor {
+             scale,
+             until: limit,
+             show,
++            blank,
+             capture: capture.as_ref().map(|_| ()).map_err(|&why| why),
+             placed: placed
+                 .iter()
+@@ -625,6 +632,14 @@ fn is_seen(window: CGRect, screen: CGRect) -> bool {
+     seen.width.min(seen.height) > PARKED_STRIP
+ }
+ 
++/// Whether `event` is a command that only brings another window of the workspace in front. The
++/// cover shows that too, and without it the old windows that have not left yet would be seen.
++pub(super) fn only_focuses(event: &Event) -> bool {
++    use crate::layout_engine::LayoutCommand::{NextWindow, PrevWindow};
++    use crate::model::reactor::Command;
++    matches!(event, Event::Command(Command::Layout(NextWindow | PrevWindow)))
++}
++
+ /// Whether `event` ends a live cover too: what an app does as it opens, or a click, does not.
+ pub(super) fn ends_live(event: &Event) -> bool {
+     matches!(
+@@ -754,6 +769,7 @@ pub(super) fn run(
+                     scale,
+                     until,
+                     show,
++                    blank,
+                     capture,
+                     since,
+                     begun,
+@@ -772,12 +788,10 @@ pub(super) fn run(
+                     let mut now_on_screen = None;
+                     let shown = show.and_then(|show| {
+                         let image = match show {
+-                            Show::Still(still, _) if still.others != others => {
+-                                return Err("other windows on screen");
+-                            }
+                             // What is on screen stays until the new windows are drawn: an earlier
+                             // image would lack what changed in them since.
+                             Show::Still(still, new) => {
++                                let still = still.filter(|still| still.others == others);
+                                 let up = panels.get(&space).filter(|panel| panel.until.is_some());
+                                 let up = up.and_then(|panel| panel.image.clone());
+                                 let held = up.or_else(|| {
+@@ -785,7 +799,8 @@ pub(super) fn run(
+                                     now_on_screen = self::capture(&ids, screen, scale);
+                                     now_on_screen.clone().filter(|_| since.elapsed() < HOLD_LIMIT)
+                                 });
+-                                let image = held.unwrap_or_else(|| still.image.clone());
++                                let earlier = || still.as_ref().map(|still| still.image.clone());
++                                let image = held.or_else(earlier).ok_or("no image")?;
+                                 let old = placed.keys().copied();
+                                 let old = old.filter(|id| new.iter().all(|(new, _)| new.as_u32() != *id));
+                                 arrivals.insert(space, Arrival {
+@@ -793,9 +808,10 @@ pub(super) fn run(
+                                     scale,
+                                     old: old.collect(),
+                                     new,
+-                                    earlier: Some(still),
++                                    earlier: still,
+                                     since: Instant::now(),
+                                     landed: None,
++                                    blank,
+                                     shown: false,
+                                     until,
+                                     next: Instant::now(),
+@@ -849,12 +865,15 @@ struct Arrival {
+     screen: CGRect,
+     scale: f64,
+     old: HashSet<u32>,
++    /// The one that gets the keyboard comes first.
+     new: Windows,
+     /// Tells what the windows look like when active, and is shown if they are late.
+     earlier: Option<Arc<Still>>,
+     since: Instant,
+     /// Since when every window is in place.
+     landed: Option<Instant>,
++    /// Whether an app may have dropped what its window had in it, and not drawn it again yet.
++    blank: bool,
+     shown: bool,
+     until: Instant,
+     next: Instant,
+@@ -870,10 +889,32 @@ impl Arrival {
+         let in_place = self.new.iter().all(|&(id, target)| {
+             window_server::get_window_frame(id).is_some_and(|frame| is_in_place(frame, target))
+         });
+-        self.landed = in_place.then(|| self.landed.unwrap_or(now));
++        self.landed = (in_place || self.shown).then(|| self.landed.unwrap_or(now));
+         self.next = now + if self.shown { LIVE_PAUSE } else { LOOK_AGAIN };
+         let (screen, scale, until) = (self.screen, self.scale, self.until);
+-        if let Some(landed) = self.landed.filter(|&landed| now - landed >= DRAWN - CAPTURE_TIME) {
++        if self.blank
++            && let Some(landed) = self.landed.filter(|&landed| now - landed >= CAPTURE_TIME)
++        {
++            // Of the new windows alone: what they have not drawn stays transparent.
++            let windows = window_server::on_screen_windows(screen, LEVEL);
++            let new = |id: u32| self.new.iter().any(|(new, _)| new.as_u32() == id);
++            let windows: Vec<_> =
++                windows.iter().map(|window| window.id).filter(|&id| new(id)).collect();
++            let image = capture_windows(&windows);
++            let areas = self.areas(&self.new, |frame| frame.size);
++            self.blank = now - landed < HeldParks::REDRAW
++                && image.is_some_and(|image| {
++                    let size = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
++                    let display = (screen.size.width * scale, screen.size.height * scale);
++                    let areas = areas_in(size, (display.0 as usize, display.1 as usize), &areas);
++                    Pixels::of(&image).is_some_and(|image| !is_filled(&image, &areas))
++                });
++        }
++        if let Some(landed) = self
++            .landed
++            .filter(|&landed| !self.blank && landed.elapsed() >= DRAWN - CAPTURE_TIME)
++        {
++            let now = Instant::now();
+             let own: Vec<_> = panels.values().map(|panel| panel.window.id()).collect();
+             let mut windows = window_server::on_screen_windows(screen, LEVEL);
+             // With no old window left to hide, the new ones show themselves, without waiting for a
+@@ -882,22 +923,35 @@ impl Arrival {
+                 && windows
+                     .iter()
+                     .all(|window| !self.old.contains(&window.id) || !is_seen(window.frame, screen));
+-            if !alone && now - landed < DRAWN {
++            if !alone && landed.elapsed() < DRAWN {
++                self.next = landed + DRAWN;
+                 return true;
+             }
+             windows.retain(|window| !own.contains(&window.id) && !self.old.contains(&window.id));
++            // With the wallpaper, for an image of the display. The one with the keyboard takes a
++            // third of the time that many windows do.
++            let looked_at = if alone { &self.new[..self.new.len().min(1)] } else { &self.new[..] };
++            if alone {
++                let wallpaper = windows.last().map(|window| window.id);
++                let wanted = looked_at.iter().map(|(id, _)| id.as_u32()).chain(wallpaper);
++                let wanted: Vec<_> = wanted.collect();
++                windows.retain(|window| wanted.contains(&window.id));
++            }
+             let ids = windows.iter().map(|window| (!window.protected).then_some(window.id));
+             let ids: Option<Vec<_>> = ids.collect();
+             let image = ids.and_then(|ids| capture(&ids, screen, scale));
+-            if alone && image.as_ref().is_some_and(|image| self.looks_active(image)) {
+-                std::thread::sleep(DRAWN.saturating_sub(landed.elapsed()));
+-                if let Some(panel) = panels.get_mut(&space) {
+-                    panel.hide();
++            if alone {
++                let active = || image.is_some_and(|image| self.looks_active(&image, looked_at));
++                if now - landed >= LATE || active() {
++                    std::thread::sleep(DRAWN.saturating_sub(landed.elapsed()));
++                    if let Some(panel) = panels.get_mut(&space) {
++                        panel.hide();
++                    }
++                    return false;
+                 }
+-                return false;
+-            }
+-            if let Some(image) = image
+-                && (self.shown || is_drawn(self.landed, now, || self.looks_active(&image)))
++            } else if let Some(image) = image
++                && (self.shown
++                    || is_drawn(self.landed, now, || self.looks_active(&image, looked_at)))
+             {
+                 self.shown = true;
+                 self.earlier = None;
+@@ -910,26 +964,39 @@ impl Arrival {
+         {
+             return show(panels, space, screen, scale, &earlier.image, until).is_ok();
+         }
++        // With nothing else to show, the windows go on without a cover.
++        if !self.shown && self.earlier.is_none() && now - self.since >= ARRIVAL_LIMIT * 2 {
++            if let Some(panel) = panels.get_mut(&space) {
++                panel.hide();
++            }
++            return false;
++        }
+         true
+     }
+ 
++    /// Where a part of this size at the top left of each window is on the display, in pixels.
++    fn areas(
++        &self,
++        windows: &[(WindowServerId, CGRect)],
++        size: impl Fn(CGRect) -> CGSize,
++    ) -> Vec<(Range<usize>, Range<usize>)> {
++        let scaled = |length: f64| (length * self.scale).max(0.) as usize;
++        let area = |&(_, frame): &(WindowServerId, CGRect)| {
++            let (x, y) = (frame.min().x - self.screen.min().x, frame.min().y - self.screen.min().y);
++            let (left, top, size) = (scaled(x), scaled(y), size(frame));
++            (left..left + scaled(size.width), top..top + scaled(size.height))
++        };
++        windows.iter().map(area).collect()
++    }
++
+     /// Whether the buttons of the windows look as they did when the workspace was left, or those
+     /// of one have their colors.
+-    fn looks_active(&self, image: &CGImage) -> bool {
+-        let Some(earlier) = &self.earlier else { return true };
+-        let buttons: Vec<_> = self
+-            .new
+-            .iter()
+-            .map(|(_, frame)| {
+-                let (x, y) = (frame.min().x - self.screen.min().x, frame.min().y - self.screen.min().y);
+-                let scaled = |length: f64| (length * self.scale).max(0.) as usize;
+-                let (left, top) = (scaled(x), scaled(y));
+-                (left..left + scaled(BUTTONS.width), top..top + scaled(BUTTONS.height))
+-            })
+-            .collect();
++    fn looks_active(&self, image: &CGImage, windows: &[(WindowServerId, CGRect)]) -> bool {
++        let buttons = self.areas(windows, |_| BUTTONS);
+         let Some(image) = Pixels::of(image) else { return true };
++        let earlier = || Pixels::of(&self.earlier.as_ref()?.image);
+         has_buttons(&image, &buttons)
+-            || Pixels::of(&earlier.image).is_none_or(|earlier| same_colors(&image, &earlier, &buttons))
++            || earlier().is_some_and(|earlier| same_colors(&image, &earlier, &buttons))
+     }
+ }
+ 
+@@ -950,10 +1017,50 @@ impl Pixels {
+     fn at(&self, x: usize, y: usize) -> Option<[u8; 4]> {
+         // Not copied, as it is of the whole display.
+         let bytes = unsafe { self.0.as_bytes_unchecked() };
+-        bytes.get(y * self.1 + x * 4..)?.first_chunk().copied()
++        bytes.get(y * self.1..)?.get(..self.1)?.get(x * 4..)?.first_chunk().copied()
+     }
+ }
+ 
++/// Where these areas of the display are in an image of only their windows, all in pixels. It
++/// reaches as far as the shadows of the windows, within the display.
++pub(super) fn areas_in(
++    image: (usize, usize),
++    display: (usize, usize),
++    areas: &[(Range<usize>, Range<usize>)],
++) -> Vec<(Range<usize>, Range<usize>)> {
++    let origin = |image: usize, display: usize, ranges: &mut dyn Iterator<Item = &Range<usize>>| {
++        let (start, end) = ranges.fold((display, 0), |(start, end), range| {
++            (start.min(range.start), end.max(range.end.min(display)))
++        });
++        let shadow = image.saturating_sub(end.saturating_sub(start)) / 2;
++        start.saturating_sub(shadow).min(display.saturating_sub(image))
++    };
++    let left = origin(image.0, display.0, &mut areas.iter().map(|(xs, _)| xs));
++    let top = origin(image.1, display.1, &mut areas.iter().map(|(_, ys)| ys));
++    let within = |range: &Range<usize>, origin, length| {
++        let at = |x: usize| x.saturating_sub(origin).min(length);
++        at(range.start)..at(range.end)
++    };
++    areas.iter().map(|(xs, ys)| (within(xs, left, image.0), within(ys, top, image.1))).collect()
++}
++
++/// Whether each of these areas, in pixels, has something drawn in most of it.
++pub(super) fn is_filled(image: &Pixels, areas: &[(Range<usize>, Range<usize>)]) -> bool {
++    /// Points to look at in each direction.
++    const POINTS: usize = 16;
++    areas.iter().all(|(xs, ys)| {
++        let step = |range: &Range<usize>| (range.len() / POINTS).max(1);
++        let points = ys.clone().step_by(step(ys));
++        let points = points.flat_map(|y| xs.clone().step_by(step(xs)).map(move |x| (x, y)));
++        let (mut count, mut clear) = (0, 0);
++        for [.., alpha] in points.filter_map(|(x, y)| image.at(x, y)) {
++            count += 1;
++            clear += usize::from(alpha == 0);
++        }
++        clear * 4 <= count
++    })
++}
++
+ /// Whether one of these areas, in pixels, has both a red and a green button.
+ pub(super) fn has_buttons(image: &Pixels, areas: &[(Range<usize>, Range<usize>)]) -> bool {
+     /// How much a button stands out from gray, and the pixels there are of it at least.
+@@ -1199,7 +1306,7 @@ pub(super) fn desktop(windows: &[OnScreen], placed: &HashMap<u32, bool>) -> Opti
+     windows.map(|window| (!window.protected).then_some(window.id)).collect()
+ }
+ 
+-fn capture(ids: &[u32], screen: CGRect, scale: f64) -> Option<CFRetained<CGImage>> {
++fn capture_windows(ids: &[u32]) -> Option<CFRetained<CGImage>> {
+     // Ignores the clip shape, at the best resolution, with the edge macOS draws on windows.
+     const OPTIONS: u32 = (1 << 11) | (1 << 8) | 1;
+     let images = unsafe {
+@@ -1207,7 +1314,11 @@ fn capture(ids: &[u32], screen: CGRect, scale: f64) -> Option<CFRetained<CGImage
+         let images = SLSHWCaptureWindowList(*G_CONNECTION, ids.as_ptr(), count, OPTIONS);
+         CFRetained::from_raw(NonNull::new(images)?)
+     };
+-    let image = images.get(0)?;
++    images.get(0)
++}
++
++fn capture(ids: &[u32], screen: CGRect, scale: f64) -> Option<CFRetained<CGImage>> {
++    let image = capture_windows(ids)?;
+     let size = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
+     if !is_whole_display(size, screen, scale) {
+         debug!(?size, display = ?screen.size, scale, "the image is not of the whole display");
+diff --git a/src/actor/reactor/tests/cover.rs b/src/actor/reactor/tests/cover.rs
+index c35ae8a..1ccba22 100644
+--- a/src/actor/reactor/tests/cover.rs
++++ b/src/actor/reactor/tests/cover.rs
+@@ -7,7 +7,7 @@ use objc2_core_graphics::{
+ use test_log::test;
+ 
+ use super::super::cover::{
+-    ACTIVE, Done, Job, Look, Pixels, Show, Still, View, desktop, has_buttons, is_drawn, is_whole_display, next_job, same_colors, to_capture,
++    ACTIVE, Done, Job, Look, Pixels, Show, Still, View, areas_in, desktop, has_buttons, is_drawn, is_filled, is_whole_display, next_job, same_colors, to_capture,
+ };
+ use super::super::managers::HeldParks;
+ use super::held_parks::{PARKED, SCREEN, app, one_window_per_workspace};
+@@ -57,7 +57,10 @@ fn draw(reactor: &mut Reactor, count: usize) {
+ fn switch(reactor: &mut Reactor, jobs: &Receiver<Job>, workspace: usize) -> (u64, bool, bool) {
+     reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(workspace));
+     let switches = jobs.try_iter().filter_map(|job| match job {
+-        Job::Switch { id, show, capture, .. } => Some((id, show.is_ok(), capture.is_ok())),
++        Job::Switch { id, show, capture, .. } => {
++            let earlier = matches!(show, Ok(Show::Still(Some(_), _) | Show::Desktop));
++            Some((id, earlier, capture.is_ok()))
++        }
+         _ => None,
+     });
+     switches.last().expect("a switch to cover")
+@@ -118,7 +121,7 @@ fn an_image_only_shows_again_for_the_same_windows_at_the_same_places() {
+         let shots = &mut reactor.workspace_switch_manager.covers.shots;
+         change(&mut shots.values_mut().next().unwrap().look);
+         assert_eq!(switch(&mut reactor, &jobs, 0).1, shows, "{case}");
+-        assert_eq!(is_up(&reactor), shows, "{case}");
++        assert!(is_up(&reactor), "{case}: at least what is on screen covers it");
+     }
+ }
+ 
+@@ -321,13 +324,15 @@ fn a_cover_stays_until_the_new_window_has_the_keyboard() {
+ #[test]
+ fn rapid_switches_end_without_a_cover() {
+     let (mut apps, mut reactor, jobs) = left_once(3);
+-    for (workspace, shows) in [(0, true), (1, false), (0, true), (2, false)] {
++    for workspace in [0, 1, 0, 2] {
+         reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(workspace));
+-        assert_eq!(is_up(&reactor), shows, "workspace {workspace}");
++        assert!(is_up(&reactor), "workspace {workspace}, seen before or not");
+     }
+     let last = jobs.try_iter().last();
+-    assert!(matches!(last, Some(Job::Switch { show: Err(_), .. })), "which hides any image");
++    assert!(matches!(last, Some(Job::Switch { show: Ok(Show::Still(None, _)), .. })));
+     finish(&mut apps, &mut reactor, 3, 3);
++    reactor.release_parks(Instant::now() + HeldParks::REDRAW + ACTIVE);
++    assert!(!is_up(&reactor));
+ }
+ 
+ #[test]
+@@ -463,6 +468,29 @@ fn only_the_colors_of_the_given_areas_are_compared() {
+     assert!(same_colors(&gray, &top, &[(20..30, 20..30)]), "off the image");
+ }
+ 
++#[test]
++fn a_window_with_only_its_title_bar_is_not_drawn() {
++    let all = [(0..10, 0..10)];
++    let title_only = painted(&[(10..100, [0; 4])]);
++    assert!(is_filled(&painted(&[]), &all));
++    assert!(is_filled(&painted(&[(0..100, [0, 0, 0, 1])]), &all), "translucent");
++    assert!(!is_filled(&title_only, &all));
++    assert!(!is_filled(&title_only, &[(0..10, 0..1), (0..10, 5..10)]), "one of two");
++}
++
++#[test]
++fn an_image_of_only_the_new_windows_is_put_where_they_are() {
++    let display = (2940, 1912);
++    // A tile below the menu bar, whose shadow only shows above it, and the whole display.
++    let tile = [(0..2940, 68..1912)];
++    assert_eq!(areas_in((2940, 1876), display, &tile), [(0..2940, 32..1876)]);
++    assert_eq!(areas_in(display, display, &tile), tile);
++    // A floating window, with its shadow around it, and one that leaves the display.
++    let float = [(500..900, 400..700)];
++    assert_eq!(areas_in((440, 340), display, &float), [(20..420, 20..320)]);
++    assert_eq!(areas_in((120, 340), display, &[(2840..3240, 400..700)]), [(20..120, 20..320)]);
++}
++
+ #[test]
+ fn a_window_is_active_with_a_red_and_a_green_button() {
+     let all = [(0..10, 0..10)];
+@@ -485,7 +513,7 @@ fn the_image_of_the_desktop_lacks_every_window_that_rift_places() {
+ #[test]
+ fn whatever_the_user_or_the_system_does_removes_the_cover_at_once() {
+     let id = |reactor: &Reactor| reactor.test_window_server_id(app(1));
+-    let cases: [(&str, bool, &dyn Fn(&Reactor) -> Event); 16] = [
++    let cases: [(&str, bool, &dyn Fn(&Reactor) -> Event); 17] = [
+         ("click", true, &|_| Event::FocusInput),
+         ("menu", true, &|_| Event::MenuOpened(1)),
+         ("mission control", true, &|_| Event::MissionControlNativeEntered),
+@@ -506,6 +534,9 @@ fn whatever_the_user_or_the_system_does_removes_the_cover_at_once() {
+             let command = LayoutCommand::ToggleFocusFloating;
+             Event::Command(crate::model::reactor::Command::Layout(command))
+         }),
++        ("the next window", false, &|_| {
++            Event::Command(crate::model::reactor::Command::Layout(LayoutCommand::NextWindow))
++        }),
+         // The user types right after a switch.
+         ("key", false, &|_| Event::KeyboardInput),
+         ("title", false, &|_| Event::WindowTitleChanged(app(1), "a".into())),
