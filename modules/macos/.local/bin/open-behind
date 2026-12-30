@@ -1,6 +1,8 @@
 #!/bin/sh
 # Opens files without leaving the current app, whose name stays in the menu bar.
 # Rift then marks the workspace they opened on. Usage: open-behind [-b bundle-id] file...
+# Without Rift the app comes to the front: it would open behind this one, last in Cmd+Tab.
+pgrep -xq rift || exec open "$@"
 open -g "$@" || exit
 # Only the patched build knows the command. Homebrew's comes first in the PATH.
 cli=~/.local/share/rift-patched/RiftPatched.app/Contents/MacOS/rift-cli
