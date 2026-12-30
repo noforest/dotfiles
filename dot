@@ -1758,6 +1758,9 @@ macos_manual() {
     done
     ! brew_has cask karabiner-elements Karabiner-Elements.app ||
         manual "Karabiner-Elements: allow what it asks for the first time you open it, its config is in place"
+    # The profile in use is Rectangle's: it would take Option before the window manager
+    [ -z "$tiler" ] || ! brew_has cask karabiner-elements Karabiner-Elements.app ||
+        manual "Karabiner-Elements > Profiles: select Default profile, the one named Rectangle takes the keys of $tiler"
     manual "Log out and back in, for the key repeat"
 }
 

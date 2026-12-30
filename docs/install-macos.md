@@ -662,8 +662,8 @@ Then, by hand:
   Ctrl+Option+Cmd+J, which Option+J sends. Its default, Ctrl+F4, never got out of Karabiner 17.
 - To open an app on one desktop: right click its Dock icon > Options > Assign To.
 
-To go back, quit Rectangle, select the profile `Default profile` in Karabiner and start
-the other window manager.
+`karabiner.json` comes with the profile `Rectangle` selected. For any other window manager,
+quit Rectangle and select `Default profile` in Karabiner first, or both take Option.
 
 ## Keys
 
