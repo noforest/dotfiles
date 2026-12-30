@@ -1,0 +1,210 @@
+perf: lift the cover of a switch sooner, with a third of the memory
+
+Once no old window is left to hide, the cover goes at once: it no longer takes and shows a last
+capture first. A window also counts as active once its red and green buttons have their colors,
+not only if they look as in the earlier image. That check no longer copies both images.
+
+diff --git a/src/actor/reactor/cover.rs b/src/actor/reactor/cover.rs
+index 3bdb518..8c6605a 100644
+--- a/src/actor/reactor/cover.rs
++++ b/src/actor/reactor/cover.rs
+@@ -11,7 +11,7 @@ use cgs::compositor::{
+ };
+ use objc2::rc::{Retained, autoreleasepool};
+ use objc2::runtime::AnyObject;
+-use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize, Type};
++use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize, Type};
+ use objc2_core_graphics::{CGDataProvider, CGImage};
+ use objc2_quartz_core::CALayer;
+ use tracing::{debug, warn};
+@@ -68,6 +68,8 @@ const ARRIVAL_LIMIT: Duration = Duration::from_millis(200);
+ /// over windows that have moved already, it would bring the old ones back.
+ const HOLD_WAIT: Duration = Duration::from_millis(100);
+ const HOLD_LIMIT: Duration = Duration::from_millis(70);
++/// How long a capture takes at least.
++const CAPTURE_TIME: Duration = Duration::from_millis(8);
+ /// Where the three buttons of a window are, colored while it is active.
+ const BUTTONS: CGSize = CGSize { width: 72., height: 28. };
+ 
+@@ -871,13 +873,30 @@ impl Arrival {
+         self.landed = in_place.then(|| self.landed.unwrap_or(now));
+         self.next = now + if self.shown { LIVE_PAUSE } else { LOOK_AGAIN };
+         let (screen, scale, until) = (self.screen, self.scale, self.until);
+-        if self.landed.is_some_and(|landed| now - landed >= DRAWN) {
++        if let Some(landed) = self.landed.filter(|&landed| now - landed >= DRAWN - CAPTURE_TIME) {
+             let own: Vec<_> = panels.values().map(|panel| panel.window.id()).collect();
+             let mut windows = window_server::on_screen_windows(screen, LEVEL);
++            // With no old window left to hide, the new ones show themselves, without waiting for a
++            // last capture: this one only tells whether they are active.
++            let alone = !self.shown
++                && windows
++                    .iter()
++                    .all(|window| !self.old.contains(&window.id) || !is_seen(window.frame, screen));
++            if !alone && now - landed < DRAWN {
++                return true;
++            }
+             windows.retain(|window| !own.contains(&window.id) && !self.old.contains(&window.id));
+             let ids = windows.iter().map(|window| (!window.protected).then_some(window.id));
+             let ids: Option<Vec<_>> = ids.collect();
+-            if let Some(image) = ids.and_then(|ids| capture(&ids, screen, scale))
++            let image = ids.and_then(|ids| capture(&ids, screen, scale));
++            if alone && image.as_ref().is_some_and(|image| self.looks_active(image)) {
++                std::thread::sleep(DRAWN.saturating_sub(landed.elapsed()));
++                if let Some(panel) = panels.get_mut(&space) {
++                    panel.hide();
++                }
++                return false;
++            }
++            if let Some(image) = image
+                 && (self.shown || is_drawn(self.landed, now, || self.looks_active(&image)))
+             {
+                 self.shown = true;
+@@ -894,7 +913,8 @@ impl Arrival {
+         true
+     }
+ 
+-    /// Whether the buttons of the windows look as they did when the workspace was left.
++    /// Whether the buttons of the windows look as they did when the workspace was left, or those
++    /// of one have their colors.
+     fn looks_active(&self, image: &CGImage) -> bool {
+         let Some(earlier) = &self.earlier else { return true };
+         let buttons: Vec<_> = self
+@@ -907,7 +927,9 @@ impl Arrival {
+                 (left..left + scaled(BUTTONS.width), top..top + scaled(BUTTONS.height))
+             })
+             .collect();
+-        same_colors(image, &earlier.image, &buttons)
++        let Some(image) = Pixels::of(image) else { return true };
++        has_buttons(&image, &buttons)
++            || Pixels::of(&earlier.image).is_none_or(|earlier| same_colors(&image, &earlier, &buttons))
+     }
+ }
+ 
+@@ -916,23 +938,48 @@ pub(super) fn is_drawn(landed: Option<Instant>, now: Instant, active: impl FnOnc
+     landed.is_some_and(|landed| now - landed >= LATE || now - landed >= DRAWN && active())
+ }
+ 
++/// What an image has in it. It never changes, nor does this.
++pub(super) struct Pixels(CFRetained<CFData>, usize);
++
++impl Pixels {
++    pub(super) fn of(image: &CGImage) -> Option<Self> {
++        let data = CGDataProvider::data(CGImage::data_provider(Some(image)).as_deref())?;
++        Some(Self(data, CGImage::bytes_per_row(Some(image))))
++    }
++
++    fn at(&self, x: usize, y: usize) -> Option<[u8; 4]> {
++        // Not copied, as it is of the whole display.
++        let bytes = unsafe { self.0.as_bytes_unchecked() };
++        bytes.get(y * self.1 + x * 4..)?.first_chunk().copied()
++    }
++}
++
++/// Whether one of these areas, in pixels, has both a red and a green button.
++pub(super) fn has_buttons(image: &Pixels, areas: &[(Range<usize>, Range<usize>)]) -> bool {
++    /// How much a button stands out from gray, and the pixels there are of it at least.
++    const VIVID: u8 = 90;
++    const ENOUGH: usize = 20;
++    areas.iter().any(|(xs, ys)| {
++        let (mut green, mut red) = (0, 0);
++        for (x, y) in ys.clone().flat_map(|y| xs.clone().map(move |x| (x, y))) {
++            // Green is second whether the colors start with red or with blue.
++            let Some([a, g, b, _]) = image.at(x, y) else { continue };
++            green += usize::from(g.saturating_sub(a.max(b)) >= VIVID);
++            red += usize::from(a.max(b).saturating_sub(g.max(a.min(b))) >= VIVID);
++        }
++        green >= ENOUGH && red >= ENOUGH
++    })
++}
++
+ /// Whether two images have about the same colors in each of these areas, in pixels.
+-pub(super) fn same_colors(a: &CGImage, b: &CGImage, areas: &[(Range<usize>, Range<usize>)]) -> bool {
++pub(super) fn same_colors(a: &Pixels, b: &Pixels, areas: &[(Range<usize>, Range<usize>)]) -> bool {
+     /// Of 255. What shows through a window may have changed a little.
+     const NEAR: u8 = 40;
+-    let read = |image| {
+-        let data = CGDataProvider::data(CGImage::data_provider(Some(image)).as_deref())?;
+-        Some((data.to_vec(), CGImage::bytes_per_row(Some(image))))
+-    };
+-    let Some(((a, a_row), (b, b_row))) = read(a).zip(read(b)) else { return true };
+-    let pixel = |bytes: &[u8], row, x, y| -> Option<[u8; 4]> {
+-        bytes.get(y * row + x * 4..)?.first_chunk().copied()
+-    };
+     areas.iter().all(|(xs, ys)| {
+         let points = ys.clone().step_by(2).flat_map(|y| xs.clone().step_by(2).map(move |x| (x, y)));
+         let (mut count, mut other) = (0, 0);
+         for (x, y) in points {
+-            if let Some((a, b)) = pixel(&a, a_row, x, y).zip(pixel(&b, b_row, x, y)) {
++            if let Some((a, b)) = a.at(x, y).zip(b.at(x, y)) {
+                 count += 1;
+                 other += usize::from(a.iter().zip(&b).any(|(a, b)| a.abs_diff(*b) > NEAR));
+             }
+diff --git a/src/actor/reactor/tests/cover.rs b/src/actor/reactor/tests/cover.rs
+index cebec92..c35ae8a 100644
+--- a/src/actor/reactor/tests/cover.rs
++++ b/src/actor/reactor/tests/cover.rs
+@@ -7,7 +7,7 @@ use objc2_core_graphics::{
+ use test_log::test;
+ 
+ use super::super::cover::{
+-    ACTIVE, Done, Job, Look, Show, Still, View, desktop, is_drawn, is_whole_display, next_job, same_colors, to_capture,
++    ACTIVE, Done, Job, Look, Pixels, Show, Still, View, desktop, has_buttons, is_drawn, is_whole_display, next_job, same_colors, to_capture,
+ };
+ use super::super::managers::HeldParks;
+ use super::held_parks::{PARKED, SCREEN, app, one_window_per_workspace};
+@@ -436,20 +436,26 @@ fn new_windows_show_once_drawn_and_active_or_late() {
+     }
+ }
+ 
++/// 10 by 10, gray but for these pixels.
++fn painted(areas: &[(std::ops::Range<usize>, [u8; 4])]) -> Pixels {
++    let mut pixels = [[90u8, 90, 90, 255]; 100];
++    for (area, color) in areas {
++        pixels[area.clone()].fill(*color);
++    }
++    let space = CGColorSpace::new_device_rgb().unwrap();
++    let alpha = CGImageAlphaInfo::PremultipliedLast.0;
++    let context = unsafe {
++        CGBitmapContextCreate(pixels.as_mut_ptr().cast(), 10, 10, 8, 40, Some(&space), alpha)
++    };
++    Pixels::of(&CGBitmapContextCreateImage(context.as_deref()).unwrap()).unwrap()
++}
++
++const RED: [u8; 4] = [255, 95, 87, 255];
++const GREEN: [u8; 4] = [40, 200, 64, 255];
++
+ #[test]
+ fn only_the_colors_of_the_given_areas_are_compared() {
+-    // 10 by 10, gray but for one red area.
+-    let image = |red: std::ops::Range<usize>| {
+-        let mut pixels = [[90u8, 90, 90, 255]; 100];
+-        pixels[red].fill([255, 0, 0, 255]);
+-        let space = CGColorSpace::new_device_rgb().unwrap();
+-        let alpha = CGImageAlphaInfo::PremultipliedLast.0;
+-        let context = unsafe {
+-            CGBitmapContextCreate(pixels.as_mut_ptr().cast(), 10, 10, 8, 40, Some(&space), alpha)
+-        };
+-        CGBitmapContextCreateImage(context.as_deref()).unwrap()
+-    };
+-    let (gray, top, bottom) = (image(0..0), image(0..50), image(50..100));
++    let (gray, top, bottom) = (painted(&[]), painted(&[(0..50, RED)]), painted(&[(50..100, RED)]));
+     let upper = [(0..10, 0..5)];
+     assert!(same_colors(&gray, &gray, &upper));
+     assert!(same_colors(&gray, &bottom, &upper));
+@@ -457,6 +463,16 @@ fn only_the_colors_of_the_given_areas_are_compared() {
+     assert!(same_colors(&gray, &top, &[(20..30, 20..30)]), "off the image");
+ }
+ 
++#[test]
++fn a_window_is_active_with_a_red_and_a_green_button() {
++    let all = [(0..10, 0..10)];
++    let both = painted(&[(0..30, RED), (50..80, GREEN)]);
++    assert!(has_buttons(&both, &all));
++    assert!(!has_buttons(&both, &[(0..10, 0..4)]), "elsewhere");
++    assert!(!has_buttons(&painted(&[]), &all));
++    assert!(!has_buttons(&painted(&[(0..100, RED)]), &all), "a red background");
++}
++
+ #[test]
+ fn the_image_of_the_desktop_lacks_every_window_that_rift_places() {
+     let window = |id, protected| OnScreen { id, frame: SCREEN, layer: 0, pid: 1, protected };
