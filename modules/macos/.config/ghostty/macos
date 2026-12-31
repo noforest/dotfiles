@@ -4,6 +4,11 @@
 font-family = ""
 font-family = RobotoMono Nerd Font
 
+# The first window after Ghostty starts is the tmux session main, the next ones are
+# plain shells. Restored windows would open next to it or in its place.
+initial-command = /opt/homebrew/bin/tmux new-session -A -s main
+window-save-state = never
+
 # Read when Ghostty starts: quit it to see a change
 background-opacity = 0.95
 # In nvim too, whose theme paints its own background
