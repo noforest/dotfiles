@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- At login, the first Ghostty is the tmux session main, as in rift/config.toml.
+<!-- At login, the first Ghostty is the tmux session main.
      Only that window: the ones opened later are plain shells. -->
 <plist version="1.0">
 <dict>
