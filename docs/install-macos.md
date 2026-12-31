@@ -662,6 +662,9 @@ Then, by hand:
 - Keyboard > Keyboard Shortcuts > Keyboard: set "Move focus to active or next window" to
   Ctrl+Option+Cmd+J, which Option+J sends. Its default, Ctrl+F4, never got out of Karabiner 17.
 - To open an app on one desktop: right click its Dock icon > Options > Assign To.
+- General > Login Items & Extensions: remove Ghostty. `~/Library/LaunchAgents/ghostty-main.plist`
+  opens it at login in the tmux session `main`, and later windows are plain shells. Under
+  Rift, which opens that terminal itself, turn it off: `launchctl disable gui/$(id -u)/ghostty-main`.
 
 `karabiner.json` comes with the profile `Rectangle` selected. For any other window manager,
 quit Rectangle and select `Default profile` in Karabiner first, or both take Option.
