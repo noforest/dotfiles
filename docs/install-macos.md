@@ -242,6 +242,10 @@ In Preview and Skim, `A` fits the page and `S` the width, as in Okular, except w
 typing in a text field. In Skim, left and right turn the page. The rules are made for an
 AZERTY keyboard.
 
+In Firefox only, Ctrl with a letter or a zoom key (`-`, `=`, `0`) acts as Command, with
+or without Shift: Ctrl+C, V, L, T, Shift+T. Command still works. Ctrl+Tab, Ctrl+1 to 9
+and Ctrl with the arrows stay macOS's and Firefox's own.
+
 `karabiner.json` is a copy and not a link, Karabiner would no longer see it change.
 What you change in its window goes back into the repository with `./dot sync`, and
 `./dot status` tells when it has to.
