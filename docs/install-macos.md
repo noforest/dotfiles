@@ -112,8 +112,11 @@ into `~/.zshrc.local`, which is read last. tmux fetches its own plugins the firs
 time it starts. The question is not asked again once the answer is yes.
 
 Rust, Go, Java and TeX are left out for their size. `dot nvim-setup` says which
-language servers go without them. In yazi, `u` cannot bring back a deleted file:
-the undo plugin only knows the trash of Linux.
+language servers go without them. In yazi, `u` brings a deleted
+file back from the Trash. When the Trash already held a file of that name, macOS
+renames the new one and `u` only finds it if Ghostty has Full Disk Access (System
+Settings > Privacy & Security). Without it, `u` says so and changes nothing. The
+keymap is a copy of the one in `modules/desktop/`, where only `u` and Ctrl+R differ.
 
 ### Ghostty and tmux
 

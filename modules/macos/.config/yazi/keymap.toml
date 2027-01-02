@@ -1,1 +1,65 @@
-../../../desktop/.config/yazi/keymap.toml
+# A copy of modules/desktop/.config/yazi/keymap.toml: only `u` and <C-r> differ, for
+# the Trash of macOS. Carry a change made in one over to the other.
+
+#:schema https://yazi-rs.github.io/schemas/keymap.json
+
+# Only what differs from the default keymap, which yazi keeps up to date. The
+# first match wins, so a key here hides the default one, and `t` alone hides
+# every default that starts with it (t t, t r).
+
+[mgr]
+prepend_keymap = [
+    # Navigation. H and L scroll tables, so back and forward are on the vim keys
+    { on = "<C-o>", run = "back", desc = "Jump back (previous directory)" },
+    { on = "<C-i>", run = "forward", desc = "Jump forward (next directory)" },
+    { on = "<Enter>", run = "plugin smart-enter", desc = "Enter the child directory, or open the file" },
+    { on = "<C-g>", run = "plugin jump-to-char", desc = "Jump to char" },
+    { on = "z", run = "plugin zoxide", desc = "Jump to a directory via zoxide" },
+    { on = "Z", run = "plugin fzf", desc = "Jump to a file/directory via fzf" },
+    { on = "t", run = "tab_create --current", desc = "Create a new tab with CWD" },
+
+    # Preview
+    { on = "<A-p>", run = "plugin toggle-pane min-preview", desc = "Hide or show preview" },
+    { on = "M", run = "plugin toggle-pane max-preview", desc = "Maximize or restore preview" },
+    { on = "H", run = "plugin table-scroll -- -1", desc = "Scroll the table preview one column left" },
+    { on = "L", run = "plugin table-scroll -- +1", desc = "Scroll the table preview one column right" },
+    { on = "i", run = "shell -- ~/.config/yazi/quicklook %s", for = "macos", desc = "Quick Look" },
+    { on = "<F5>", run = "peek --force", desc = "Force the preview to render again" },
+
+    # Files
+    { on = "<C-t>", run = "toggle_all", desc = "Invert selection of all files" },
+    # undo the last delete from anywhere; inside trash:// it restores the selection
+    { on = "u", run = "plugin undo-trash", desc = "Undo the last file operation" },
+    { on = "<C-r>", run = "plugin undo-trash -- redo", desc = "Redo the last undone operation" },
+    # No key for its paste: overwriting a file with itself there empties it
+    { on = "<C-y>", run = [ "yank", "plugin clipboard -- --action=copy --notify-unknown-display-server" ], desc = "Copy the files to the system clipboard" },
+    { on = [ "c", "m" ], run = "plugin chmod", desc = "Chmod on selected files" },
+    { on = ":", run = "plugin custom-shell -- zsh --wait", desc = "custom-shell as default" },
+
+    # Git
+    { on = [ "g", "i" ], run = "shell --block lazygit", desc = "Open lazygit" },
+    { on = [ "g", "r" ], run = 'shell -- d=$(git rev-parse --show-toplevel) && ya emit cd "$d"', desc = "Go to the root of the repository" },
+
+    { on = [ "g", "?" ], run = "help", desc = "Open help" },
+]
+
+[tasks]
+prepend_keymap = [ { on = [ "g", "?" ], run = "help", desc = "Open help" } ]
+
+[spot]
+prepend_keymap = [
+    { on = "<Enter>", run = [ "copy cell", "plugin spot-copied" ], desc = "Copy selected cell" },
+    { on = [ "g", "?" ], run = "help", desc = "Open help" },
+]
+
+[pick]
+prepend_keymap = [ { on = [ "g", "?" ], run = "help", desc = "Open help" } ]
+
+[input]
+prepend_keymap = [ { on = [ "g", "?" ], run = "help", desc = "Open help" } ]
+
+[confirm]
+prepend_keymap = [ { on = [ "g", "?" ], run = "help", desc = "Open help" } ]
+
+[cmp]
+prepend_keymap = [ { on = [ "g", "?" ], run = "help", desc = "Open help" } ]
