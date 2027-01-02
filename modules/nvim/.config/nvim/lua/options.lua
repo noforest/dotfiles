@@ -36,6 +36,11 @@ opt.expandtab = true -- expand tab to spaces
 opt.autoindent = true -- copy indent from current line when starting new one
 opt.smartindent = true  -- Smart indentation
 opt.scrolloff = 3
+-- One line per wheel event and not three: on macOS Ghostty sends one event for each
+-- line the trackpad moves, as in .tmux.conf.
+if vim.fn.has("mac") == 1 then
+    opt.mousescroll = "ver:1,hor:1"
+end
 opt.cinkeys:remove("0#")
 
 -- DiffView Delete line as in CodeDiff 
